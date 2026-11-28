@@ -447,7 +447,7 @@ async function postToGrab(url, ctx) {
   ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
   // Preserve warnings produced by the cold-start cookie preflight when its
   // prepared snapshot is reused for the authenticated retry.
-  if (ctx && typeof ctx === "object" && !Array.isArray(ctx.preparedCookies)) {
+  if (!Array.isArray(ctx.preparedCookies)) {
     delete ctx.cookieWarning;
   }
   // Match Grab's Rust String::len() check (UTF-8 bytes), avoiding a network
@@ -463,7 +463,7 @@ async function postToGrab(url, ctx) {
   }
   // Explicit sends may remain URL-only, but automatic interception must never
   // accept an unsigned POST if the user unpairs between the outer guard and here.
-  if (ctx && ctx.requirePairing === true && !secret) return STATUS_UNVERIFIED;
+  if (ctx.requirePairing === true && !secret) return STATUS_UNVERIFIED;
   let cookies = [];
   if (!secret) {
     try {
@@ -490,16 +490,13 @@ async function postToGrab(url, ctx) {
       // The user turned cookie forwarding off in Options: skip all cookie
       // permission and store checks, and discard any stale prepared snapshot.
       cookies = [];
-      if (ctx && typeof ctx === "object") ctx.preparedCookies = undefined;
+      ctx.preparedCookies = undefined;
     } else if (!(await hasCookiePermission())) {
       // Pairing alone is not enough: the optional Cookies permission is
       // required for authenticated sites. Make the URL-only fallback visible.
       cookies = [];
-      if (ctx && typeof ctx === "object") {
-        ctx.cookieWarning =
-          COOKIE_WARNINGS.permission;
-      }
-    } else if (ctx && Array.isArray(ctx.preparedCookies)) {
+      ctx.cookieWarning = COOKIE_WARNINGS.permission;
+    } else if (Array.isArray(ctx.preparedCookies)) {
       // The cold-start preflight already resolved the source cookie store and
       // read these cookies. Reuse that snapshot instead of reading again after
       // the grab:// wake navigation.
@@ -508,17 +505,13 @@ async function postToGrab(url, ctx) {
       const storeId = await resolveStoreId(ctx);
       if (storeId === null) {
         cookies = [];
-        if (ctx && typeof ctx === "object") {
-          ctx.cookieWarning = COOKIE_WARNINGS.incognito;
-        }
+        ctx.cookieWarning = COOKIE_WARNINGS.incognito;
       } else {
         cookies = await readCookies(url, storeId, ctx);
       }
     } catch {
       cookies = [];
-      if (ctx && typeof ctx === "object") {
-        ctx.cookieWarning = COOKIE_WARNINGS.readFailure;
-      }
+      ctx.cookieWarning = COOKIE_WARNINGS.readFailure;
     }
   }
   let body, headers, sentCookieCount = 0;
@@ -536,7 +529,7 @@ async function postToGrab(url, ctx) {
     // Source-page context is sent only over the paired, authenticated
     // handoff. Unpaired explicit sends intentionally remain URL-only.
     const referer = secret
-      ? normalizeReferer(ctx && typeof ctx === "object" ? ctx.referer : undefined)
+      ? normalizeReferer(ctx.referer)
       : undefined;
     const requestMetadata = {
       ...(referer ? { referer } : {}),
@@ -548,7 +541,7 @@ async function postToGrab(url, ctx) {
         : {}),
     };
     const captions = secret
-      ? normalizeCaptionCandidates(ctx && typeof ctx === "object" ? ctx.captions : [])
+      ? normalizeCaptionCandidates(ctx.captions)
       : [];
     const fitted = fitHandoffBody(url, cookies, userAgent, requestMetadata, captions);
     if (fitted === null) return 413; // Do not send a body Grab will reject.
@@ -579,14 +572,12 @@ async function postToGrab(url, ctx) {
         CONFIRM_TIMEOUT_MS,
       ),
     );
-    if (ctx && typeof ctx === "object") {
-      const pairingHeader = resp.headers?.get?.("x-grab-pairing");
-      if (typeof pairingHeader === "string" && pairingHeader.toLowerCase() === "stale") {
-        ctx.pairingWarning =
-          "Grab's saved pairing is stale. This handoff required confirmation without browser cookies or captions. Re-pair in Options to restore authenticated handoffs.";
-      }
+    const pairingHeader = resp.headers?.get?.("x-grab-pairing");
+    if (typeof pairingHeader === "string" && pairingHeader.toLowerCase() === "stale") {
+      ctx.pairingWarning =
+        "Grab's saved pairing is stale. This handoff required confirmation without browser cookies or captions. Re-pair in Options to restore authenticated handoffs.";
     }
-    if (resp.status >= 200 && resp.status < 300 && ctx && typeof ctx === "object") {
+    if (resp.status >= 200 && resp.status < 300) {
       const acceptedHeader = resp.headers?.get?.("x-grab-cookies-accepted");
       if (acceptedHeader !== null && acceptedHeader !== undefined) {
         const accepted = Number(acceptedHeader);
