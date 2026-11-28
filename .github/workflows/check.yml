@@ -39,6 +39,6 @@ jobs:
           cp manifest.firefox.json "$dir/manifest.json"
           npx --yes web-ext@10.8.0 lint --source-dir "$dir" --warnings-as-errors
       - name: install test dependencies
-        run: npm install --no-package-lock
+        run: npm ci --ignore-scripts
       - name: tests
         run: npm test
