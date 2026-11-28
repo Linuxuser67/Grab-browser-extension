@@ -202,6 +202,22 @@ async function isGrabReady(secret) {
   return ok && typeof body?.proof === "string" && /^[0-9a-f]{64}$/i.test(body.proof);
 }
 
+/// An unpaired send has no server-authentication guarantee and never includes
+/// cookies, but it still needs a reachability check before POST. That lets a
+/// closed Grab trigger the normal cold-start path without treating an
+/// ambiguous POST failure as proof that no handoff was accepted.
+async function isGrabListening(ctx) {
+  if (ctx.grabReachable === true) return true;
+  const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+  await fetchWithTimeout(
+    `${GRAB_BASE_URL}/hello?n=${nonce}`,
+    { method: "GET" },
+    HELLO_TIMEOUT_MS,
+  );
+  ctx.grabReachable = true;
+  return true;
+}
+
 /// Prefer cookies most likely to carry authentication when the 100-cookie
 /// server cap forces a choice. The original order breaks ties deterministically.
 function cookieRetentionPriority(cookie) {
@@ -448,6 +464,15 @@ async function postToGrab(url, ctx) {
   // accept an unsigned POST if the user unpairs between the outer guard and here.
   if (ctx && ctx.requirePairing === true && !secret) return STATUS_UNVERIFIED;
   let cookies = [];
+  if (!secret) {
+    try {
+      // Any HTTP response proves a listener is present. Unlike verifyGrab,
+      // this is only a liveness check: no credentials are sent in unpaired mode.
+      await isGrabListening(ctx);
+    } catch {
+      return 0; // No POST was attempted; the explicit cold-start path is safe.
+    }
+  }
   if (secret) {
     let verified;
     try {
@@ -543,7 +568,6 @@ async function postToGrab(url, ctx) {
   } catch {
     return 0; // Crypto failed; POST never sent, safe to fall back.
   }
-  const start = Date.now();
   try {
     // confirm=1: Grab answers only once the user has approved or declined, so
     // the browser's own download is cancelled only when Grab really took over.
@@ -572,18 +596,18 @@ async function postToGrab(url, ctx) {
     }
     return resp.status;
   } catch {
-    // Fast failure (connection refused): Grab isn't running, the POST never
-    // left. Slow failure (timeout): Grab may have accepted it.
-    // Heuristic: a fast failure is treated as "never sent". A connection reset
-    // after Grab accepted the POST looks the same and can duplicate a download;
-    // a grab:// fallback is not attempted for STATUS_MAYBE_SENT for that reason.
-    return Date.now() - start < 10000 ? 0 : STATUS_MAYBE_SENT;
+    // Once fetch() has been invoked, a rejection cannot prove that the POST
+    // was not delivered. A local connection reset can happen after Grab has
+    // accepted the body, regardless of elapsed time. Never trigger grab://
+    // fallback from an indeterminate POST outcome.
+    return STATUS_MAYBE_SENT;
   }
 }
 
 /// POST to Grab, retrying briefly on 429 (queue full). Resolves to the final
 /// HTTP status, or 0 when Grab isn't reachable.
 async function postToGrabWithRetry(url, ctx, retryDelays = HANDOFF_RETRY_DELAYS_MS) {
+  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
   let status = await postToGrab(url, ctx);
   for (const delay of retryDelays) {
     if (status !== 429) break;

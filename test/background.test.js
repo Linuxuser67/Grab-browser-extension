@@ -1342,9 +1342,19 @@ describe("HTTP handoff to Grab", () => {
   /// (the last one repeats); the string "down" rejects like a closed port.
   function mockFetch(...statuses) {
     fetchCalls = [];
-    globalThis.fetch = async (url, opts) => {
+    let addCalls = 0;
+    globalThis.fetch = async (url, opts = {}) => {
       fetchCalls.push({ url, opts });
-      const s = statuses[Math.min(fetchCalls.length - 1, statuses.length - 1)];
+      if (String(url).includes("/hello")) {
+        if (statuses[0] === "down") throw new Error("connection refused");
+        const nonce = new URL(url).searchParams.get("n");
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ proof: hmac("grab-server\\u0000", nonce) }),
+        };
+      }
+      const s = statuses[Math.min(addCalls++, statuses.length - 1)];
       if (s === "down") throw new Error("connection refused");
       return { status: s, ok: s >= 200 && s < 300 };
     };
@@ -1449,11 +1459,12 @@ describe("HTTP handoff to Grab", () => {
   test("POSTs the URL as JSON and opens no tab on success", async () => {
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip?x=1"), true);
-    assert.equal(fetchCalls.length, 1);
-    assert.equal(fetchCalls[0].url, ENDPOINT);
-    assert.equal(fetchCalls[0].opts.method, "POST");
-    assert.equal(fetchCalls[0].opts.headers["Content-Type"], "application/json");
-    assert.deepEqual(JSON.parse(fetchCalls[0].opts.body), {
+    assert.equal(fetchCalls.length, 2, "one liveness probe and one POST");
+    assert.match(fetchCalls[0].url, /\\/hello\\?n=/);
+    assert.equal(fetchCalls[1].url, ENDPOINT);
+    assert.equal(fetchCalls[1].opts.method, "POST");
+    assert.equal(fetchCalls[1].opts.headers["Content-Type"], "application/json");
+    assert.deepEqual(JSON.parse(fetchCalls[1].opts.body), {
       url: "https://example.com/f.zip?x=1",
       cookies: [],
       user_agent: navigator.userAgent,
@@ -1965,14 +1976,14 @@ describe("HTTP handoff to Grab", () => {
   test("429 is retried and succeeds without opening a tab", async () => {
     mockFetch(429, 200);
     assert.equal(await bg.handOff("https://example.com/f.zip", undefined, [0, 0]), true);
-    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls.length, 3, "one liveness probe and two POST attempts");
     assert.equal(tabsCreated().length, 0);
   });
 
   test("a queue that stays full gives up after the retries", async () => {
     mockFetch(429);
     assert.equal(await bg.handOff("https://example.com/f.zip", undefined, [0, 0]), false);
-    assert.equal(fetchCalls.length, 3, "1 attempt + 2 retries");
+    assert.equal(fetchCalls.length, 4, "one liveness probe + 1 attempt + 2 retries");
     assert.equal(tabsCreated().length, 0);
   });
 
@@ -2521,7 +2532,7 @@ describe("HTTP handoff to Grab", () => {
 
   // --- pairing -----------------------------------------------------------
 
-  test("unpaired: URL only, no cookie read, no handshake, no token", async () => {
+  test("unpaired: URL-only handoff probes reachability without reading cookies or sending a token", async () => {
     let cookieReads = 0;
     chrome.cookies.getAll = async () => {
       cookieReads += 1;
@@ -2530,9 +2541,10 @@ describe("HTTP handoff to Grab", () => {
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
     assert.equal(cookieReads, 0, "cookies must not be read without pairing");
-    assert.equal(fetchCalls.length, 1, "no /hello without a pairing code");
-    assert.equal(fetchCalls[0].opts.headers["X-Grab-Token"], undefined);
-    assert.deepEqual(JSON.parse(fetchCalls[0].opts.body).cookies, []);
+    assert.equal(fetchCalls.length, 2, "one unauthenticated liveness probe and one URL-only POST");
+    assert.match(fetchCalls[0].url, /\\/hello\\?n=/);
+    assert.equal(fetchCalls[1].opts.headers["X-Grab-Token"], undefined);
+    assert.deepEqual(JSON.parse(fetchCalls[1].opts.body).cookies, []);
   });
 
   test("paired: Grab proves itself first, then the signed body carries the cookies", async () => {
@@ -2565,6 +2577,31 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(bodyNonces.length, 2);
     assert.ok(bodyNonces.every((nonce) => /^[0-9a-f]{32}$/.test(nonce)));
     assert.equal(new Set(bodyNonces).size, 2, "POST nonces must be unique");
+  });
+
+
+  test("a POST transport error is indeterminate even before ten seconds", async () => {
+    await pair();
+    mockPairedGrab();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        const nonce = new URL(url).searchParams.get("n");
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ proof: hmac("grab-server\\u0000", nonce) }),
+        };
+      }
+      throw new Error("connection reset after Grab accepted the POST");
+    };
+
+    const status = await bg.postToGrab("https://example.com/ambiguous.zip", {});
+    assert.equal(status, -2, "uncertain delivery must not be classified as not sent");
+    assert.equal(posts().length, 1, "the uncertain POST is never retried");
+    assert.equal(hellos().length, 1, "Grab was authenticated before the POST");
+    globalThis.fetch = originalFetch;
   });
 
   test("a 429 retry signs a new body nonce", async () => {
@@ -2626,8 +2663,9 @@ describe("HTTP handoff to Grab", () => {
     await chrome.storage.local.set({ pairingCode: "not-a-code" });
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
-    assert.equal(fetchCalls.length, 1, "no handshake");
-    assert.equal(fetchCalls[0].opts.headers["X-Grab-Token"], undefined);
+    assert.equal(fetchCalls.length, 2, "liveness probe plus URL-only POST");
+    assert.match(fetchCalls[0].url, /\\/hello\\?n=/);
+    assert.equal(fetchCalls[1].opts.headers["X-Grab-Token"], undefined);
   });
 
   // --- cold start --------------------------------------------------------
