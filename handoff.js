@@ -202,6 +202,22 @@ async function isGrabReady(secret) {
   return ok && typeof body?.proof === "string" && /^[0-9a-f]{64}$/i.test(body.proof);
 }
 
+/// An unpaired send has no server-authentication guarantee and never includes
+/// cookies, but it still needs a reachability check before POST. That lets a
+/// closed Grab trigger the normal cold-start path without treating an
+/// ambiguous POST failure as proof that no handoff was accepted.
+async function isGrabListening(ctx) {
+  if (ctx.grabReachable === true) return true;
+  const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+  await fetchWithTimeout(
+    `${GRAB_BASE_URL}/hello?n=${nonce}`,
+    { method: "GET" },
+    HELLO_TIMEOUT_MS,
+  );
+  ctx.grabReachable = true;
+  return true;
+}
+
 /// Prefer cookies most likely to carry authentication when the 100-cookie
 /// server cap forces a choice. The original order breaks ties deterministically.
 function cookieRetentionPriority(cookie) {
@@ -428,9 +444,10 @@ async function resolveStoreId(ctx) {
 /// was lost (timeout). The caller must not fall back to grab:// on
 /// STATUS_MAYBE_SENT — that would risk a duplicate download.
 async function postToGrab(url, ctx) {
+  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
   // Preserve warnings produced by the cold-start cookie preflight when its
   // prepared snapshot is reused for the authenticated retry.
-  if (ctx && typeof ctx === "object" && !Array.isArray(ctx.preparedCookies)) {
+  if (!Array.isArray(ctx.preparedCookies)) {
     delete ctx.cookieWarning;
   }
   // Match Grab's Rust String::len() check (UTF-8 bytes), avoiding a network
@@ -446,8 +463,17 @@ async function postToGrab(url, ctx) {
   }
   // Explicit sends may remain URL-only, but automatic interception must never
   // accept an unsigned POST if the user unpairs between the outer guard and here.
-  if (ctx && ctx.requirePairing === true && !secret) return STATUS_UNVERIFIED;
+  if (ctx.requirePairing === true && !secret) return STATUS_UNVERIFIED;
   let cookies = [];
+  if (!secret) {
+    try {
+      // Any HTTP response proves a listener is present. Unlike verifyGrab,
+      // this is only a liveness check: no credentials are sent in unpaired mode.
+      await isGrabListening(ctx);
+    } catch {
+      return 0; // No POST was attempted; the explicit cold-start path is safe.
+    }
+  }
   if (secret) {
     let verified;
     try {
@@ -464,16 +490,13 @@ async function postToGrab(url, ctx) {
       // The user turned cookie forwarding off in Options: skip all cookie
       // permission and store checks, and discard any stale prepared snapshot.
       cookies = [];
-      if (ctx && typeof ctx === "object") ctx.preparedCookies = undefined;
+      ctx.preparedCookies = undefined;
     } else if (!(await hasCookiePermission())) {
       // Pairing alone is not enough: the optional Cookies permission is
       // required for authenticated sites. Make the URL-only fallback visible.
       cookies = [];
-      if (ctx && typeof ctx === "object") {
-        ctx.cookieWarning =
-          COOKIE_WARNINGS.permission;
-      }
-    } else if (ctx && Array.isArray(ctx.preparedCookies)) {
+      ctx.cookieWarning = COOKIE_WARNINGS.permission;
+    } else if (Array.isArray(ctx.preparedCookies)) {
       // The cold-start preflight already resolved the source cookie store and
       // read these cookies. Reuse that snapshot instead of reading again after
       // the grab:// wake navigation.
@@ -482,17 +505,13 @@ async function postToGrab(url, ctx) {
       const storeId = await resolveStoreId(ctx);
       if (storeId === null) {
         cookies = [];
-        if (ctx && typeof ctx === "object") {
-          ctx.cookieWarning = COOKIE_WARNINGS.incognito;
-        }
+        ctx.cookieWarning = COOKIE_WARNINGS.incognito;
       } else {
         cookies = await readCookies(url, storeId, ctx);
       }
     } catch {
       cookies = [];
-      if (ctx && typeof ctx === "object") {
-        ctx.cookieWarning = COOKIE_WARNINGS.readFailure;
-      }
+      ctx.cookieWarning = COOKIE_WARNINGS.readFailure;
     }
   }
   let body, headers, sentCookieCount = 0;
@@ -510,7 +529,7 @@ async function postToGrab(url, ctx) {
     // Source-page context is sent only over the paired, authenticated
     // handoff. Unpaired explicit sends intentionally remain URL-only.
     const referer = secret
-      ? normalizeReferer(ctx && typeof ctx === "object" ? ctx.referer : undefined)
+      ? normalizeReferer(ctx.referer)
       : undefined;
     const requestMetadata = {
       ...(referer ? { referer } : {}),
@@ -522,7 +541,7 @@ async function postToGrab(url, ctx) {
         : {}),
     };
     const captions = secret
-      ? normalizeCaptionCandidates(ctx && typeof ctx === "object" ? ctx.captions : [])
+      ? normalizeCaptionCandidates(ctx.captions)
       : [];
     const fitted = fitHandoffBody(url, cookies, userAgent, requestMetadata, captions);
     if (fitted === null) return 413; // Do not send a body Grab will reject.
@@ -543,7 +562,6 @@ async function postToGrab(url, ctx) {
   } catch {
     return 0; // Crypto failed; POST never sent, safe to fall back.
   }
-  const start = Date.now();
   try {
     // confirm=1: Grab answers only once the user has approved or declined, so
     // the browser's own download is cancelled only when Grab really took over.
@@ -554,14 +572,12 @@ async function postToGrab(url, ctx) {
         CONFIRM_TIMEOUT_MS,
       ),
     );
-    if (ctx && typeof ctx === "object") {
-      const pairingHeader = resp.headers?.get?.("x-grab-pairing");
-      if (typeof pairingHeader === "string" && pairingHeader.toLowerCase() === "stale") {
-        ctx.pairingWarning =
-          "Grab's saved pairing is stale. This handoff required confirmation without browser cookies or captions. Re-pair in Options to restore authenticated handoffs.";
-      }
+    const pairingHeader = resp.headers?.get?.("x-grab-pairing");
+    if (typeof pairingHeader === "string" && pairingHeader.toLowerCase() === "stale") {
+      ctx.pairingWarning =
+        "Grab's saved pairing is stale. This handoff required confirmation without browser cookies or captions. Re-pair in Options to restore authenticated handoffs.";
     }
-    if (resp.status >= 200 && resp.status < 300 && ctx && typeof ctx === "object") {
+    if (resp.status >= 200 && resp.status < 300) {
       const acceptedHeader = resp.headers?.get?.("x-grab-cookies-accepted");
       if (acceptedHeader !== null && acceptedHeader !== undefined) {
         const accepted = Number(acceptedHeader);
@@ -572,18 +588,18 @@ async function postToGrab(url, ctx) {
     }
     return resp.status;
   } catch {
-    // Fast failure (connection refused): Grab isn't running, the POST never
-    // left. Slow failure (timeout): Grab may have accepted it.
-    // Heuristic: a fast failure is treated as "never sent". A connection reset
-    // after Grab accepted the POST looks the same and can duplicate a download;
-    // a grab:// fallback is not attempted for STATUS_MAYBE_SENT for that reason.
-    return Date.now() - start < 10000 ? 0 : STATUS_MAYBE_SENT;
+    // Once fetch() has been invoked, a rejection cannot prove that the POST
+    // was not delivered. A local connection reset can happen after Grab has
+    // accepted the body, regardless of elapsed time. Never trigger grab://
+    // fallback from an indeterminate POST outcome.
+    return STATUS_MAYBE_SENT;
   }
 }
 
 /// POST to Grab, retrying briefly on 429 (queue full). Resolves to the final
 /// HTTP status, or 0 when Grab isn't reachable.
 async function postToGrabWithRetry(url, ctx, retryDelays = HANDOFF_RETRY_DELAYS_MS) {
+  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
   let status = await postToGrab(url, ctx);
   for (const delay of retryDelays) {
     if (status !== 429) break;
@@ -632,6 +648,7 @@ async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(
 /// the request comes from an incognito tab. Paired listeners must prove their
 /// identity before the retry; unpaired retries stay URL-only.
 async function wakeGrabAndWait(url, tabId, incognito, ctx) {
+  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
   const secret = await getPairingCode();
 
   // Resolve the source tab's cookie store before navigation changes the tab,
@@ -643,21 +660,16 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx) {
     // when forwarding is disabled. These checks are only needed for a cookie
     // snapshot; the URL-only wake still proceeds.
     if (!(await hasCookiePermission())) {
-      if (ctx && typeof ctx === "object") {
-        ctx.cookieWarning =
-          COOKIE_WARNINGS.permission;
-      }
+      ctx.cookieWarning = COOKIE_WARNINGS.permission;
     } else {
       try {
         // The original tab's store must be captured before grab:// navigation.
         resolvedCookieStoreId = await resolveStoreId(ctx);
         shouldPrepareCookies = true;
       } catch {
-        if (ctx && typeof ctx === "object") {
-          ctx.preparedCookies = [];
-          ctx.cookieWarning =
-            "Grab could not resolve this site's cookie store. The URL was sent without cookies.";
-        }
+        ctx.preparedCookies = [];
+        ctx.cookieWarning =
+          "Grab could not resolve this site's cookie store. The URL was sent without cookies.";
       }
     }
   }
@@ -672,8 +684,6 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx) {
     const [ready] = await Promise.all([wakeInFlight, prepareCookies()]);
     if (
       !ready &&
-      ctx &&
-      typeof ctx === "object" &&
       Array.isArray(ctx.preparedCookies) &&
       ctx.preparedCookies.length > 0 &&
       !ctx.cookieWarning
@@ -726,8 +736,6 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx) {
     const [ready] = await Promise.all([run, prepareCookies()]);
     if (
       !ready &&
-      ctx &&
-      typeof ctx === "object" &&
       Array.isArray(ctx.preparedCookies) &&
       ctx.preparedCookies.length > 0 &&
       !ctx.cookieWarning
