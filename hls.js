@@ -215,6 +215,7 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
 /// Read HLS playlists only to distinguish multivariant masters from media
 /// playlists. A failed or unsafe fetch is "unknown": never hide a candidate.
 const hlsPlaylistTextCache = new Map();
+const HLS_PLAYLIST_TEXT_CACHE_TTL_MS = 10_000;
 const HLS_PLAYLIST_TEXT_LIMIT = 256 * 1024;
 const HLS_PLAYLIST_FETCH_TIMEOUT_MS = 5000;
 const HLS_PLAYLIST_FETCH_CONCURRENCY = 4;
@@ -377,7 +378,7 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
 
     hlsPlaylistTextCache.set(value, {
       text,
-      expiresAt: performance.now() + HLS_PUBLIC_INSPECTION_CACHE_TTL_MS,
+      expiresAt: performance.now() + HLS_PLAYLIST_TEXT_CACHE_TTL_MS,
     });
     if (hlsPlaylistTextCache.size > 100) {
       hlsPlaylistTextCache.delete(hlsPlaylistTextCache.keys().next().value);
