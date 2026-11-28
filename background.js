@@ -75,7 +75,6 @@ chrome.runtime.onStartup.addListener(() => {
   syncVideoScript();
 });
 
-// Shared defaults live in shared.js (importScripts'd above).
 /// Wrap an http(s) URL for the Grab desktop app. Anything else (blob:, data:,
 /// file:, …) cannot be handed off and returns null. The original scheme is
 /// carried as the first path segment (grab://https/host/...) so Grab can
