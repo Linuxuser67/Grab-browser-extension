@@ -4397,7 +4397,7 @@ describe("HLS master playlist filtering", () => {
       assert.equal(fetchCount, 1);
 
       body = MASTER;
-      monotonicNow += bg.HLS_PUBLIC_INSPECTION_CACHE_TTL_MS - 1;
+      monotonicNow += bg.HLS_PLAYLIST_TEXT_CACHE_TTL_MS - 1;
       assert.equal((await inspect()).is_master, false, "a fresh cached playlist is reused");
       assert.equal(fetchCount, 1);
 
