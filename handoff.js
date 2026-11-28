@@ -816,7 +816,14 @@ async function explicitSend(url, tabId, incognito, sourceReferer, captionCandida
         if (tabScope(tabId)) warnedTabs.delete(tabId);
       } catch {}
     }
-  } else if (status !== STATUS_MAYBE_SENT) {
+  } else if (status === STATUS_MAYBE_SENT) {
+    // The POST may have reached Grab even though its response was lost.
+    // Tell the user to inspect Grab before retrying; never navigate to grab://.
+    await flagTab(
+      tabId,
+      "Grab may have received this URL, but the reply was lost. Check Grab before retrying to avoid a duplicate.",
+    );
+  } else {
     // Concrete HTTP rejections (especially exhausted 429 retries, 408, or
     // 409) need visible feedback. Never fall back to grab:// after a response.
     const title = status === 408
