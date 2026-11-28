@@ -1025,25 +1025,30 @@ describe("handoff tab separation (review fix 1)", () => {
   test("explicit send does not fall back after an indeterminate POST failure", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
     const requests = [];
-    globalThis.fetch = async (url, opts = {}) => {
-      requests.push({ url, opts });
-      if (opts.method === "GET") return { status: 200, ok: true };
-      throw new Error("connection reset after Grab accepted the POST");
-    };
+    try {
+      globalThis.fetch = async (url, opts = {}) => {
+        requests.push({ url, opts });
+        if (opts.method === "GET") return { status: 200, ok: true };
+        throw new Error("connection reset after Grab accepted the POST");
+      };
 
-    await chrome._listeners["menus.onClicked"](
-      { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
-      null
-    );
+      await chrome._listeners["menus.onClicked"](
+        { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
+        null
+      );
 
-    assert.equal(requests.filter(({ opts }) => opts.method === "GET").length, 1);
-    assert.equal(requests.filter(({ opts }) => opts.method === "POST").length, 1);
-    assert.equal(
-      chrome._calls.some(([name]) => name === "tabs.update" || name === "tabs.create"),
-      false,
-      "an indeterminate POST must not trigger grab:// fallback",
-    );
+      assert.equal(requests.filter(({ opts }) => opts.method === "GET").length, 1);
+      assert.equal(requests.filter(({ opts }) => opts.method === "POST").length, 1);
+      assert.equal(
+        chrome._calls.some(([name]) => name === "tabs.update" || name === "tabs.create"),
+        false,
+        "an indeterminate POST must not trigger grab:// fallback",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test("main menu on video element uses detected video URL, not page URL", async () => {
