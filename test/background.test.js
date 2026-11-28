@@ -1022,7 +1022,7 @@ describe("handoff tab separation (review fix 1)", () => {
     assert.equal(navigated, false);
   });
 
-  test("explicit send does not fall back after an indeterminate POST failure", async () => {
+  test("an indeterminate explicit send warns and never falls back to grab://", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
     const originalFetch = globalThis.fetch;
@@ -1045,6 +1045,20 @@ describe("handoff tab separation (review fix 1)", () => {
         chrome._calls.some(([name]) => name === "tabs.update" || name === "tabs.create"),
         false,
         "an indeterminate POST must not trigger grab:// fallback",
+      );
+      assert.ok(
+        chrome._calls.some(
+          ([name, args]) =>
+            name === "action.setBadgeText" && args.text === "!",
+        ),
+        "an indeterminate outcome must leave a visible badge",
+      );
+      assert.ok(
+        chrome._calls.some(
+          ([name, args]) =>
+            name === "action.setTitle" && /may have received this URL.*Check Grab before retrying/.test(args.title),
+        ),
+        "the toolbar warning must tell the user to check Grab before retrying",
       );
     } finally {
       globalThis.fetch = originalFetch;
