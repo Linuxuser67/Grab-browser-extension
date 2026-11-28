@@ -437,12 +437,6 @@ async function resolveStoreId(ctx) {
   return undefined; // Default store.
 }
 
-/// POST one URL to Grab and wait for its answer to the confirm dialog.
-/// Resolves to the HTTP status, 0 when Grab can't be reached (not running),
-/// STATUS_UNVERIFIED when the listener could not prove it is Grab, or
-/// STATUS_MAYBE_SENT when the POST may have reached Grab but the answer
-/// was lost (timeout). The caller must not fall back to grab:// on
-/// STATUS_MAYBE_SENT — that would risk a duplicate download.
 /// Preserve the caller's context object because warning fields are written
 /// back to it. Reject malformed contexts instead of silently replacing them
 /// with a local object whose warnings the caller cannot observe.
@@ -453,6 +447,12 @@ function requireHandoffContext(ctx = {}) {
   return ctx;
 }
 
+/// POST one URL to Grab and wait for its answer to the confirm dialog.
+/// Resolves to the HTTP status, 0 when Grab can't be reached (not running),
+/// STATUS_UNVERIFIED when the listener could not prove it is Grab, or
+/// STATUS_MAYBE_SENT when the POST may have reached Grab but the answer
+/// was lost (timeout). The caller must not fall back to grab:// on
+/// STATUS_MAYBE_SENT — that would risk a duplicate download.
 async function postToGrab(url, ctx = {}) {
   ctx = requireHandoffContext(ctx);
   // Preserve warnings produced by the cold-start cookie preflight when its
