@@ -38,8 +38,7 @@ jobs:
               --exclude=./.github -cf - . | tar -xf - -C "$dir"
           cp manifest.firefox.json "$dir/manifest.json"
           npx --yes web-ext@10.8.0 lint --source-dir "$dir" --warnings-as-errors
-      - name: Install shadow-root test dependency
-        run: npm install --no-save --package-lock=false --ignore-scripts jsdom@31.0.1
+      - name: install test dependencies
+        run: npm install --no-package-lock
       - name: tests
-        # Explicit globs: `node --test test/` fails on Node 22.
-        run: node --test test/*.test.js
+        run: npm test
