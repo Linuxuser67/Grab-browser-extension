@@ -931,6 +931,28 @@ describe("context menu toggle", () => {
   });
 });
 
+describe("handoff context contract", () => {
+  test("all handoff entry points reject malformed contexts instead of dropping warnings", async () => {
+    const bg = loadBackground(makeChrome());
+    const url = "https://example.com/context.zip";
+    const invalidContexts = [
+      () => bg.postToGrab(url, null),
+      () => bg.postToGrab(url, "invalid"),
+      () => bg.postToGrabWithRetry(url, null, []),
+      () => bg.postToGrabWithRetry(url, [], []),
+      () => bg.wakeGrabAndWait(url, undefined, false, null),
+      () => bg.wakeGrabAndWait(url, undefined, false, []),
+    ];
+
+    for (const invoke of invalidContexts) {
+      await assert.rejects(invoke, {
+        name: "TypeError",
+        message: "Handoff context must be a non-array object.",
+      });
+    }
+  });
+});
+
 describe("handoff tab separation (review fix 1)", () => {
   test("automatic interception hands off over HTTP, never navigating any tab", async () => {
     const chrome = makeChrome({
