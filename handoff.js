@@ -657,6 +657,7 @@ async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(
 /// the request comes from an incognito tab. Paired listeners must prove their
 /// identity before the retry; unpaired retries stay URL-only.
 async function wakeGrabAndWait(url, tabId, incognito, ctx) {
+  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
   const secret = await getPairingCode();
 
   // Resolve the source tab's cookie store before navigation changes the tab,
@@ -668,21 +669,16 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx) {
     // when forwarding is disabled. These checks are only needed for a cookie
     // snapshot; the URL-only wake still proceeds.
     if (!(await hasCookiePermission())) {
-      if (ctx && typeof ctx === "object") {
-        ctx.cookieWarning =
-          COOKIE_WARNINGS.permission;
-      }
+      ctx.cookieWarning = COOKIE_WARNINGS.permission;
     } else {
       try {
         // The original tab's store must be captured before grab:// navigation.
         resolvedCookieStoreId = await resolveStoreId(ctx);
         shouldPrepareCookies = true;
       } catch {
-        if (ctx && typeof ctx === "object") {
-          ctx.preparedCookies = [];
-          ctx.cookieWarning =
-            "Grab could not resolve this site's cookie store. The URL was sent without cookies.";
-        }
+        ctx.preparedCookies = [];
+        ctx.cookieWarning =
+          "Grab could not resolve this site's cookie store. The URL was sent without cookies.";
       }
     }
   }
@@ -697,8 +693,6 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx) {
     const [ready] = await Promise.all([wakeInFlight, prepareCookies()]);
     if (
       !ready &&
-      ctx &&
-      typeof ctx === "object" &&
       Array.isArray(ctx.preparedCookies) &&
       ctx.preparedCookies.length > 0 &&
       !ctx.cookieWarning
@@ -751,8 +745,6 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx) {
     const [ready] = await Promise.all([run, prepareCookies()]);
     if (
       !ready &&
-      ctx &&
-      typeof ctx === "object" &&
       Array.isArray(ctx.preparedCookies) &&
       ctx.preparedCookies.length > 0 &&
       !ctx.cookieWarning
