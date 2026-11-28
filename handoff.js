@@ -443,8 +443,18 @@ async function resolveStoreId(ctx) {
 /// STATUS_MAYBE_SENT when the POST may have reached Grab but the answer
 /// was lost (timeout). The caller must not fall back to grab:// on
 /// STATUS_MAYBE_SENT — that would risk a duplicate download.
-async function postToGrab(url, ctx) {
-  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
+/// Preserve the caller's context object because warning fields are written
+/// back to it. Reject malformed contexts instead of silently replacing them
+/// with a local object whose warnings the caller cannot observe.
+function requireHandoffContext(ctx = {}) {
+  if (ctx === null || typeof ctx !== "object" || Array.isArray(ctx)) {
+    throw new TypeError("Handoff context must be a non-array object.");
+  }
+  return ctx;
+}
+
+async function postToGrab(url, ctx = {}) {
+  ctx = requireHandoffContext(ctx);
   // Preserve warnings produced by the cold-start cookie preflight when its
   // prepared snapshot is reused for the authenticated retry.
   if (!Array.isArray(ctx.preparedCookies)) {
@@ -598,8 +608,8 @@ async function postToGrab(url, ctx) {
 
 /// POST to Grab, retrying briefly on 429 (queue full). Resolves to the final
 /// HTTP status, or 0 when Grab isn't reachable.
-async function postToGrabWithRetry(url, ctx, retryDelays = HANDOFF_RETRY_DELAYS_MS) {
-  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
+async function postToGrabWithRetry(url, ctx = {}, retryDelays = HANDOFF_RETRY_DELAYS_MS) {
+  ctx = requireHandoffContext(ctx);
   let status = await postToGrab(url, ctx);
   for (const delay of retryDelays) {
     if (status !== 429) break;
@@ -647,8 +657,8 @@ async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(
 /// source-page referrer when there are no cookies, forwarding is disabled, or
 /// the request comes from an incognito tab. Paired listeners must prove their
 /// identity before the retry; unpaired retries stay URL-only.
-async function wakeGrabAndWait(url, tabId, incognito, ctx) {
-  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
+async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
+  ctx = requireHandoffContext(ctx);
   const secret = await getPairingCode();
 
   // Resolve the source tab's cookie store before navigation changes the tab,
