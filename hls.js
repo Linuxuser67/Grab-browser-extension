@@ -323,8 +323,16 @@ function isHlsPlaylistFetchAllowed(value, tabOrigin = null) {
 /// Null means the content could not be safely inspected; callers keep it.
 async function fetchHlsPlaylistText(value, tabOrigin = null) {
   if (!isHlsPlaylistFetchAllowed(value, tabOrigin)) return null;
-  if (hlsPlaylistTextCache.has(value)) {
-    return hlsPlaylistTextCache.get(value);
+  const cached = hlsPlaylistTextCache.get(value);
+  if (cached) {
+    if (cached.expiresAt > performance.now()) {
+      // Refresh insertion order so the size bound evicts least-recently-used
+      // playlist text, not the most-recently inspected live playlist.
+      hlsPlaylistTextCache.delete(value);
+      hlsPlaylistTextCache.set(value, cached);
+      return cached.text;
+    }
+    hlsPlaylistTextCache.delete(value);
   }
 
   const controller = new AbortController();
@@ -367,7 +375,10 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
       text = (await response.text()).slice(0, HLS_PLAYLIST_TEXT_LIMIT);
     }
 
-    hlsPlaylistTextCache.set(value, text);
+    hlsPlaylistTextCache.set(value, {
+      text,
+      expiresAt: performance.now() + HLS_PUBLIC_INSPECTION_CACHE_TTL_MS,
+    });
     if (hlsPlaylistTextCache.size > 100) {
       hlsPlaylistTextCache.delete(hlsPlaylistTextCache.keys().next().value);
     }
