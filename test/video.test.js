@@ -4370,6 +4370,41 @@ describe("HLS master playlist filtering", () => {
     return bg.preferMasterPlaylists(urls, null, urls, inspect);
   }
 
+  test("private live playlist text expires using a monotonic TTL", async () => {
+    const originalMonotonicNow = performance.now;
+    const originalFetch = globalThis.fetch;
+    let monotonicNow = 1_000;
+    let body = MEDIA;
+    let fetchCount = 0;
+    performance.now = () => monotonicNow;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return { ok: true, text: async () => body };
+    };
+
+    try {
+      const bg = loadBackground(makeChrome());
+      const url = "http://192.168.1.20/hls/master.m3u8";
+      const origin = "http://192.168.1.20/watch";
+      const inspect = () => bg.inspectHlsPlaylist(url, origin);
+
+      assert.equal((await inspect()).is_master, false);
+      assert.equal(fetchCount, 1);
+
+      body = MASTER;
+      monotonicNow += bg.HLS_PUBLIC_INSPECTION_CACHE_TTL_MS - 1;
+      assert.equal((await inspect()).is_master, false, "a fresh cached playlist is reused");
+      assert.equal(fetchCount, 1);
+
+      monotonicNow += 2;
+      assert.equal((await inspect()).is_master, true, "expired live playlist text is refreshed");
+      assert.equal(fetchCount, 2);
+    } finally {
+      performance.now = originalMonotonicNow;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("drops only explicit variant and audio playlist references", async () => {
     const master = "https://cdn.example.com/v/42/master.m3u8";
     const variant = "https://cdn.example.com/v/42/renditions/720/chunklist.m3u8";
