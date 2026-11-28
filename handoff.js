@@ -444,6 +444,7 @@ async function resolveStoreId(ctx) {
 /// was lost (timeout). The caller must not fall back to grab:// on
 /// STATUS_MAYBE_SENT — that would risk a duplicate download.
 async function postToGrab(url, ctx) {
+  ctx = ctx && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : {};
   // Preserve warnings produced by the cold-start cookie preflight when its
   // prepared snapshot is reused for the authenticated retry.
   if (ctx && typeof ctx === "object" && !Array.isArray(ctx.preparedCookies)) {
