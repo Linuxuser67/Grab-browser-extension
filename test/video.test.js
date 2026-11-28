@@ -215,24 +215,29 @@ describe("classifyStream", () => {
   test("a click without a real tab falls back to the active tab", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
-    // Grab down: handoff fails, falls back to tab navigation.
-    globalThis.fetch = async () => {
-      throw new Error("connection refused");
-    };
-    const L = chrome._listeners;
-    await L["tabs.onActivated"]({ tabId: 5 });
-    L["webRequest.onResponseStarted"]({ tabId: 5, url: "https://a.example.com/a.mp4", responseHeaders: [] });
-    // Direct-media sniffing remains associated with an observed video; the
-    // independent network-only path is reserved for HLS/DASH manifests.
-    L["runtime.onMessage"](
-      { type: "grab-videos-detected", videos: [{ src: "https://a.example.com/v.mp4", blob: false }] },
-      { tab: { id: 5 } }
-    );
-    await new Promise((r) => setTimeout(r, 30));
-    await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: -1 });
-    const call = chrome._calls.find(([n]) => n === "tabs.update");
-    assert.ok(call, "navigated");
-    assert.equal(call[2], undefined, "no tab id passed for TAB_ID_NONE");
+    const originalFetch = globalThis.fetch;
+    try {
+      // Grab down: handoff fails, falls back to tab navigation.
+      globalThis.fetch = async () => {
+        throw new Error("connection refused");
+      };
+      const L = chrome._listeners;
+      await L["tabs.onActivated"]({ tabId: 5 });
+      L["webRequest.onResponseStarted"]({ tabId: 5, url: "https://a.example.com/a.mp4", responseHeaders: [] });
+      // Direct-media sniffing remains associated with an observed video; the
+      // independent network-only path is reserved for HLS/DASH manifests.
+      L["runtime.onMessage"](
+        { type: "grab-videos-detected", videos: [{ src: "https://a.example.com/v.mp4", blob: false }] },
+        { tab: { id: 5 } }
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: -1 });
+      const call = chrome._calls.find(([n]) => n === "tabs.update");
+      assert.ok(call, "navigated");
+      assert.equal(call[2], undefined, "no tab id passed for TAB_ID_NONE");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test("the top frame's title follows the page; a subframe only fills a gap", async () => {

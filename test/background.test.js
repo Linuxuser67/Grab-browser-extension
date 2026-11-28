@@ -1037,7 +1037,8 @@ describe("handoff tab separation (review fix 1)", () => {
     );
     // Right-click on the video element (blob: srcUrl), main menu item.
     let postedUrl = null;
-    globalThis.fetch = async (url, opts) => {
+    globalThis.fetch = async (url, opts = {}) => {
+      if (opts.method === "GET") return { status: 200, ok: true };
       postedUrl = JSON.parse(opts.body).url;
       return { status: 200, ok: true };
     };
@@ -1070,7 +1071,8 @@ describe("handoff tab separation (review fix 1)", () => {
     );
     // Right-click the second video (direct URL src).
     let postedUrl = null;
-    globalThis.fetch = async (url, opts) => {
+    globalThis.fetch = async (url, opts = {}) => {
+      if (opts.method === "GET") return { status: 200, ok: true };
       postedUrl = JSON.parse(opts.body).url;
       return { status: 200, ok: true };
     };
@@ -1110,7 +1112,8 @@ describe("handoff tab separation (review fix 1)", () => {
     await new Promise((r) => setTimeout(r, 50));
     // The main menu fallback should still find the preserved video.
     let postedUrl = null;
-    globalThis.fetch = async (url, opts) => {
+    globalThis.fetch = async (url, opts = {}) => {
+      if (opts.method === "GET") return { status: 200, ok: true };
       postedUrl = JSON.parse(opts.body).url;
       return { status: 200, ok: true };
     };
@@ -3166,8 +3169,10 @@ describe("HTTP handoff to Grab", () => {
   test("requests the confirm=1 answer and allows time for the dialog", async () => {
     mockFetch(200);
     await bg.handOff("https://example.com/f.zip");
-    assert.ok(fetchCalls[0].url.endsWith("/add?confirm=1"));
-    assert.ok(fetchCalls[0].opts.signal, "the wait is bounded by an abort signal");
+    const add = posts()[0];
+    assert.ok(add, "a handoff POST is sent after the liveness probe");
+    assert.ok(add.url.endsWith("/add?confirm=1"));
+    assert.ok(add.opts.signal, "the wait is bounded by an abort signal");
   });
 });
 
