@@ -1763,6 +1763,19 @@ describe("HTTP handoff to Grab", () => {
     await assert.rejects(bg.probeGrab(""), /connection refused/);
   });
 
+  test("paired identity verification rejects empty and non-string secrets", async () => {
+    let requests = 0;
+    globalThis.fetch = async () => {
+      requests += 1;
+      return { status: 200, ok: true, json: async () => ({ proof: "0".repeat(64) }) };
+    };
+
+    for (const secret of ["", null, undefined, 0, {}, []]) {
+      assert.equal(await bg.verifyGrab(secret), false, "invalid identity secrets fail closed");
+    }
+    assert.equal(requests, 0, "invalid secrets must not reach the listener");
+  });
+
   test("cookie read failures are visible while preserving the URL handoff", async () => {
     await pair();
     mockPairedGrab();
@@ -3727,12 +3740,12 @@ describe("review hardening (1.5.8)", () => {
 
 
 describe("global interception warnings", () => {
-  test("verified Grab status clears a lingering global interception warning", async () => {
+  test("verified status polling leaves unresolved global warnings visible", async () => {
     const secret = pairedLocal().pairingCode;
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
     await chrome.action.setBadgeText({ text: "!" });
-    await chrome.action.setTitle({ title: "Stale pairing warning" });
+    await chrome.action.setTitle({ title: "Cookie access is not granted" });
 
     globalThis.fetch = async (url) => {
       const nonce = new URL(url).searchParams.get("n");
@@ -3743,17 +3756,19 @@ describe("global interception warnings", () => {
     };
 
     assert.deepEqual(await bg.grabStatus(), { state: "verified" });
-    assert.ok(
+    assert.equal(
       chrome._calls.some(
         ([name, args]) => name === "action.setBadgeText" && args.text === "",
       ),
-      "verified pairing clears the global badge text",
+      false,
+      "a status poll must not clear an unresolved cookie warning",
     );
-    assert.ok(
+    assert.equal(
       chrome._calls.some(
         ([name, args]) => name === "action.setTitle" && args.title === "",
       ),
-      "verified pairing clears the global tooltip",
+      false,
+      "a status poll must not clear the warning tooltip",
     );
   });
 
