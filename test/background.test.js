@@ -1043,7 +1043,7 @@ describe("handoff tab separation (review fix 1)", () => {
     assert.equal(anyTab, false);
   });
 
-  test("generic video context menu forwards captions for a direct HTML5 source", async () => {
+  test("generic video context menu sends the page URL for a direct HTML5 source", async () => {
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
     const tabId = 52;
@@ -1079,17 +1079,16 @@ describe("handoff tab separation (review fix 1)", () => {
     );
 
     const handoff = chrome._calls.find(([name]) => name === "handoff");
-    assert.ok(handoff, "the direct video source is handed to Grab");
-    assert.equal(handoff[1], mediaUrl);
-    assert.deepEqual(handoff[2].captions, [{
-      url: captionUrl,
-      headers: [],
-      language: "en",
-      format: "vtt",
-    }]);
+    assert.ok(handoff, "the video's page URL is handed to Grab");
+    assert.equal(handoff[1], pageUrl);
+    assert.equal(
+      handoff[2].captions,
+      undefined,
+      "captions remain with the detected-video submenu",
+    );
   });
 
-  test("generic video context menu resolves an opaque blob source and forwards its captions", async () => {
+  test("generic video context menu sends the page URL for an opaque blob player", async () => {
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
     const tabId = 53;
@@ -1143,14 +1142,13 @@ describe("handoff tab separation (review fix 1)", () => {
     );
 
     const handoff = chrome._calls.find(([name]) => name === "handoff");
-    assert.ok(handoff, "the resolved HTTP manifest is handed to Grab");
-    assert.equal(handoff[1], manifestUrl);
-    assert.deepEqual(handoff[2].captions, [{
-      url: captionUrl,
-      headers: [],
-      language: "fr",
-      format: "vtt",
-    }]);
+    assert.ok(handoff, "the video's page URL is handed to Grab");
+    assert.equal(handoff[1], pageUrl);
+    assert.equal(
+      handoff[2].captions,
+      undefined,
+      "captions remain with the detected-video submenu",
+    );
   });
 
   test("explicit context-menu send uses HTTP handoff when Grab is up", async () => {
@@ -1265,7 +1263,7 @@ describe("handoff tab separation (review fix 1)", () => {
     }
   });
 
-  test("main menu on video element uses detected video URL, not page URL", async () => {
+  test("main menu on video element uses the video's page URL, not the stream", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
     // Simulate video detection for tab 1.
@@ -1294,10 +1292,10 @@ describe("handoff tab separation (review fix 1)", () => {
       },
       { id: 1 }
     );
-    assert.equal(postedUrl, "https://example.com/streamer/");
+    assert.equal(postedUrl, "https://example.com/");
   });
 
-  test("right-click matches video by srcUrl among multiple detected", async () => {
+  test("video right-click sends the page URL with several detected streams", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
     const sender = { id: chrome.runtime.id, tab: { id: 2, url: "https://example.com/feed" }, frameId: 0 };
@@ -1328,10 +1326,10 @@ describe("handoff tab separation (review fix 1)", () => {
       },
       { id: 2 }
     );
-    assert.equal(postedUrl, "https://cdn.example.com/v2.mp4");
+    assert.equal(postedUrl, "https://example.com/feed");
   });
 
-  test("empty re-report keeps known videos (live element swap)", async () => {
+  test("empty re-report keeps known videos for the detected submenu", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
     await chrome._listeners["tabs.onActivated"]({ tabId: 7 });
@@ -1369,7 +1367,7 @@ describe("handoff tab separation (review fix 1)", () => {
       },
       { id: 7 }
     );
-    assert.equal(postedUrl, "https://cdn.example.com/v/clip.mp4");
+    assert.equal(postedUrl, "https://example.com/");
   });
 
   test("authoritative empty report removes a stopped video from the context menu", async () => {
@@ -3635,7 +3633,7 @@ describe("explicit context-menu page URL", () => {
     assert.equal(await bg.resolvedBlobVideoUrlForFrame(148, 0), first);
   });
 
-  test("blob right-click uses only the stream observed in its frame", async () => {
+  test("blob right-click sends the video's page URL, not a stream from its frame", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const targetUrl = "https://cdn.example.com/frame-7/master.m3u8";
@@ -3662,11 +3660,14 @@ describe("explicit context-menu page URL", () => {
       },
       { id: 88, url: "https://example.com/watch", incognito: false },
     );
-    assert.ok(chrome._calls.some(([name, url]) => name === "handoff" && url === targetUrl));
-    assert.ok(!chrome._calls.some(([name, url]) => name === "handoff" && url === unrelatedUrl));
+    assert.ok(
+      chrome._calls.some(([name, url]) => name === "handoff" && url === "https://example.com/"),
+      "the frame's page URL is handed off, not the tab URL or a detected stream",
+    );
+    assert.ok(!chrome._calls.some(([name, url]) => name === "handoff" && (url === targetUrl || url === unrelatedUrl)));
   });
 
-  test("blob right-click does not borrow another player's direct stream", async () => {
+  test("blob right-click does not hand off a direct stream from the player's frame", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const manifest = "https://cdn.example.com/master.m3u8";
@@ -3690,11 +3691,11 @@ describe("explicit context-menu page URL", () => {
       },
       { id: 89, url: "https://example.com/watch", incognito: false },
     );
-    assert.ok(chrome._calls.some(([name, url]) => name === "handoff" && url === "https://example.com/watch"));
-    assert.ok(!chrome._calls.some(([name, url]) => name === "handoff" && (url === manifest || url === direct)));
+    assert.ok(chrome._calls.some(([name, url]) => name === "handoff" && url === "https://example.com/"));
+    assert.ok(!chrome._calls.some(([name, url]) => name === "handoff" && (url === manifest || url === direct || url === "https://example.com/watch")));
   });
 
-  test("a detected video still takes priority over the page URL", async () => {
+  test("the video's page URL takes priority over a detected stream", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const videoUrl = "https://cdn.example.com/watch/720p.m3u8";
@@ -3725,8 +3726,12 @@ describe("explicit context-menu page URL", () => {
     );
 
     assert.ok(
-      chrome._calls.some(([name, url]) => name === "handoff" && url === videoUrl),
-      "a detected stream should still be handed off instead of the page URL",
+      chrome._calls.some(([name, url]) => name === "handoff" && url === "https://example.com/"),
+      "the frame's page URL is handed off instead of the detected stream",
+    );
+    assert.ok(
+      !chrome._calls.some(([name, url]) => name === "handoff" && url === videoUrl),
+      "the detected stream stays in the detected-video submenu",
     );
   });
 });

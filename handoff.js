@@ -1040,6 +1040,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     updateTab(tab && tab.id, magnet);
     return;
   }
+  // Right-clicking a video behaves like the old yt-dlp menu: hand Grab the
+  // video's own page URL, not the detected stream. Direct streams and their
+  // captions stay in the "Videos detected by Grab" submenu.
+  if (info.mediaType === "video") {
+    const videoPageUrl = toGrabUrl(info.pageUrl) ? info.pageUrl : pageUrl;
+    if (videoPageUrl) {
+      await explicitSend(videoPageUrl, tab && tab.id, tab && tab.incognito === true);
+      return;
+    }
+  }
   // A media context menu can provide blob:/data: instead of a downloadable
   // URL. Resolve it against the exact element and originating frame; never
   // choose the first stream found elsewhere in the tab.
