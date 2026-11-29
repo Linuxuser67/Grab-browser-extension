@@ -760,9 +760,37 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
 }
 
 /// A newer global warning invalidates a clear that began before it arrived.
-/// This is worker-local because action changes themselves are worker events.
+/// The category is also stored in session storage because the action badge
+/// survives an MV3 worker restart, while ordinary globals do not.
+const GLOBAL_WARNING_KIND_KEY = "globalWarningKind";
 let globalWarningRevision = 0;
 let globalWarningKind = null;
+let globalWarningStateTouched = false;
+let globalWarningKindWrite = Promise.resolve();
+
+const globalWarningKindReady = (async () => {
+  try {
+    const stored = await chrome.storage.session.get(GLOBAL_WARNING_KIND_KEY);
+    if (!globalWarningStateTouched) {
+      const kind = stored && stored[GLOBAL_WARNING_KIND_KEY];
+      globalWarningKind = typeof kind === "string" ? kind : null;
+    }
+  } catch {
+    // The badge can still be cleared by a successful handoff in this worker.
+  }
+})();
+
+function persistGlobalWarningKind(kind) {
+  const write = globalWarningKindWrite.catch(() => {}).then(async () => {
+    if (kind === null) {
+      await chrome.storage.session.remove(GLOBAL_WARNING_KIND_KEY);
+    } else {
+      await chrome.storage.session.set({ [GLOBAL_WARNING_KIND_KEY]: kind });
+    }
+  });
+  globalWarningKindWrite = write.catch(() => {});
+  return globalWarningKindWrite;
+}
 
 function currentGlobalWarningRevision() {
   return globalWarningRevision;
@@ -776,6 +804,7 @@ async function clearGlobalWarning(
   expectedRevision = globalWarningRevision,
   expectedKind = null,
 ) {
+  await globalWarningKindReady;
   if (expectedRevision !== globalWarningRevision) return;
   if (expectedKind && globalWarningKind !== expectedKind) return;
   try {
@@ -785,7 +814,11 @@ async function clearGlobalWarning(
       (expectedKind && globalWarningKind !== expectedKind)
     ) return;
     await chrome.action.setTitle({ title: "" });
-    if (expectedRevision === globalWarningRevision) globalWarningKind = null;
+    if (expectedRevision === globalWarningRevision) {
+      globalWarningStateTouched = true;
+      globalWarningKind = null;
+      await persistGlobalWarningKind(null);
+    }
   } catch {}
 }
 
@@ -796,7 +829,10 @@ async function flagTab(tabId, title, kind = "handoff") {
   if (scope) warnedTabs.add(tabId);
   else {
     globalWarningRevision += 1;
+    globalWarningStateTouched = true;
     globalWarningKind = kind;
+    await globalWarningKindReady;
+    await persistGlobalWarningKind(kind);
   }
   try {
     await chrome.action.setBadgeText({ ...(scope || {}), text: "!" });
@@ -812,9 +848,18 @@ if (chrome.storage && chrome.storage.onChanged &&
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local" || !changes || !changes.pairingCode) return;
     const code = normalizePairingCode(changes.pairingCode.newValue);
-    if (SHARED_PAIRING_CODE_RE.test(code)) {
-      void clearGlobalWarning(globalWarningRevision, "pairing");
-    }
+    if (!SHARED_PAIRING_CODE_RE.test(code)) return;
+    void (async () => {
+      try {
+        // Saving a well-formed code is not itself proof that it pairs with
+        // Grab. Clear only after the listener proves this exact saved code.
+        if (!(await verifyGrab(code))) return;
+        if (await getPairingCode() !== code) return;
+        await clearGlobalWarning(globalWarningRevision, "pairing");
+      } catch {
+        // A failed or unavailable listener does not resolve the warning.
+      }
+    })();
   });
 }
 
@@ -823,7 +868,7 @@ if (chrome.permissions && chrome.permissions.onAdded &&
   chrome.permissions.onAdded.addListener((added) => {
     if (!added || !Array.isArray(added.permissions) ||
         !added.permissions.includes("cookies")) return;
-    void clearGlobalWarning(globalWarningRevision, "cookies");
+    void clearGlobalWarning(globalWarningRevision, "cookie-permission");
   });
 }
 
@@ -923,7 +968,10 @@ async function showPairingWarning(ctx, status) {
 
 /// Show why a handoff was accepted without a fully usable cookie jar.
 async function showCookieWarning(ctx) {
-  await flagTab(ctx.tabId, ctx.cookieWarning, "cookies");
+  const kind = ctx.cookieWarning === COOKIE_WARNINGS.permission
+    ? "cookie-permission"
+    : "cookies";
+  await flagTab(ctx.tabId, ctx.cookieWarning, kind);
 }
 
 // --- Explicit sends -------------------------------------------------------
