@@ -217,6 +217,16 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
 const hlsPlaylistTextCache = new Map();
 const HLS_PLAYLIST_TEXT_CACHE_TTL_MS = 10_000;
 const HLS_PLAYLIST_TEXT_LIMIT = 256 * 1024;
+
+function cacheHlsPlaylistText(value, text) {
+  hlsPlaylistTextCache.set(value, {
+    text,
+    expiresAt: performance.now() + HLS_PLAYLIST_TEXT_CACHE_TTL_MS,
+  });
+  if (hlsPlaylistTextCache.size > 100) {
+    hlsPlaylistTextCache.delete(hlsPlaylistTextCache.keys().next().value);
+  }
+}
 const HLS_PLAYLIST_FETCH_TIMEOUT_MS = 5000;
 const HLS_PLAYLIST_FETCH_CONCURRENCY = 4;
 
@@ -349,7 +359,10 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
       redirect: "error",
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      cacheHlsPlaylistText(value, null);
+      return null;
+    }
 
     let text;
     if (response.body && typeof response.body.getReader === "function") {
@@ -376,15 +389,10 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
       text = (await response.text()).slice(0, HLS_PLAYLIST_TEXT_LIMIT);
     }
 
-    hlsPlaylistTextCache.set(value, {
-      text,
-      expiresAt: performance.now() + HLS_PLAYLIST_TEXT_CACHE_TTL_MS,
-    });
-    if (hlsPlaylistTextCache.size > 100) {
-      hlsPlaylistTextCache.delete(hlsPlaylistTextCache.keys().next().value);
-    }
+    cacheHlsPlaylistText(value, text);
     return text;
   } catch {
+    cacheHlsPlaylistText(value, null);
     return null;
   } finally {
     clearTimeout(timer);

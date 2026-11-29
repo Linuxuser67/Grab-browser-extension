@@ -4461,6 +4461,73 @@ describe("HLS master playlist filtering", () => {
     return bg.preferMasterPlaylists(urls, null, urls, inspect);
   }
 
+  test("caches failed private playlist responses for the text-cache TTL", async () => {
+    const originalMonotonicNow = performance.now;
+    const originalFetch = globalThis.fetch;
+    let monotonicNow = 5_000;
+    let shouldFail = true;
+    let fetchCount = 0;
+    performance.now = () => monotonicNow;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return shouldFail
+        ? { ok: false, status: 503 }
+        : { ok: true, text: async () => MASTER };
+    };
+
+    try {
+      const bg = loadBackground(makeChrome());
+      const url = "http://192.168.1.20/hls/failing-response.m3u8";
+      const origin = "http://192.168.1.20/watch";
+      const inspect = () => bg.inspectHlsPlaylist(url, origin);
+
+      assert.equal(await inspect(), null);
+      assert.equal(await inspect(), null);
+      assert.equal(fetchCount, 1, "the cached negative result avoids another request");
+
+      shouldFail = false;
+      monotonicNow += bg.HLS_PLAYLIST_TEXT_CACHE_TTL_MS + 1;
+      assert.equal((await inspect()).is_master, true, "the failed entry expires and is retried");
+      assert.equal(fetchCount, 2);
+    } finally {
+      performance.now = originalMonotonicNow;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("caches private playlist fetch exceptions for the text-cache TTL", async () => {
+    const originalMonotonicNow = performance.now;
+    const originalFetch = globalThis.fetch;
+    let monotonicNow = 8_000;
+    let shouldFail = true;
+    let fetchCount = 0;
+    performance.now = () => monotonicNow;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      if (shouldFail) throw new Error("connection reset");
+      return { ok: true, text: async () => MASTER };
+    };
+
+    try {
+      const bg = loadBackground(makeChrome());
+      const url = "http://192.168.1.20/hls/failing-network.m3u8";
+      const origin = "http://192.168.1.20/watch";
+      const inspect = () => bg.inspectHlsPlaylist(url, origin);
+
+      assert.equal(await inspect(), null);
+      assert.equal(await inspect(), null);
+      assert.equal(fetchCount, 1, "the exception is negative-cached");
+
+      shouldFail = false;
+      monotonicNow += bg.HLS_PLAYLIST_TEXT_CACHE_TTL_MS + 1;
+      assert.equal((await inspect()).is_master, true);
+      assert.equal(fetchCount, 2);
+    } finally {
+      performance.now = originalMonotonicNow;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("private live playlist text expires using a monotonic TTL", async () => {
     const originalMonotonicNow = performance.now;
     const originalFetch = globalThis.fetch;
