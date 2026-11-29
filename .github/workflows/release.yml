@@ -52,13 +52,11 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           root="$PWD"
-          zip -qr "grab-extension-${TAG}.zip" . \
-            -x ".git/*" ".github/*" "build-aux/*" "test/*" "amo-assets/*" "assets/*" "README.md" "manifest.firefox.json" "grab-extension-*.zip"
-          zip -qr "grab-extension-firefox-${TAG}.zip" . \
-            -x ".git/*" ".github/*" "build-aux/*" "test/*" "amo-assets/*" "assets/*" "README.md" "manifest.json" "manifest.firefox.json" "grab-extension-*.zip"
           tmpdir="$(mktemp -d)"
-          cp manifest.firefox.json "$tmpdir/manifest.json"
-          (cd "$tmpdir" && zip -q "$root/grab-extension-firefox-${TAG}.zip" manifest.json)
+          python3 build-aux/package-extension.py --target chrome --output "$tmpdir/chrome"
+          python3 build-aux/package-extension.py --target firefox --output "$tmpdir/firefox"
+          (cd "$tmpdir/chrome" && zip -qr "$root/grab-extension-${TAG}.zip" .)
+          (cd "$tmpdir/firefox" && zip -qr "$root/grab-extension-firefox-${TAG}.zip" .)
           rm -rf "$tmpdir"
       - name: attach the zips to the release
         env:
