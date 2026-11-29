@@ -362,7 +362,10 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
       redirect: "error",
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      cacheHlsPlaylistText(value, null);
+      return null;
+    }
 
     let text;
     if (response.body && typeof response.body.getReader === "function") {
