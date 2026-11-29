@@ -81,7 +81,10 @@ chrome.runtime.onStartup.addListener(() => {
 /// restore http vs https; needs Grab 4.7.1+.
 function toGrabUrl(url) {
   if (typeof url !== "string") return null;
-  const scheme = /^(https?):\\/\\//i.exec(url)?.[1]?.toLowerCase();
+  const delimiter = url.indexOf("://");
+  if (delimiter < 0) return null;
+  const scheme = url.slice(0, delimiter).toLowerCase();
+  if (scheme !== "http" && scheme !== "https") return null;
   if (!scheme) return null;
   // user:pass@host: Grab refuses credentials in links, and the grab:
   // URL passes through argv (xdg-open), which other local users can read.
