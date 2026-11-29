@@ -1519,6 +1519,92 @@ describe("per-video menu candidates", () => {
 });
 
 describe("cross-frame video URL deduplication", () => {
+  test("the same stream observed in two frames has one row and keeps the newest frame", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 176;
+    const url = "https://cdn.example.com/live/master.m3u8?profile=main";
+    await chrome._listeners["tabs.onActivated"]({ tabId });
+
+    for (const observation of [
+      { frameId: 0, timeStamp: 1_000 },
+      { frameId: 8, timeStamp: 2_000 },
+    ]) {
+      await chrome._listeners["webRequest.onResponseStarted"]({
+        tabId,
+        url,
+        ...observation,
+        responseHeaders: [
+          { name: "content-type", value: "application/vnd.apple.mpegurl" },
+        ],
+      });
+    }
+
+    const candidates = await bg.resolvedVideoCandidates(tabId);
+    assert.equal(candidates.length, 1, "a shared stream is represented by one row");
+    assert.equal(candidates[0].url, url);
+    assert.equal(candidates[0].frameId, 8, "the newest observation keeps its source frame");
+  });
+
+  test("a query marker scoped to one frame cannot change cross-frame identity", async () => {
+    const originalNow = Date.now;
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 177;
+    const path = "https://cdn.example.com/live/master.m3u8";
+    const latestUrl = path + "?view=four";
+    Date.now = () => 10_000;
+
+    try {
+      await chrome._listeners["tabs.onActivated"]({ tabId });
+      // Four values for an otherwise identical HLS path promote "view" to a
+      // rotating parameter only in frame 0.
+      for (const [index, value] of ["one", "two", "three", "four"].entries()) {
+        await chrome._listeners["webRequest.onResponseStarted"]({
+          tabId,
+          frameId: 0,
+          url: path + "?view=" + value,
+          timeStamp: 1_000 + index * 100,
+          responseHeaders: [
+            { name: "content-type", value: "application/vnd.apple.mpegurl" },
+          ],
+        });
+      }
+      await chrome._listeners["webRequest.onResponseStarted"]({
+        tabId,
+        frameId: 8,
+        url: latestUrl,
+        timeStamp: 2_000,
+        responseHeaders: [
+          { name: "content-type", value: "application/vnd.apple.mpegurl" },
+        ],
+      });
+
+      const finds = bg._videoFinds.get(tabId);
+      const frameZeroMarkers = finds.rotatingQueryParamsByFrame.get(0);
+      assert.ok(
+        frameZeroMarkers?.get(path)?.has("view"),
+        "the marker is present only in the frame that observed rotating values",
+      );
+      assert.equal(
+        finds.rotatingQueryParamsByFrame.has(8),
+        false,
+        "the second frame has no matching marker",
+      );
+
+      const candidates = await bg.resolvedVideoCandidates(tabId);
+      assert.equal(
+        candidates.length,
+        1,
+        "frame-local rotation metadata must not split the cross-frame identity",
+      );
+      assert.equal(candidates[0].url, latestUrl);
+      assert.equal(candidates[0].frameId, 8);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
   test("rotating query tokens for the same direct video keep the latest frame URL", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
