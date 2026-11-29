@@ -320,12 +320,13 @@ describe("toGrabUrl", () => {
   });
 
   test("serializes the parsed URL rather than preserving raw tab characters", () => {
+    const tab = String.fromCharCode(9);
     assert.equal(
-      bg.toGrabUrl("https://example.com/\\tfile.zip"),
+      bg.toGrabUrl("https://example.com/" + tab + "file.zip"),
       "grab://https/example.com/file.zip",
     );
     assert.equal(
-      bg.toGrabUrl("https://exa\\tmple.com/file.zip"),
+      bg.toGrabUrl("https://exa" + tab + "mple.com/file.zip"),
       "grab://https/example.com/file.zip",
     );
   });
