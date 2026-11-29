@@ -981,14 +981,23 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 // The toolbar button now opens popup.html (default_popup in the manifest),
 // which hosts the settings UI directly.
 
-chrome.commands.onCommand.addListener((command) => {
+chrome.commands.onCommand.addListener(async (command) => {
   if (command !== "send-tab-to-grab") return;
-  chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
-    const url = tabs[0] && tabs[0].url;
+  let tab;
+  try {
+    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const url = tab && tab.url;
     // Paired HTTP handoff first (sends cookies); grab:// fallback only when
     // Grab isn't reachable at all.
-    if (url) await explicitSend(url, tabs[0].id, tabs[0].incognito === true);
-  });
+    if (url) await explicitSend(url, tab.id, tab.incognito === true);
+  } catch {
+    if (tab) {
+      await flagTab(
+        tab.id,
+        "Grab could not complete the keyboard handoff. Check Grab before retrying.",
+      );
+    }
+  }
 });
 
 
