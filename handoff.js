@@ -741,11 +741,22 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
 }
 
 /// Put a persistent warning on the originating tab. Video-menu refreshes must not erase it.
+/// A newer global warning invalidates a clear that began before it arrived.
+/// This is worker-local because action changes themselves are worker events.
+let globalWarningRevision = 0;
+
+function currentGlobalWarningRevision() {
+  return globalWarningRevision;
+}
+
 /// Clear only the global action fallback. Tab-scoped warning overrides remain
-/// in place until their own handoff succeeds or their tab closes.
-async function clearGlobalWarning() {
+/// in place until their own handoff succeeds or their tab closes. A clear
+/// started by an older handoff must not erase a warning raised while it waited.
+async function clearGlobalWarning(expectedRevision = globalWarningRevision) {
+  if (expectedRevision !== globalWarningRevision) return;
   try {
     await chrome.action.setBadgeText({ text: "" });
+    if (expectedRevision !== globalWarningRevision) return;
     await chrome.action.setTitle({ title: "" });
   } catch {}
 }
@@ -754,6 +765,7 @@ async function flagTab(tabId, title) {
   if (!title) return;
   const scope = tabScope(tabId);
   if (scope) warnedTabs.add(tabId);
+  else globalWarningRevision += 1;
   try {
     await chrome.action.setBadgeText({ ...(scope || {}), text: "!" });
     await chrome.action.setBadgeBackgroundColor({ ...(scope || {}), color: "#cc0000" });
