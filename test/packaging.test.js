@@ -63,3 +63,103 @@ test("Firefox lint and Chrome/Firefox release staging use the same runtime file 
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 });
+
+
+test("packager preserves existing output unless --force is explicit", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-force-"));
+  try {
+    const output = path.join(temporary, "output");
+    fs.mkdirSync(output);
+    const sentinel = path.join(output, "keep.txt");
+    fs.writeFileSync(sentinel, "preserve me");
+
+    let failure;
+    try {
+      execFileSync("python3", [
+        PACKAGER, "--target", "chrome", "--output", output,
+      ], { stdio: "pipe" });
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure, "a non-empty output directory must be rejected");
+    assert.match(String(failure.stderr), /output directory is not empty/);
+    assert.equal(fs.readFileSync(sentinel, "utf8"), "preserve me");
+
+    execFileSync("python3", [
+      PACKAGER, "--target", "chrome", "--output", output, "--force",
+    ]);
+    assert.equal(fs.existsSync(sentinel), false);
+    assert.ok(fs.existsSync(path.join(output, "manifest.json")));
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("packager excludes names only at the repository root", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-roots-"));
+  try {
+    const source = path.join(temporary, "source");
+    const output = path.join(temporary, "output");
+    const write = (relative, contents = "") => {
+      const absolute = path.join(source, relative);
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      fs.writeFileSync(absolute, contents);
+    };
+
+    write("manifest.json", "{}");
+    write("manifest.firefox.json", "{}");
+    write("README.md", "root readme");
+    write("package.json", "{}");
+    write("package-lock.json", "{}");
+    write("grab-extension-dev.zip", "root archive");
+    write("test/root-only.js");
+    write("assets/root-only.svg");
+    write("build-aux/root-only.py");
+    write("vendor/test/keep.js");
+    write("vendor/assets/keep.svg");
+    write("vendor/build-aux/keep.py");
+    write("vendor/README.md", "nested readme");
+    write("vendor/package.json", "{}");
+    write("vendor/grab-extension-nested.zip", "nested archive");
+    write("vendor/manifest.firefox.json", "{}");
+
+    const python = [
+      "import importlib.util, sys",
+      "from pathlib import Path",
+      "module_path, source, output = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "module.ROOT = Path(source).resolve()",
+      "module.assemble('chrome', Path(output))",
+    ].join("\n");
+    execFileSync("python3", ["-c", python, PACKAGER, source, output]);
+
+    for (const excluded of [
+      "README.md",
+      "package.json",
+      "package-lock.json",
+      "manifest.firefox.json",
+      "grab-extension-dev.zip",
+      "test/root-only.js",
+      "assets/root-only.svg",
+      "build-aux/root-only.py",
+    ]) {
+      assert.equal(fs.existsSync(path.join(output, excluded)), false, excluded);
+    }
+    for (const retained of [
+      "manifest.json",
+      "vendor/test/keep.js",
+      "vendor/assets/keep.svg",
+      "vendor/build-aux/keep.py",
+      "vendor/README.md",
+      "vendor/package.json",
+      "vendor/grab-extension-nested.zip",
+      "vendor/manifest.firefox.json",
+    ]) {
+      assert.equal(fs.existsSync(path.join(output, retained)), true, retained);
+    }
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
