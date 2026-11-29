@@ -597,6 +597,23 @@ function resumeRetiredFrame(finds, frameId, videos) {
 }
 
 
+/// DOM video sources may only be absolute HTTP(S) URLs. The browser content
+/// script already applies this restriction; enforce it again at ingestion.
+function validVideoSourceUrl(value) {
+  if (typeof value !== "string" || !value || !fitsGrabUrl(value)) return false;
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.hostname !== "" &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 /// A blob URL is retained only as a short-lived element identity for matching
 /// context-menu clicks. It is never included in a handoff to Grab.
 function normalizeVideoReport(rawVideos, maximum) {
@@ -606,7 +623,7 @@ function normalizeVideoReport(rawVideos, maximum) {
   for (const video of input) {
     if (out.length >= maximum) break;
     if (!video || typeof video !== "object") continue;
-    const src = typeof video.src === "string" && video.src && fitsGrabUrl(video.src) ? video.src : null;
+    const src = validVideoSourceUrl(video.src) ? video.src : null;
     const blobUrl = validBlobUrl(video.blobUrl);
     if (!src && video.blob !== true) continue;
     const key = src || blobUrl;

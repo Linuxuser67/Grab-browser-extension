@@ -2397,6 +2397,53 @@ describe("detection wiring", () => {
     );
   });
 
+  test("video report ingestion accepts only absolute HTTP(S) sources", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 1640;
+    const urls = [
+      "https://cdn.example.com/https.mp4",
+      "http://cdn.example.com/http.mp4",
+      "ftp://cdn.example.com/ftp.mp4",
+      "file:///tmp/local.mp4",
+      "blob:https://example.com/src.mp4",
+      "javascript:alert(1)",
+      "//cdn.example.com/protocol-relative.mp4",
+      "https://user:pass@cdn.example.com/credentials.mp4",
+    ];
+
+    await chrome._listeners["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [
+          ...urls.map((src) => ({ src, blob: false })),
+          {
+            src: null,
+            blob: true,
+            blobUrl: "blob:https://example.com/player-identity",
+          },
+        ],
+      },
+      { tab: { id: tabId, url: "https://example.com/watch" }, frameId: 0 },
+    );
+
+    const videos = bg._videoFinds.get(tabId).frames.get(0);
+    assert.deepEqual(
+      videos.map((video) => video.src),
+      [
+        "https://cdn.example.com/https.mp4",
+        "http://cdn.example.com/http.mp4",
+        null,
+      ],
+      "non-HTTP(S), malformed, relative, and credentialed URLs are discarded",
+    );
+    assert.equal(
+      videos[2].blobUrl,
+      "blob:https://example.com/player-identity",
+      "blob identity remains supported independently of handoff URLs",
+    );
+  });
+
   test("frames without videos do not consume the frame budget", async () => {
     // A page with ad and analytics iframes: every frame reports, but most
     // have no video. Those empty reports must not use up the frame budget,
