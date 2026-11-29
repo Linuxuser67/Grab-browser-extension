@@ -1706,6 +1706,17 @@ describe("HTTP handoff to Grab", () => {
     }
   });
 
+  test("unpaired readiness accepts an HTTP 503 without claiming Grab identity", async () => {
+    globalThis.fetch = async () => ({ status: 503, ok: false });
+    assert.equal(await bg.probeGrab(""), true, "an HTTP response proves liveness");
+    assert.equal(await bg.probeGrab(SECRET), false, "paired calls still require a valid proof");
+
+    globalThis.fetch = async () => {
+      throw new Error("connection refused");
+    };
+    await assert.rejects(bg.probeGrab(""), /connection refused/);
+  });
+
   test("cookie read failures are visible while preserving the URL handoff", async () => {
     await pair();
     mockPairedGrab();

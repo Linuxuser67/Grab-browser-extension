@@ -309,6 +309,7 @@ if (typeof module !== "undefined" && module.exports) {
     explicitSend,
     wakeGrabAndWait,
     _setWakeTimeout,
+    probeGrab,
     verifyGrab,
     grabStatus,
     SIZE_WAIT_MS,
