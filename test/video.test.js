@@ -243,7 +243,7 @@ describe("coalesced video-state persistence", () => {
     const bg = loadBackground(chrome);
     const tabId = 732;
     const listener = chrome._listeners["webRequest.onResponseStarted"];
-    const report = listener({
+    await listener({
       tabId,
       frameId: 0,
       url: "https://cdn.example.com/live/pending.m3u8",
@@ -254,7 +254,6 @@ describe("coalesced video-state persistence", () => {
     });
 
     chrome._listeners["tabs.onRemoved"](tabId);
-    await report;
     await new Promise((resolve) => setTimeout(resolve, bg.VIDEO_STATE_PERSIST_DEBOUNCE_MS + 50));
     assert.equal(chrome._session.has(`videoFinds:v2:${tabId}`), false);
   });
