@@ -4395,7 +4395,7 @@ describe("HLS master playlist filtering", () => {
       const origin = "http://192.168.1.20/watch";
       const inspect = () => bg.inspectHlsPlaylist(url, origin);
 
-      assert.equal((await inspect()).is_master, false);
+      assert.equal(await inspect(), null);
       assert.equal((await inspect()).is_master, false);
       assert.equal(fetchCount, 1, "the cached negative result avoids another request");
 
@@ -4428,7 +4428,7 @@ describe("HLS master playlist filtering", () => {
       const origin = "http://192.168.1.20/watch";
       const inspect = () => bg.inspectHlsPlaylist(url, origin);
 
-      assert.equal((await inspect()).is_master, false);
+      assert.equal(await inspect(), null);
       assert.equal((await inspect()).is_master, false);
       assert.equal(fetchCount, 1, "the exception is negative-cached");
 
