@@ -133,7 +133,26 @@ function makeChrome(shared) {
 
   const capture = (name) => ({
     addListener: (fn) => {
-      listeners[name] = fn;
+      if (name !== "storage.onChanged" && name !== "permissions.onAdded") {
+        listeners[name] = fn;
+        return;
+      }
+
+      const existing = listeners[name];
+      const handlers = existing && existing._handlers
+        ? existing._handlers
+        : (existing ? [existing] : []);
+      handlers.push(fn);
+      const dispatch = (...args) => {
+        let result;
+        for (const handler of handlers) {
+          const value = handler(...args);
+          if (value !== undefined) result = value;
+        }
+        return result;
+      };
+      dispatch._handlers = handlers;
+      listeners[name] = dispatch;
     },
   });
 
@@ -238,6 +257,9 @@ function makeChrome(shared) {
       onMessage: capture("runtime.onMessage"),
       onStartup: capture("runtime.onStartup"),
       openOptionsPage: async () => calls.push(["runtime.openOptionsPage"]),
+    },
+    permissions: {
+      onAdded: capture("permissions.onAdded"),
     },
     action: {
       onClicked: capture("action.onClicked"),
@@ -3740,6 +3762,146 @@ describe("review hardening (1.5.8)", () => {
 
 
 describe("global interception warnings", () => {
+  test("saving a valid pairing code clears a global pairing warning", async () => {
+    const chrome = makeChrome({ localSettings: { pairingCode: "" } });
+    const bg = loadBackground(chrome);
+    await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
+    chrome._calls.length = 0;
+    const code = "cd".repeat(32);
+    chrome._local.pairingCode = code;
+
+    chrome._listeners["storage.onChanged"]({
+      pairingCode: { oldValue: "", newValue: code },
+    }, "local");
+    for (let attempt = 0; attempt < 10 && !chrome._calls.some(
+      ([name, args]) => name === "action.setBadgeText" && args.text === "",
+    ); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    assert.ok(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      "valid re-pairing clears the global badge",
+    );
+    assert.ok(
+      chrome._calls.some(([name, args]) => name === "action.setTitle" && args.title === ""),
+      "valid re-pairing clears the global tooltip",
+    );
+  });
+
+
+  test("a failed re-pair proof does not clear the global pairing warning", async () => {
+    const chrome = makeChrome({ localSettings: { pairingCode: "" } });
+    const bg = loadBackground(chrome);
+    await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
+    chrome._calls.length = 0;
+    const code = "cd".repeat(32);
+    chrome._local.pairingCode = code;
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({ proof: "0".repeat(64) }),
+    });
+
+    chrome._listeners["storage.onChanged"]({
+      pairingCode: { oldValue: "", newValue: code },
+    }, "local");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      false,
+      "a syntactically valid but unverified pairing code does not resolve the warning",
+    );
+  });
+
+  test("pairing warning cause survives worker restart until verified re-pairing", async () => {
+    const shared = {};
+    const first = makeChrome(shared);
+    const firstBg = loadBackground(first);
+    await firstBg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
+    assert.equal(shared.session.get("globalWarningKind"), "pairing");
+
+    const restarted = makeChrome(shared);
+    const restartedBg = loadBackground(restarted);
+    const code = "cd".repeat(32);
+    restarted._local.pairingCode = code;
+    restarted._listeners["storage.onChanged"]({
+      pairingCode: { oldValue: "", newValue: code },
+    }, "local");
+    for (let attempt = 0; attempt < 10 && shared.session.has("globalWarningKind"); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    assert.ok(
+      restarted._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      "re-pairing after worker restart clears the global warning",
+    );
+    assert.equal(shared.session.has("globalWarningKind"), false);
+  });
+
+  test("unpairing or non-local pairing changes do not clear a global warning", async () => {
+    const chrome = makeChrome({ localSettings: { pairingCode: "cd".repeat(32) } });
+    const bg = loadBackground(chrome);
+    await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
+    chrome._calls.length = 0;
+
+    chrome._listeners["storage.onChanged"]({
+      pairingCode: { oldValue: "cd".repeat(32), newValue: "" },
+    }, "local");
+    chrome._listeners["storage.onChanged"]({
+      pairingCode: { oldValue: "", newValue: "ef".repeat(32) },
+    }, "sync");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      false,
+    );
+  });
+
+  test("granting Cookies clears only a global cookie warning", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    await bg.flagTab(undefined, "Cookie access is not granted.", "cookie-permission");
+    chrome._calls.length = 0;
+
+    chrome._listeners["permissions.onAdded"]({ permissions: ["cookies"] });
+    for (let attempt = 0; attempt < 10 && !chrome._calls.some(
+      ([name, args]) => name === "action.setBadgeText" && args.text === "",
+    ); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.ok(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      "granting Cookies clears the cookie warning",
+    );
+
+    await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
+    chrome._calls.length = 0;
+    chrome._listeners["permissions.onAdded"]({ permissions: ["cookies"] });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      false,
+      "granting Cookies must not clear a pairing warning",
+    );
+  });
+
+  test("granting Cookies does not clear an unrelated cookie limitation", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    await bg.flagTab(undefined, "Incognito cookie forwarding is disabled.", "cookies");
+    chrome._calls.length = 0;
+
+    chrome._listeners["permissions.onAdded"]({ permissions: ["cookies"] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      false,
+      "granting Cookies does not resolve an incognito-only limitation",
+    );
+  });
   test("verified status polling leaves unresolved global warnings visible", async () => {
     const secret = pairedLocal().pairingCode;
     const chrome = makeChrome({ localSettings: pairedLocal() });

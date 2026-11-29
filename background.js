@@ -300,6 +300,9 @@ if (typeof module !== "undefined" && module.exports) {
     _setSleep,
     postToGrab,
     normalizeReferer,
+    // Test hooks: classify and clear a global warning as its cause resolves.
+    flagTab,
+    clearGlobalWarning,
     inspectHlsPlaylistWithGrab,
     isHlsPlaylistFetchAllowed,
     // Test hooks: verify the public-inspection token bucket and bounded queue.
