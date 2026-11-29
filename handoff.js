@@ -1041,30 +1041,40 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
   // A media context menu can provide blob:/data: instead of a downloadable
-  // URL. Match the exact element and originating frame; never choose the first
-  // stream found elsewhere in the tab.
+  // URL. Resolve it against the exact element and originating frame; never
+  // choose the first stream found elsewhere in the tab.
   let target = candidates.find((u) => toGrabUrl(u));
+  let captions = [];
   if (
     info.mediaType === "video" &&
     tab &&
     Number.isInteger(tab.id) &&
-    target === pageUrl &&
     typeof info.srcUrl === "string"
   ) {
     await restoreVideoFinds(tab.id);
     const matched = findVideoForSource(tab.id, info.srcUrl, info.frameId);
-    if (matched && matched.video.blobUrl === info.srcUrl) {
-      if (matched.video.blob === true) {
-        const detected = await resolvedBlobVideoUrlForFrame(tab.id, matched.frameId, matched.video);
-        if (detected && toGrabUrl(detected)) target = detected;
+    if (matched) {
+      let matchedMedia = false;
+      if (matched.video.blob === true && matched.video.blobUrl === info.srcUrl) {
+        const detected = await resolvedBlobVideoUrlForFrame(
+          tab.id,
+          matched.frameId,
+          matched.video,
+        );
+        if (detected && toGrabUrl(detected)) {
+          target = detected;
+          matchedMedia = true;
+        }
       } else if (toGrabUrl(matched.video.src) && matched.video.src !== pageUrl) {
-        const detected = await resolvedVideoUrlsForFrame(tab.id, matched.frameId);
-        target = detected.length === 1 && toGrabUrl(detected[0])
-          ? detected[0]
-          : matched.video.src;
+        // Right-clicking a normal HTML5 video also has to pass through the
+        // player match: its captions are associated with the element's frame
+        // and playback start, not just with the URL's host.
+        target = matched.video.src;
+        matchedMedia = true;
       }
-    } else if (matched && toGrabUrl(matched.video.src) && matched.video.src !== pageUrl) {
-      target = matched.video.src;
+      if (matchedMedia) {
+        captions = captionCandidatesForStream(tab.id, matched.frameId, target);
+      }
     }
   }
   // Prefer the media/link target, but a blob:/data: media URL can't leave
@@ -1078,6 +1088,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       tab && tab.id,
       tab && tab.incognito === true,
       sourceReferer !== target ? sourceReferer : undefined,
+      captions,
     );
   }
 });
