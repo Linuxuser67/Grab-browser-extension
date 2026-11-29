@@ -3785,6 +3785,57 @@ describe("global interception warnings", () => {
     );
   });
 
+
+  test("a failed re-pair proof does not clear the global pairing warning", async () => {
+    const chrome = makeChrome({ localSettings: { pairingCode: "" } });
+    const bg = loadBackground(chrome);
+    await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
+    chrome._calls.length = 0;
+    const code = "cd".repeat(32);
+    chrome._local.pairingCode = code;
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({ proof: "0".repeat(64) }),
+    });
+
+    chrome._listeners["storage.onChanged"]({
+      pairingCode: { oldValue: "", newValue: code },
+    }, "local");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      false,
+      "a syntactically valid but unverified pairing code does not resolve the warning",
+    );
+  });
+
+  test("pairing warning cause survives worker restart until verified re-pairing", async () => {
+    const shared = {};
+    const first = makeChrome(shared);
+    const firstBg = loadBackground(first);
+    await firstBg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
+    assert.equal(shared.session.get("globalWarningKind"), "pairing");
+
+    const restarted = makeChrome(shared);
+    const restartedBg = loadBackground(restarted);
+    const code = "cd".repeat(32);
+    restarted._local.pairingCode = code;
+    restarted._listeners["storage.onChanged"]({
+      pairingCode: { oldValue: "", newValue: code },
+    }, "local");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await restartedBg.clearGlobalWarning(restartedBg.currentGlobalWarningRevision, "pairing")
+      .catch(() => {});
+
+    assert.ok(
+      restarted._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      "re-pairing after worker restart clears the global warning",
+    );
+    assert.equal(shared.session.has("globalWarningKind"), false);
+  });
+
   test("unpairing or non-local pairing changes do not clear a global warning", async () => {
     const chrome = makeChrome({ localSettings: { pairingCode: "cd".repeat(32) } });
     const bg = loadBackground(chrome);
