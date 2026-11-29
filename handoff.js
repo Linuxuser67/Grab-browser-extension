@@ -1055,14 +1055,22 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const matched = findVideoForSource(tab.id, info.srcUrl, info.frameId);
     if (matched) {
       let matchedMedia = false;
-      if (matched.video.blob === true && matched.video.blobUrl === info.srcUrl) {
-        const detected = await resolvedBlobVideoUrlForFrame(
-          tab.id,
-          matched.frameId,
-          matched.video,
-        );
-        if (detected && toGrabUrl(detected)) {
-          target = detected;
+      if (matched.video.blobUrl === info.srcUrl) {
+        if (matched.video.blob === true) {
+          const detected = await resolvedBlobVideoUrlForFrame(
+            tab.id,
+            matched.frameId,
+            matched.video,
+          );
+          if (detected && toGrabUrl(detected)) {
+            target = detected;
+            matchedMedia = true;
+          }
+        } else if (toGrabUrl(matched.video.src) && matched.video.src !== pageUrl) {
+          const detected = await resolvedVideoUrlsForFrame(tab.id, matched.frameId);
+          target = detected.length === 1 && toGrabUrl(detected[0])
+            ? detected[0]
+            : matched.video.src;
           matchedMedia = true;
         }
       } else if (toGrabUrl(matched.video.src) && matched.video.src !== pageUrl) {
