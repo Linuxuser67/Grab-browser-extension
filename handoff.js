@@ -210,11 +210,9 @@ async function probeGrab(secret = "") {
 /// Unlike the unpaired readiness probe, this predicate always fails closed.
 async function verifyGrab(secret) {
   if (typeof secret !== "string" || secret.length === 0) return false;
-  try {
-    return await probeGrab(secret);
-  } catch {
-    return false;
-  }
+  // Preserve transport errors: callers distinguish an unavailable listener
+  // (which can be woken) from a reachable listener that fails authentication.
+  return probeGrab(secret);
 }
 
 /// Reachability is cached in the send context across the same URL-only
