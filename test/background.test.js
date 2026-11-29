@@ -3825,9 +3825,9 @@ describe("global interception warnings", () => {
     restarted._listeners["storage.onChanged"]({
       pairingCode: { oldValue: "", newValue: code },
     }, "local");
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await restartedBg.clearGlobalWarning(restartedBg.currentGlobalWarningRevision, "pairing")
-      .catch(() => {});
+    for (let attempt = 0; attempt < 10 && shared.session.has("globalWarningKind"); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
 
     assert.ok(
       restarted._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
