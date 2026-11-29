@@ -81,21 +81,29 @@ chrome.runtime.onStartup.addListener(() => {
 /// restore http vs https; needs Grab 4.7.1+.
 function toGrabUrl(url) {
   if (typeof url !== "string") return null;
-  const m = /^(https?):\/\/(.+)$/i.exec(url);
-  if (!m) return null;
-  // user:pass@host: Grab refuses credentials in links, and the grab: URL
-  // passes through argv (xdg-open), which other local users can read.
-  // The WHATWG parser handles the edge cases (tab/newline stripping, etc.).
-  let u;
+  const delimiter = url.indexOf("://");
+  if (delimiter < 0) return null;
+  const scheme = url.slice(0, delimiter).toLowerCase();
+  if (scheme !== "http" && scheme !== "https") return null;
+  // user:pass@host: Grab refuses credentials in links, and the grab:
+  // URL passes through argv (xdg-open), which other local users can read.
+  // Use the parsed URL for serialization too: raw input may contain tabs
+  // or other characters that WHATWG parsing strips or normalizes.
+  let parsed;
   try {
-    u = new URL(url);
+    parsed = new URL(url);
   } catch {
     return null;
   }
-  if (u.username || u.password) return null;
-  return `${GRAB_SCHEME}${m[1].toLowerCase()}/${m[2]}`;
+  if (
+    parsed.protocol !== `${scheme}:` ||
+    !parsed.hostname ||
+    parsed.username ||
+    parsed.password
+  ) return null;
+  const destination = parsed.href.slice(parsed.protocol.length + 2);
+  return `${GRAB_SCHEME}${scheme}/${destination}`;
 }
-
 /// Explicit user action (keyboard shortcut, context menu):
 /// navigate the active tab to the grab: URL. The user acted on this tab, and
 /// external-protocol navigations are handed to the OS without replacing the

@@ -319,6 +319,18 @@ describe("toGrabUrl", () => {
     );
   });
 
+  test("serializes the parsed URL rather than preserving raw tab characters", () => {
+    const tab = String.fromCharCode(9);
+    assert.equal(
+      bg.toGrabUrl("https://example.com/" + tab + "file.zip"),
+      "grab://https/example.com/file.zip",
+    );
+    assert.equal(
+      bg.toGrabUrl("https://exa" + tab + "mple.com/file.zip"),
+      "grab://https/example.com/file.zip",
+    );
+  });
+
   test("keeps query and fragment", () => {
     assert.equal(
       bg.toGrabUrl("https://example.com/f.zip?x=1#frag"),
@@ -907,6 +919,40 @@ describe("master interception toggle", () => {
     assert.equal(intercepted(chrome, 9), false);
     // Decided downloads leave no pending state behind.
     assert.equal(chrome._session.has("pendingSize:9"), false);
+  });
+});
+
+describe("keyboard shortcut handoff", () => {
+  test("awaits the Promise-based tab query before sending", async () => {
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    loadBackground(chrome);
+    chrome.tabs.query = async () => [
+      { id: 22, url: "https://example.com/shortcut.zip", incognito: false },
+    ];
+
+    await chrome._listeners["commands.onCommand"]("send-tab-to-grab");
+    assert.ok(
+      chrome._calls.some(
+        ([name, url]) => name === "handoff" && url === "https://example.com/shortcut.zip",
+      ),
+    );
+    assert.equal(
+      chrome._calls.some(([name]) => name === "tabs.update"),
+      false,
+      "a successful HTTP handoff does not navigate the tab",
+    );
+  });
+
+  test("handles a rejected tab query without an unhandled rejection", async () => {
+    const chrome = makeChrome();
+    loadBackground(chrome);
+    chrome.tabs.query = async () => {
+      throw new Error("tabs query failed");
+    };
+
+    await assert.doesNotReject(
+      chrome._listeners["commands.onCommand"]("send-tab-to-grab"),
+    );
   });
 });
 
