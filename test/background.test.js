@@ -1050,6 +1050,7 @@ describe("handoff tab separation (review fix 1)", () => {
     const pageUrl = "https://player.example.com/watch";
     const mediaUrl = "https://cdn.example.com/movie.mp4";
     const captionUrl = "https://subs.example.com/movie.en.vtt";
+    const startedAt = Date.now();
 
     await chrome._listeners["runtime.onMessage"](
       {
@@ -1058,12 +1059,12 @@ describe("handoff tab separation (review fix 1)", () => {
           src: mediaUrl,
           blob: false,
           elementId: 1,
-          loadStartedAt: 1000,
+          loadStartedAt: startedAt,
         }],
       },
       { id: chrome.runtime.id, tab: { id: tabId, url: pageUrl }, frameId: 0 },
     );
-    bg.noteCaption(tabId, 0, captionUrl, "text/vtt", 1100, "en");
+    bg.noteCaption(tabId, 0, captionUrl, "text/vtt", startedAt + 100, "en");
 
     await chrome._listeners["menus.onClicked"](
       {
@@ -1096,12 +1097,13 @@ describe("handoff tab separation (review fix 1)", () => {
     const blobUrl = "blob:https://player.example.com/opaque-player";
     const manifestUrl = "https://cdn.example.com/stream/master.m3u8";
     const captionUrl = "https://subs.example.com/stream.fr.vtt";
+    const startedAt = Date.now();
 
     await chrome._listeners["webRequest.onResponseStarted"]({
       tabId,
       frameId: 0,
       url: manifestUrl,
-      timeStamp: 1000,
+      timeStamp: startedAt - 50,
       responseHeaders: [{
         name: "content-type",
         value: "application/vnd.apple.mpegurl",
@@ -1115,12 +1117,12 @@ describe("handoff tab separation (review fix 1)", () => {
           blob: true,
           blobUrl,
           elementId: 2,
-          loadStartedAt: 1100,
+          loadStartedAt: startedAt,
         }],
       },
       { id: chrome.runtime.id, tab: { id: tabId, url: pageUrl }, frameId: 0 },
     );
-    bg.noteCaption(tabId, 0, captionUrl, "text/vtt", 1200, "fr");
+    bg.noteCaption(tabId, 0, captionUrl, "text/vtt", startedAt + 100, "fr");
 
     await chrome._listeners["menus.onClicked"](
       {
