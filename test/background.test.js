@@ -3807,6 +3807,86 @@ describe("global interception warnings", () => {
     );
   });
 
+  test("a slower clean interception cannot clear a newer concurrent warning", async () => {
+    const secret = pairedLocal().pairingCode;
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    loadBackground(chrome);
+
+    const cleanUrl = "https://example.com/slow-clean.iso";
+    const warningUrl = "https://example.com/warning.iso";
+    let startCleanPost;
+    const cleanPostStarted = new Promise((resolve) => { startCleanPost = resolve; });
+    let finishCleanPost;
+    const cleanPostGate = new Promise((resolve) => { finishCleanPost = resolve; });
+
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method !== "POST") {
+        const nonce = new URL(url).searchParams.get("n");
+        const proof = nodeCrypto.createHmac("sha256", Buffer.from(secret, "hex"))
+          .update("grab-server" + String.fromCharCode(0) + nonce)
+          .digest("hex");
+        return { status: 200, ok: true, json: async () => ({ proof }) };
+      }
+
+      const body = JSON.parse(options.body);
+      if (body.url === cleanUrl) {
+        startCleanPost();
+        await cleanPostGate;
+        return { status: 200, ok: true, headers: { get: () => null } };
+      }
+      assert.equal(body.url, warningUrl);
+      return {
+        status: 200,
+        ok: true,
+        headers: {
+          get: (name) => name.toLowerCase() === "x-grab-pairing" ? "stale" : null,
+        },
+      };
+    };
+
+    const cleanAttempt = chrome._listeners["downloads.onCreated"]({
+      id: 902,
+      url: cleanUrl,
+      finalUrl: cleanUrl,
+      fileSize: 1024,
+      state: "in_progress",
+      incognito: false,
+    });
+    await cleanPostStarted;
+
+    await chrome._listeners["downloads.onCreated"]({
+      id: 903,
+      url: warningUrl,
+      finalUrl: warningUrl,
+      fileSize: 1024,
+      state: "in_progress",
+      incognito: false,
+    });
+    finishCleanPost();
+    await cleanAttempt;
+
+    const badgeWrites = chrome._calls.filter(
+      ([name, args]) => name === "action.setBadgeText" && args.tabId === undefined,
+    );
+    assert.equal(
+      badgeWrites.some(([, args]) => args.text === ""),
+      false,
+      "the older clean attempt must not clear the newer warning",
+    );
+    assert.equal(
+      badgeWrites.at(-1)?.[1].text,
+      "!",
+      "the global warning badge must remain visible",
+    );
+    const titleWrites = chrome._calls.filter(
+      ([name, args]) => name === "action.setTitle" && args.tabId === undefined,
+    );
+    assert.match(titleWrites.at(-1)?.[1].title || "", /stale/i);
+  });
+
   test("an unverified or disconnected Grab does not clear a global warning", async () => {
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
