@@ -259,10 +259,13 @@ function isPrivateNetworkHost(host) {
   ) return true;
 
   if (value.includes(":")) {
+    // The entire IPv4-compatible ::/96 space (including ::7f00:1), the
+    // well-known/local-use NAT64 prefixes, and 6to4 embed IPv4 destinations.
+    // They are not safe to treat as ordinary public IPv6 hosts.
     return (
-      value === "::" ||
-      value === "::1" ||
-      value.startsWith("::ffff:") ||
+      value.startsWith("::") ||
+      value.startsWith("64:ff9b:") ||
+      value.startsWith("2002:") ||
       /^fe[89ab]/.test(value) ||
       /^fe[c-f]/.test(value) ||
       /^f[cd]/.test(value) ||
@@ -293,6 +296,12 @@ function isPrivateNetworkHost(host) {
 /// Public playlists can be inspected. A private/local target is accepted only
 /// when the tab's own origin is also private; a public page cannot use the
 /// extension's host permissions to probe arbitrary LAN devices.
+///
+/// This is a hostname/literal prefilter, not DNS-rebinding protection: the
+/// extension fetch API does not expose a resolved address that can be checked
+/// and pinned before connecting. A public hostname that resolves to a private
+/// address can therefore pass this filter. Full address validation belongs in
+/// a fetcher with a guarded resolver (as used by the paired Grab inspector).
 function isHlsPlaylistFetchAllowed(value, tabOrigin = null) {
   let url;
   try {
