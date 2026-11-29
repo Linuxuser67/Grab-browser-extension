@@ -3773,7 +3773,11 @@ describe("global interception warnings", () => {
     chrome._listeners["storage.onChanged"]({
       pairingCode: { oldValue: "", newValue: code },
     }, "local");
-    await new Promise((resolve) => setImmediate(resolve));
+    for (let attempt = 0; attempt < 10 && !chrome._calls.some(
+      ([name, args]) => name === "action.setBadgeText" && args.text === "",
+    ); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
 
     assert.ok(
       chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
@@ -3863,7 +3867,11 @@ describe("global interception warnings", () => {
     chrome._calls.length = 0;
 
     chrome._listeners["permissions.onAdded"]({ permissions: ["cookies"] });
-    await new Promise((resolve) => setImmediate(resolve));
+    for (let attempt = 0; attempt < 10 && !chrome._calls.some(
+      ([name, args]) => name === "action.setBadgeText" && args.text === "",
+    ); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
     assert.ok(
       chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
       "granting Cookies clears the cookie warning",
