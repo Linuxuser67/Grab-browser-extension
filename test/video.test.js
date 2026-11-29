@@ -4439,6 +4439,22 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
 
 describe("HLS master playlist filtering", () => {
+  test("rejects IPv6 transition addresses that embed private IPv4 targets", () => {
+    const bg = loadBackground(makeChrome());
+    for (const url of [
+      "http://[64:ff9b::c0a8:101]/hls/master.m3u8",
+      "http://[2002:c0a8:101::1]/hls/master.m3u8",
+      "http://[::7f00:1]/hls/master.m3u8",
+    ]) {
+      assert.equal(
+        bg.isHlsPlaylistFetchAllowed(url),
+        false,
+        url,
+      );
+    }
+  });
+
+
   const MASTER = [
     "#EXTM3U",
     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="https://audio.example.com/v/42/audio/en.m3u8"',
