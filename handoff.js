@@ -759,10 +759,10 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
   }
 }
 
-/// Put a persistent warning on the originating tab. Video-menu refreshes must not erase it.
 /// A newer global warning invalidates a clear that began before it arrived.
 /// This is worker-local because action changes themselves are worker events.
 let globalWarningRevision = 0;
+let globalWarningKind = null;
 
 function currentGlobalWarningRevision() {
   return globalWarningRevision;
@@ -771,25 +771,60 @@ function currentGlobalWarningRevision() {
 /// Clear only the global action fallback. Tab-scoped warning overrides remain
 /// in place until their own handoff succeeds or their tab closes. A clear
 /// started by an older handoff must not erase a warning raised while it waited.
-async function clearGlobalWarning(expectedRevision = globalWarningRevision) {
+/// When supplied, expectedKind limits cause-specific recovery listeners.
+async function clearGlobalWarning(
+  expectedRevision = globalWarningRevision,
+  expectedKind = null,
+) {
   if (expectedRevision !== globalWarningRevision) return;
+  if (expectedKind && globalWarningKind !== expectedKind) return;
   try {
     await chrome.action.setBadgeText({ text: "" });
-    if (expectedRevision !== globalWarningRevision) return;
+    if (
+      expectedRevision !== globalWarningRevision ||
+      (expectedKind && globalWarningKind !== expectedKind)
+    ) return;
     await chrome.action.setTitle({ title: "" });
+    if (expectedRevision === globalWarningRevision) globalWarningKind = null;
   } catch {}
 }
 
-async function flagTab(tabId, title) {
+/// Put a persistent warning on the originating tab. Video-menu refreshes must not erase it.
+async function flagTab(tabId, title, kind = "handoff") {
   if (!title) return;
   const scope = tabScope(tabId);
   if (scope) warnedTabs.add(tabId);
-  else globalWarningRevision += 1;
+  else {
+    globalWarningRevision += 1;
+    globalWarningKind = kind;
+  }
   try {
     await chrome.action.setBadgeText({ ...(scope || {}), text: "!" });
     await chrome.action.setBadgeBackgroundColor({ ...(scope || {}), color: "#cc0000" });
     await chrome.action.setTitle({ ...(scope || {}), title });
   } catch {}
+}
+
+
+/// Clear only warnings whose underlying cause has just been resolved.
+if (chrome.storage && chrome.storage.onChanged &&
+    typeof chrome.storage.onChanged.addListener === "function") {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local" || !changes || !changes.pairingCode) return;
+    const code = normalizePairingCode(changes.pairingCode.newValue);
+    if (SHARED_PAIRING_CODE_RE.test(code)) {
+      void clearGlobalWarning(globalWarningRevision, "pairing");
+    }
+  });
+}
+
+if (chrome.permissions && chrome.permissions.onAdded &&
+    typeof chrome.permissions.onAdded.addListener === "function") {
+  chrome.permissions.onAdded.addListener((added) => {
+    if (!added || !Array.isArray(added.permissions) ||
+        !added.permissions.includes("cookies")) return;
+    void clearGlobalWarning(globalWarningRevision, "cookies");
+  });
 }
 
 /// Explicit user action (context menu, video menu, Alt+G): try the HTTP
@@ -831,7 +866,7 @@ async function explicitSend(url, tabId, incognito, sourceReferer, captionCandida
   } else if (status === STATUS_UNVERIFIED) {
     // Something else answers on Grab's port. Don't hand the URL to a
     // stranger; flag it on the toolbar instead.
-    await flagTab(tabId, "Grab not recognised. Pair again in Options.");
+    await flagTab(tabId, "Grab not recognised. Pair again in Options.", "pairing");
   } else if (status >= 200 && status < 300) {
     if (ctx.cookieWarning) {
       // A pre-existing warning already carries useful information. Do not
@@ -883,12 +918,12 @@ async function showPairingWarning(ctx, status) {
         : "Grab accepted this URL through confirmation-only mode.";
   const detail = (ctx.pairingWarning || "Grab's saved pairing is stale.") +
     " " + outcome + " Re-pair in Options.";
-  await flagTab(ctx.tabId, detail);
+  await flagTab(ctx.tabId, detail, "pairing");
 }
 
 /// Show why a handoff was accepted without a fully usable cookie jar.
 async function showCookieWarning(ctx) {
-  await flagTab(ctx.tabId, ctx.cookieWarning);
+  await flagTab(ctx.tabId, ctx.cookieWarning, "cookies");
 }
 
 // --- Explicit sends -------------------------------------------------------
