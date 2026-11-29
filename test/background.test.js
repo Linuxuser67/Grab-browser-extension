@@ -1052,19 +1052,19 @@ describe("handoff tab separation (review fix 1)", () => {
     const captionUrl = "https://subs.example.com/movie.en.vtt";
     const startedAt = Date.now();
 
-    await chrome._listeners["runtime.onMessage"](
-      {
-        type: "grab-videos-detected",
-        videos: [{
-          src: mediaUrl,
-          blob: false,
-          elementId: 1,
-          loadStartedAt: startedAt,
-        }],
-      },
-      { id: chrome.runtime.id, tab: { id: tabId, url: pageUrl }, frameId: 0 },
-    );
+    await bg._restoreVideoFinds(tabId);
     bg.noteCaption(tabId, 0, captionUrl, "text/vtt", startedAt + 100, "en");
+    bg._videoFinds.get(tabId).frames.set(0, [{
+      src: mediaUrl,
+      blob: false,
+      elementId: 1,
+      loadStartedAt: startedAt,
+    }]);
+    assert.deepEqual(
+      bg.captionCandidatesForStream(tabId, 0, mediaUrl).map((candidate) => candidate.url),
+      [captionUrl],
+      "the caption candidate must match the direct HTML5 player before handoff",
+    );
 
     await chrome._listeners["menus.onClicked"](
       {
@@ -1109,20 +1109,26 @@ describe("handoff tab separation (review fix 1)", () => {
         value: "application/vnd.apple.mpegurl",
       }],
     });
-    await chrome._listeners["runtime.onMessage"](
-      {
-        type: "grab-videos-detected",
-        videos: [{
-          src: null,
-          blob: true,
-          blobUrl,
-          elementId: 2,
-          loadStartedAt: startedAt,
-        }],
-      },
-      { id: chrome.runtime.id, tab: { id: tabId, url: pageUrl }, frameId: 0 },
-    );
     bg.noteCaption(tabId, 0, captionUrl, "text/vtt", startedAt + 100, "fr");
+    const video = {
+      src: null,
+      blob: true,
+      blobUrl,
+      elementId: 2,
+      loadStartedAt: startedAt,
+    };
+    bg._videoFinds.get(tabId).frames.set(0, [video]);
+
+    assert.equal(
+      await bg.resolvedBlobVideoUrlForFrame(tabId, 0, video),
+      manifestUrl,
+      "the opaque blob player must resolve to its sniffed HTTP manifest",
+    );
+    assert.deepEqual(
+      bg.captionCandidatesForStream(tabId, 0, manifestUrl).map((candidate) => candidate.url),
+      [captionUrl],
+      "the caption candidate must match the resolved blob player before handoff",
+    );
 
     await chrome._listeners["menus.onClicked"](
       {
