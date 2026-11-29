@@ -3680,7 +3680,7 @@ describe("global interception warnings", () => {
     globalThis.fetch = async (url) => {
       const nonce = new URL(url).searchParams.get("n");
       const proof = nodeCrypto.createHmac("sha256", Buffer.from(secret, "hex"))
-        .update("grab-server\\u0000" + nonce)
+        .update("grab-server" + String.fromCharCode(0) + nonce)
         .digest("hex");
       return { status: 200, ok: true, json: async () => ({ proof }) };
     };
