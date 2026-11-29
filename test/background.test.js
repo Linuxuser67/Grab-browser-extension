@@ -1044,7 +1044,7 @@ describe("handoff tab separation (review fix 1)", () => {
   });
 
   test("generic video context menu forwards captions for a direct HTML5 source", async () => {
-    const chrome = makeChrome();
+    const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
     const tabId = 52;
     const pageUrl = "https://player.example.com/watch";
@@ -1090,7 +1090,7 @@ describe("handoff tab separation (review fix 1)", () => {
   });
 
   test("generic video context menu resolves an opaque blob source and forwards its captions", async () => {
-    const chrome = makeChrome();
+    const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
     const tabId = 53;
     const pageUrl = "https://player.example.com/watch";
