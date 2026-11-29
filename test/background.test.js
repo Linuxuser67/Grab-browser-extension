@@ -3669,6 +3669,53 @@ describe("review hardening (1.5.8)", () => {
 });
 
 
+describe("global interception warnings", () => {
+  test("verified Grab status clears a lingering global interception warning", async () => {
+    const secret = pairedLocal().pairingCode;
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    await chrome.action.setBadgeText({ text: "!" });
+    await chrome.action.setTitle({ title: "Stale pairing warning" });
+
+    globalThis.fetch = async (url) => {
+      const nonce = new URL(url).searchParams.get("n");
+      const proof = nodeCrypto.createHmac("sha256", Buffer.from(secret, "hex"))
+        .update("grab-server\\u0000" + nonce)
+        .digest("hex");
+      return { status: 200, ok: true, json: async () => ({ proof }) };
+    };
+
+    assert.deepEqual(await bg.grabStatus(), { state: "verified" });
+    assert.ok(
+      chrome._calls.some(
+        ([name, args]) => name === "action.setBadgeText" && args.text === "",
+      ),
+      "verified pairing clears the global badge text",
+    );
+    assert.ok(
+      chrome._calls.some(
+        ([name, args]) => name === "action.setTitle" && args.title === "",
+      ),
+      "verified pairing clears the global tooltip",
+    );
+  });
+
+  test("an unverified or disconnected Grab does not clear a global warning", async () => {
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    await chrome.action.setBadgeText({ text: "!" });
+    globalThis.fetch = async () => {
+      throw new Error("connection refused");
+    };
+
+    assert.deepEqual(await bg.grabStatus(), { state: "down" });
+    const clears = chrome._calls.filter(
+      ([name, args]) => name === "action.setBadgeText" && args.text === "",
+    );
+    assert.equal(clears.length, 0);
+  });
+});
+
 describe("automatic interception pairing race", () => {
   test("unpairing between the guard and POST cannot trigger an unsigned interception", async () => {
     const chrome = makeChrome({
