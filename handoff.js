@@ -175,45 +175,32 @@ async function fetchJsonWithTimeout(url, ms) {
   }
 }
 
-/// True when the listener on Grab's port knows the pairing code. A squatter
-/// without it cannot answer, and a Grab that regenerated its code fails too.
-async function verifyGrab(secret) {
+/// Probe the local HTTP endpoint under one body-inclusive deadline.
+/// With a pairing secret, only a valid HMAC proves the listener is Grab.
+/// Without one, any HTTP response is only a liveness signal; it deliberately
+/// grants no identity guarantee and never authorizes cookie forwarding.
+async function probeGrab(secret = "") {
   const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-  const { ok, body } = await fetchJsonWithTimeout(
-    GRAB_BASE_URL + "/hello?n=" + nonce,
-    HELLO_TIMEOUT_MS,
-  );
-  if (!ok) return false;
-  const expected = await hmacHex(secret, SERVER_CONTEXT, nonce);
-  return constantTimeEqual(body && body.proof, expected);
-}
-
-/// Check readiness for an explicit URL-only handoff when the extension has no
-/// pairing code. This is the same unpaired trust level as an ordinary warm
-/// POST: only the response shape is checked, and no cookies are ever sent.
-async function isGrabReady(secret) {
-  if (secret) return verifyGrab(secret);
-
-  const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-  const { ok, body } = await fetchJsonWithTimeout(
+  const response = await fetchJsonWithTimeout(
     `${GRAB_BASE_URL}/hello?n=${nonce}`,
     HELLO_TIMEOUT_MS,
   );
-  return ok && typeof body?.proof === "string" && /^[0-9a-f]{64}$/i.test(body.proof);
+  if (!secret) return true;
+  if (!response.ok) return false;
+  const expected = await hmacHex(secret, SERVER_CONTEXT, nonce);
+  return constantTimeEqual(response.body && response.body.proof, expected);
 }
 
-/// An unpaired send has no server-authentication guarantee and never includes
-/// cookies, but it still needs a reachability check before POST. That lets a
-/// closed Grab trigger the normal cold-start path without treating an
-/// ambiguous POST failure as proof that no handoff was accepted.
+/// Paired identity verification retained as the explicit handoff predicate.
+async function verifyGrab(secret) {
+  return probeGrab(secret);
+}
+
+/// Reachability is cached in the send context across the same URL-only
+/// handoff/retry, because no credentials are sent in unpaired mode.
 async function isGrabListening(ctx) {
   if (ctx.grabReachable === true) return true;
-  const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-  await fetchWithTimeout(
-    `${GRAB_BASE_URL}/hello?n=${nonce}`,
-    { method: "GET" },
-    HELLO_TIMEOUT_MS,
-  );
+  await probeGrab();
   ctx.grabReachable = true;
   return true;
 }
@@ -381,7 +368,7 @@ async function readCookies(url, storeId, ctx) {
   }
 
   const partitioned = all.filter((cookie) => cookie.partitionKey != null);
-  if (partitioned.length > 0 && ctx && typeof ctx === "object" && !ctx.cookieWarning) {
+  if (partitioned.length > 0 && !ctx.cookieWarning) {
     ctx.cookieWarning =
       `${partitioned.length} partitioned cookie(s) were not forwarded because Grab's cookie-file format cannot preserve their partition isolation.`;
   }
@@ -631,23 +618,17 @@ async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(
   try {
     const storeId = await resolvedStoreId;
     if (storeId === null) {
-      if (ctx && typeof ctx === "object") {
-        ctx.preparedCookies = [];
-        ctx.cookieWarning =
-          COOKIE_WARNINGS.incognito;
-      }
+      ctx.preparedCookies = [];
+      ctx.cookieWarning = COOKIE_WARNINGS.incognito;
       return false;
     }
 
     const cookies = await readCookies(url, storeId, ctx);
-    if (ctx && typeof ctx === "object") ctx.preparedCookies = cookies;
+    ctx.preparedCookies = cookies;
     return cookies.length > 0;
   } catch {
-    if (ctx && typeof ctx === "object") {
-      ctx.preparedCookies = [];
-      ctx.cookieWarning =
-        COOKIE_WARNINGS.readFailure;
-    }
+    ctx.preparedCookies = [];
+    ctx.cookieWarning = COOKIE_WARNINGS.readFailure;
     return false;
   }
 }
@@ -725,7 +706,7 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
         while (Date.now() < deadline) {
           await sleep(WAKE_POLL_MS);
           try {
-            if (await isGrabReady(secret)) return true;
+            if (await probeGrab(secret)) return true;
           } catch {
             // Not up yet.
           }
@@ -869,14 +850,14 @@ async function showPairingWarning(ctx, status) {
       : status === 202
         ? "Grab opened a confirmation card but did not queue the URL yet."
         : "Grab accepted this URL through confirmation-only mode.";
-  const detail = (ctx && ctx.pairingWarning || "Grab's saved pairing is stale.") +
+  const detail = (ctx.pairingWarning || "Grab's saved pairing is stale.") +
     " " + outcome + " Re-pair in Options.";
-  await flagTab(ctx && ctx.tabId, detail);
+  await flagTab(ctx.tabId, detail);
 }
 
 /// Show why a handoff was accepted without a fully usable cookie jar.
 async function showCookieWarning(ctx) {
-  await flagTab(ctx && ctx.tabId, ctx && ctx.cookieWarning);
+  await flagTab(ctx.tabId, ctx.cookieWarning);
 }
 
 // --- Explicit sends -------------------------------------------------------
