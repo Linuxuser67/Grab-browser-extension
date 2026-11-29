@@ -175,24 +175,43 @@ async function fetchJsonWithTimeout(url, ms) {
   }
 }
 
-/// Probe the local HTTP endpoint under one body-inclusive deadline.
-/// With a pairing secret, only a valid HMAC proves the listener is Grab.
-/// Without one, any HTTP response is only a liveness signal; it deliberately
-/// grants no identity guarantee and never authorizes cookie forwarding.
-async function probeGrab(secret = "") {
+/// Fetch one nonce-bound response from Grab's local hello endpoint.
+/// Both readiness and status use the same response and proof-shape validation.
+async function fetchGrabHello() {
   const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   const response = await fetchJsonWithTimeout(
     `${GRAB_BASE_URL}/hello?n=${nonce}`,
     HELLO_TIMEOUT_MS,
   );
+  const proof = response.body && response.body.proof;
+  return {
+    nonce,
+    response,
+    proof,
+    hasValidProof: response.ok &&
+      typeof proof === "string" &&
+      /^[0-9a-f]{64}$/i.test(proof),
+  };
+}
+
+/// Probe the local HTTP endpoint under one body-inclusive deadline.
+/// With a pairing secret, only a valid HMAC proves the listener is Grab.
+/// Without one, any HTTP response is only a liveness signal; it deliberately
+/// grants no identity guarantee and never authorizes cookie forwarding.
+async function probeGrab(secret = "") {
+  const hello = await fetchGrabHello();
   if (!secret) return true;
-  if (!response.ok) return false;
-  const expected = await hmacHex(secret, SERVER_CONTEXT, nonce);
-  return constantTimeEqual(response.body && response.body.proof, expected);
+  if (!hello.hasValidProof) return false;
+  const expected = await hmacHex(secret, SERVER_CONTEXT, hello.nonce);
+  return constantTimeEqual(hello.proof, expected);
 }
 
 /// Paired identity verification retained as the explicit handoff predicate.
+/// Unlike the unpaired readiness probe, this predicate always fails closed.
 async function verifyGrab(secret) {
+  if (typeof secret !== "string" || secret.length === 0) return false;
+  // Preserve transport errors: callers distinguish an unavailable listener
+  // (which can be woken) from a reachable listener that fails authentication.
   return probeGrab(secret);
 }
 
@@ -993,28 +1012,16 @@ chrome.commands.onCommand.addListener(async (command) => {
 
 async function grabStatus() {
   const secret = await getPairingCode();
-  let nonce;
-  let response;
-
-  // Probe even when no pairing code is saved: reachability and identity are
-  // separate states. Only a matching HMAC earns the "Connected" status.
+  let hello;
   try {
-    nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    response = await fetchJsonWithTimeout(
-      `${GRAB_BASE_URL}/hello?n=${nonce}`,
-      HELLO_TIMEOUT_MS,
-    );
+    hello = await fetchGrabHello();
   } catch {
     return { state: "down" };
   }
 
   // A response means the local endpoint is reachable, even if it cannot be
   // authenticated. Do not mistake an HTTP/protocol error for a stopped app.
-  if (!response.ok) return { state: "unverified" };
-
-  const body = response.body;
-  const proof = body && body.proof;
-  if (typeof proof !== "string" || !/^[0-9a-f]{64}$/i.test(proof)) {
+  if (!hello.response.ok || !hello.hasValidProof) {
     return { state: "unverified" };
   }
 
@@ -1023,13 +1030,13 @@ async function grabStatus() {
   if (!secret) return { state: "running-unpaired" };
 
   try {
-    const expected = await hmacHex(secret, SERVER_CONTEXT, nonce);
-    const verified = constantTimeEqual(proof, expected);
-    if (verified) await clearGlobalWarning();
+    const expected = await hmacHex(secret, SERVER_CONTEXT, hello.nonce);
+    const verified = constantTimeEqual(hello.proof, expected);
+    // Status polling is observational. A verified pairing does not resolve
+    // cookie-permission or other handoff warnings, so it must not clear them.
     return { state: verified ? "verified" : "unverified" };
   } catch {
     // Crypto/response failures are not proof that the app is stopped.
     return { state: "unverified" };
   }
 }
-

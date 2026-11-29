@@ -214,6 +214,8 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
 
 /// Read HLS playlists only to distinguish multivariant masters from media
 /// playlists. A failed or unsafe fetch is "unknown": never hide a candidate.
+const HLS_PLAYLIST_FETCH_TIMEOUT_MS = 5000;
+const HLS_PLAYLIST_FETCH_CONCURRENCY = 4;
 const hlsPlaylistTextCache = new Map();
 const HLS_PLAYLIST_TEXT_CACHE_TTL_MS = 10_000;
 const HLS_PLAYLIST_TEXT_LIMIT = 256 * 1024;
@@ -227,8 +229,6 @@ function cacheHlsPlaylistText(value, text) {
     hlsPlaylistTextCache.delete(hlsPlaylistTextCache.keys().next().value);
   }
 }
-const HLS_PLAYLIST_FETCH_TIMEOUT_MS = 5000;
-const HLS_PLAYLIST_FETCH_CONCURRENCY = 4;
 
 // Public playlist inspections are read-only classifications. Keep both
 // successful and failed results briefly so live-playlist re-requests and

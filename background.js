@@ -104,6 +104,7 @@ function toGrabUrl(url) {
   const destination = parsed.href.slice(parsed.protocol.length + 2);
   return `${GRAB_SCHEME}${scheme}/${destination}`;
 }
+
 /// Explicit user action (keyboard shortcut, context menu):
 /// navigate the active tab to the grab: URL. The user acted on this tab, and
 /// external-protocol navigations are handed to the OS without replacing the
