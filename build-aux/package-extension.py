@@ -70,7 +70,7 @@ def assemble(target: str, output: Path, force: bool = False) -> None:
 
         for filename in sorted(filenames):
             relative_path = relative_directory / filename
-            if relative_path in EXCLUDED_ROOT_FILES:
+            if relative_path.as_posix() in EXCLUDED_ROOT_FILES:
                 continue
             if (
                 relative_path.parent == Path(".") and
