@@ -133,7 +133,26 @@ function makeChrome(shared) {
 
   const capture = (name) => ({
     addListener: (fn) => {
-      listeners[name] = fn;
+      if (name !== "storage.onChanged" && name !== "permissions.onAdded") {
+        listeners[name] = fn;
+        return;
+      }
+
+      const existing = listeners[name];
+      const handlers = existing && existing._handlers
+        ? existing._handlers
+        : (existing ? [existing] : []);
+      handlers.push(fn);
+      const dispatch = (...args) => {
+        let result;
+        for (const handler of handlers) {
+          const value = handler(...args);
+          if (value !== undefined) result = value;
+        }
+        return result;
+      };
+      dispatch._handlers = handlers;
+      listeners[name] = dispatch;
     },
   });
 
