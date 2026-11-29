@@ -73,12 +73,16 @@ test("packager preserves existing output unless --force is explicit", () => {
     const sentinel = path.join(output, "keep.txt");
     fs.writeFileSync(sentinel, "preserve me");
 
-    assert.throws(
-      () => execFileSync("python3", [
+    let failure;
+    try {
+      execFileSync("python3", [
         PACKAGER, "--target", "chrome", "--output", output,
-      ], { stdio: "pipe" }),
-      /output directory is not empty/,
-    );
+      ], { stdio: "pipe" });
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure, "a non-empty output directory must be rejected");
+    assert.match(String(failure.stderr), /output directory is not empty/);
     assert.equal(fs.readFileSync(sentinel, "utf8"), "preserve me");
 
     execFileSync("python3", [
