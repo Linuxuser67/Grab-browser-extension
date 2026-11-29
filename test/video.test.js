@@ -2283,7 +2283,7 @@ describe("detection wiring", () => {
 
   test("all simultaneously playing videos appear beyond the old eight-item cap", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const L = chrome._listeners;
     const tabId = 12;
 
@@ -2388,6 +2388,7 @@ describe("detection wiring", () => {
     assert.ok(total <= bg.MAX_VIDEO_ITEMS, "DOM video entries stay bounded per tab");
     assert.ok(findings.title.length <= bg.MAX_VIDEO_TITLE_LENGTH, "page titles stay bounded");
 
+    await bg._flushVideoFindsPersistence(tabId);
     const saved = chrome._session.get("videoFinds:v2:" + tabId);
     assert.ok(saved.frames.length <= bg.MAX_VIDEO_FRAMES, "persisted frame IDs stay bounded");
     assert.ok(
@@ -2637,7 +2638,7 @@ describe("detection wiring", () => {
   test("blob-video menu survives a worker restart", async () => {
     const shared = {};
     const first = makeChrome(shared);
-    loadBackground(first);
+    const bg = loadBackground(first);
     await first._listeners["tabs.onActivated"]({ tabId: 9 });
     await first._listeners["webRequest.onResponseStarted"]({
       tabId: 9,
@@ -3175,7 +3176,7 @@ describe("detection wiring", () => {
     };
     const sender = { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 };
     const first = makeChrome(shared);
-    loadBackground(first);
+    const bg = loadBackground(first);
 
     await first._listeners["webRequest.onResponseStarted"]({
       tabId, frameId: 0, url: manifest,
@@ -3743,7 +3744,7 @@ describe("detection wiring", () => {
   test("blob identity and frame-scoped manifests survive worker restart", async () => {
     const shared = {};
     const first = makeChrome(shared);
-    loadBackground(first);
+    const firstBg = loadBackground(first);
     const tabId = 144;
     const blobUrl = "blob:https://embed.example.com/frame";
     const manifest = "https://cdn.example.com/embed/master.m3u8";
@@ -3752,7 +3753,7 @@ describe("detection wiring", () => {
       { type: "grab-videos-detected", videos: [{ src: null, blob: true, blobUrl }] },
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 9 },
     );
-    await bg._flushVideoFindsPersistence(tabId);
+    await firstBg._flushVideoFindsPersistence(tabId);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
     assert.ok(saved);
     assert.equal(saved.version, 3);
@@ -4421,7 +4422,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       created.set(props.id, props);
       return originalCreate(props);
     };
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const L = chrome._listeners;
     const tabId = 57;
     const now = Date.now();
@@ -5919,6 +5920,7 @@ describe("caption sniffing", () => {
     const tabId = 405;
     const url = "https://cdn.example.com/captions.de.vtt";
     await sniff(chrome, tabId, url, [header("content-type", "text/vtt")], 7, 1500);
+    await bg._flushVideoFindsPersistence(tabId);
 
     // Corrupt one stored entry; the restored read must drop it, not throw.
     const key = "videoFinds:v2:" + tabId;
