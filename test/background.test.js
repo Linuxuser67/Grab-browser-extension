@@ -3767,9 +3767,11 @@ describe("global interception warnings", () => {
     const bg = loadBackground(chrome);
     await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
     chrome._calls.length = 0;
+    const code = "cd".repeat(32);
+    chrome._local.pairingCode = code;
 
     chrome._listeners["storage.onChanged"]({
-      pairingCode: { oldValue: "", newValue: "cd".repeat(32) },
+      pairingCode: { oldValue: "", newValue: code },
     }, "local");
     await new Promise((resolve) => setImmediate(resolve));
 
@@ -3806,7 +3808,7 @@ describe("global interception warnings", () => {
   test("granting Cookies clears only a global cookie warning", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
-    await bg.flagTab(undefined, "Cookie access is not granted.", "cookies");
+    await bg.flagTab(undefined, "Cookie access is not granted.", "cookie-permission");
     chrome._calls.length = 0;
 
     chrome._listeners["permissions.onAdded"]({ permissions: ["cookies"] });
@@ -3824,6 +3826,21 @@ describe("global interception warnings", () => {
       chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
       false,
       "granting Cookies must not clear a pairing warning",
+    );
+  });
+
+  test("granting Cookies does not clear an unrelated cookie limitation", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    await bg.flagTab(undefined, "Incognito cookie forwarding is disabled.", "cookies");
+    chrome._calls.length = 0;
+
+    chrome._listeners["permissions.onAdded"]({ permissions: ["cookies"] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
+      false,
+      "granting Cookies does not resolve an incognito-only limitation",
     );
   });
   test("verified status polling leaves unresolved global warnings visible", async () => {
