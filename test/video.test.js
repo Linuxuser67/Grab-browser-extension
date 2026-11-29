@@ -199,6 +199,67 @@ function loadContent() {
   return require(CONTENT_PATH);
 }
 
+
+describe("coalesced video-state persistence", () => {
+  test("3000 distinct manifest observations produce one trailing storage write", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 731;
+    const originalSet = chrome.storage.session.set;
+    let videoSnapshotWrites = 0;
+    chrome.storage.session.set = async (values) => {
+      if (Object.keys(values).some((key) => key === `videoFinds:v2:${tabId}`)) {
+        videoSnapshotWrites += 1;
+      }
+      return originalSet(values);
+    };
+
+    const listener = chrome._listeners["webRequest.onResponseStarted"];
+    const reports = Array.from({ length: 3000 }, (_, index) => listener({
+      tabId,
+      frameId: 0,
+      url: `https://cdn.example.com/live/manifest-${index}.m3u8`,
+      timeStamp: Date.now() + index,
+      responseHeaders: [{
+        name: "content-type",
+        value: "application/vnd.apple.mpegurl",
+      }],
+    }));
+    await Promise.all(reports);
+    await bg._flushVideoFindsPersistence(tabId);
+
+    assert.equal(videoSnapshotWrites, 1, "only the final per-tab snapshot is written");
+    const saved = chrome._session.get(`videoFinds:v2:${tabId}`);
+    assert.ok(saved);
+    assert.ok(
+      bg._videoFinds.get(tabId).sniffedByFrame.get(0).some((url) =>
+        url.endsWith("/manifest-2999.m3u8")),
+      "the latest observation remains in the bounded in-memory state",
+    );
+  });
+
+  test("tab removal cancels a pending snapshot before removing stored state", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 732;
+    const listener = chrome._listeners["webRequest.onResponseStarted"];
+    const report = listener({
+      tabId,
+      frameId: 0,
+      url: "https://cdn.example.com/live/pending.m3u8",
+      responseHeaders: [{
+        name: "content-type",
+        value: "application/vnd.apple.mpegurl",
+      }],
+    });
+
+    chrome._listeners["tabs.onRemoved"](tabId);
+    await report;
+    await new Promise((resolve) => setTimeout(resolve, bg.VIDEO_STATE_PERSIST_DEBOUNCE_MS + 50));
+    assert.equal(chrome._session.has(`videoFinds:v2:${tabId}`), false);
+  });
+});
+
 describe("classifyStream", () => {
   let bg;
   beforeEach(() => {
@@ -2239,6 +2300,7 @@ describe("detection wiring", () => {
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 }
     );
     await tick();
+    await bg._flushVideoFindsPersistence(tabId);
 
     const itemIds = [
       ...new Set(
@@ -2591,6 +2653,7 @@ describe("detection wiring", () => {
       { tab: { id: 9 }, frameId: 0 }
     );
     await tick();
+    await bg._flushVideoFindsPersistence(9);
     const saved = shared.session.get("videoFinds:v2:9");
     assert.ok(saved, "per-tab findings are persisted in session storage");
     assert.equal(saved.version, 3);
@@ -3127,6 +3190,7 @@ describe("detection wiring", () => {
       sender,
     );
     await tick();
+    await bg._flushVideoFindsPersistence(tabId);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
     assert.deepEqual(saved.retiredFrames.map(([frameId, retired]) => [
       frameId, retired.source, retired.retiredAtSeq,
@@ -3689,6 +3753,7 @@ describe("detection wiring", () => {
       { type: "grab-videos-detected", videos: [{ src: null, blob: true, blobUrl }] },
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 9 },
     );
+    await bg._flushVideoFindsPersistence(tabId);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
     assert.ok(saved);
     assert.equal(saved.version, 3);
@@ -4397,6 +4462,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     );
 
     for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    await bg._flushVideoFindsPersistence(tabId);
     const rows = [...created.values()].filter((item) => item.parentId === "grabVideos" && item.type !== "separator");
     assert.deepEqual(rows.map((item) => item.title), ["Episode One", "Episode Two"]);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
@@ -4773,6 +4839,7 @@ describe("HLS master playlist filtering", () => {
     );
     assert.deepEqual(await bg.resolvedVideoUrlsForFrame(tabId, 0), observed);
 
+    await bg._flushVideoFindsPersistence(tabId);
     const stored = await chrome.storage.session.get("videoFinds:v2:" + tabId);
     assert.equal(stored["videoFinds:v2:" + tabId].rotatingQueryParams.length, 1);
 
