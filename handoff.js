@@ -760,6 +760,15 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
 }
 
 /// Put a persistent warning on the originating tab. Video-menu refreshes must not erase it.
+/// Clear only the global action fallback. Tab-scoped warning overrides remain
+/// in place until their own handoff succeeds or their tab closes.
+async function clearGlobalWarning() {
+  try {
+    await chrome.action.setBadgeText({ text: "" });
+    await chrome.action.setTitle({ title: "" });
+  } catch {}
+}
+
 async function flagTab(tabId, title) {
   if (!title) return;
   const scope = tabScope(tabId);
@@ -1025,9 +1034,9 @@ async function grabStatus() {
 
   try {
     const expected = await hmacHex(secret, SERVER_CONTEXT, nonce);
-    return {
-      state: constantTimeEqual(proof, expected) ? "verified" : "unverified",
-    };
+    const verified = constantTimeEqual(proof, expected);
+    if (verified) await clearGlobalWarning();
+    return { state: verified ? "verified" : "unverified" };
   } catch {
     // Crypto/response failures are not proof that the app is stopped.
     return { state: "unverified" };
