@@ -40,6 +40,11 @@ async function removeBrowserCopy(id) {
 }
 
 async function interceptDownload(item) {
+  // A clean completion may clear only warnings that predate this attempt.
+  // If another interception raises a warning while this one is in flight,
+  // its newer revision wins regardless of completion order.
+  const warningRevision = currentGlobalWarningRevision();
+
   // Cancelling a browser download is only safe when a verified Grab took it.
   // Unpaired, any process listening on the port could answer 200 and make the
   // file disappear, so automatic interception requires pairing.
@@ -75,7 +80,7 @@ async function interceptDownload(item) {
     // Automatic interception has no source tab to scope its badge to. A
     // warning from an earlier intercept is global, so clear it only after an
     // unambiguously queued handoff with no remaining pairing/cookie warning.
-    await clearGlobalWarning();
+    await clearGlobalWarning(warningRevision);
   }
   if (status !== 200) return;
 
