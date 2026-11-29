@@ -173,10 +173,7 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
         body,
         signal: controller.signal,
       });
-      if (!response.ok) {
-      cacheHlsPlaylistText(value, null);
-      return null;
-    }
+      if (!response.ok) return null;
       const text = await response.text();
       if (new TextEncoder().encode(text).length > MAX_HLS_INSPECT_RESPONSE_BYTES) {
         return null;
