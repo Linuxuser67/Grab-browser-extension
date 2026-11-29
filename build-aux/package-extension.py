@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-EXCLUDED_DIRECTORIES = {
+EXCLUDED_ROOT_DIRECTORIES = {
     ".git",
     ".github",
     "assets",
@@ -19,44 +19,68 @@ EXCLUDED_DIRECTORIES = {
     "node_modules",
     "test",
 }
-EXCLUDED_FILES = {
+EXCLUDED_ROOT_FILES = {
     "README.md",
     "package.json",
     "package-lock.json",
 }
 
 
-def assemble(target: str, output: Path) -> None:
+def assemble(target: str, output: Path, force: bool = False) -> None:
+    if target not in {"chrome", "firefox"}:
+        raise ValueError(f"unsupported package target: {target}")
+
+    output = output.expanduser()
+    if output.is_symlink():
+        raise ValueError("output path must not be a symlink")
+
     destination = output.resolve()
     if destination == ROOT or ROOT in destination.parents:
         raise ValueError("output directory must be outside the source repository")
 
     if destination.exists():
         if destination.is_dir():
-            shutil.rmtree(destination)
+            try:
+                next(destination.iterdir())
+            except StopIteration:
+                pass
+            else:
+                if not force:
+                    raise ValueError(
+                        "output directory is not empty; pass --force to replace it"
+                    )
+                shutil.rmtree(destination)
         else:
+            if not force:
+                raise ValueError(
+                    "output path already exists; pass --force to replace it"
+                )
             destination.unlink()
-    destination.mkdir(parents=True)
+    destination.mkdir(parents=True, exist_ok=True)
 
     for current, directories, filenames in os.walk(ROOT):
         current_path = Path(current)
         relative_directory = current_path.relative_to(ROOT)
+        at_root = relative_directory == Path(".")
         directories[:] = sorted(
             directory
             for directory in directories
-            if directory not in EXCLUDED_DIRECTORIES
+            if not (at_root and directory in EXCLUDED_ROOT_DIRECTORIES)
         )
 
         for filename in sorted(filenames):
             relative_path = relative_directory / filename
-            relative_name = relative_path.as_posix()
-            if filename in EXCLUDED_FILES:
+            if relative_path in EXCLUDED_ROOT_FILES:
                 continue
-            if filename.startswith("grab-extension-") and filename.endswith(".zip"):
+            if (
+                relative_path.parent == Path(".") and
+                filename.startswith("grab-extension-") and
+                filename.endswith(".zip")
+            ):
                 continue
-            if relative_name == "manifest.firefox.json":
+            if relative_path == Path("manifest.firefox.json"):
                 continue
-            if target == "firefox" and relative_name == "manifest.json":
+            if target == "firefox" and relative_path == Path("manifest.json"):
                 continue
 
             source = current_path / filename
@@ -74,8 +98,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=("chrome", "firefox"), required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="replace an existing non-empty output directory or file",
+    )
     arguments = parser.parse_args()
-    assemble(arguments.target, arguments.output)
+    assemble(arguments.target, arguments.output, force=arguments.force)
 
 
 if __name__ == "__main__":
