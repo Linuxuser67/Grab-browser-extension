@@ -332,6 +332,11 @@ if (typeof module !== "undefined" && module.exports) {
     // Test hook: run and await one video-menu refresh.
     _doRefreshVideoMenu: doRefreshVideoMenu,
     _restoreVideoFinds: restoreVideoFinds,
-    _persistVideoFinds: persistVideoFinds,
+    _persistVideoFinds: async (tabId) => {
+      persistVideoFinds(tabId);
+      await flushVideoFindsPersistence(tabId);
+    },
+    _flushVideoFindsPersistence: flushVideoFindsPersistence,
+    VIDEO_STATE_PERSIST_DEBOUNCE_MS,
   };
 }

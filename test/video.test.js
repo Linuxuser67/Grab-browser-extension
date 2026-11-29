@@ -199,6 +199,66 @@ function loadContent() {
   return require(CONTENT_PATH);
 }
 
+
+describe("coalesced video-state persistence", () => {
+  test("3000 distinct manifest observations produce one trailing storage write", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 731;
+    const originalSet = chrome.storage.session.set;
+    let videoSnapshotWrites = 0;
+    chrome.storage.session.set = async (values) => {
+      if (Object.keys(values).some((key) => key === `videoFinds:v2:${tabId}`)) {
+        videoSnapshotWrites += 1;
+      }
+      return originalSet(values);
+    };
+
+    const listener = chrome._listeners["webRequest.onResponseStarted"];
+    const reports = Array.from({ length: 3000 }, (_, index) => listener({
+      tabId,
+      frameId: 0,
+      url: `https://cdn.example.com/live/manifest-${index}.m3u8`,
+      timeStamp: Date.now() + index,
+      responseHeaders: [{
+        name: "content-type",
+        value: "application/vnd.apple.mpegurl",
+      }],
+    }));
+    await Promise.all(reports);
+    await bg._flushVideoFindsPersistence(tabId);
+
+    assert.equal(videoSnapshotWrites, 1, "only the final per-tab snapshot is written");
+    const saved = chrome._session.get(`videoFinds:v2:${tabId}`);
+    assert.ok(saved);
+    assert.ok(
+      bg._videoFinds.get(tabId).sniffedByFrame.get(0).some((url) =>
+        url.endsWith("/manifest-2999.m3u8")),
+      "the latest observation remains in the bounded in-memory state",
+    );
+  });
+
+  test("tab removal cancels a pending snapshot before removing stored state", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 732;
+    const listener = chrome._listeners["webRequest.onResponseStarted"];
+    await listener({
+      tabId,
+      frameId: 0,
+      url: "https://cdn.example.com/live/pending.m3u8",
+      responseHeaders: [{
+        name: "content-type",
+        value: "application/vnd.apple.mpegurl",
+      }],
+    });
+
+    chrome._listeners["tabs.onRemoved"](tabId);
+    await new Promise((resolve) => setTimeout(resolve, bg.VIDEO_STATE_PERSIST_DEBOUNCE_MS + 50));
+    assert.equal(chrome._session.has(`videoFinds:v2:${tabId}`), false);
+  });
+});
+
 describe("classifyStream", () => {
   let bg;
   beforeEach(() => {
@@ -2223,7 +2283,7 @@ describe("detection wiring", () => {
 
   test("all simultaneously playing videos appear beyond the old eight-item cap", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const L = chrome._listeners;
     const tabId = 12;
 
@@ -2239,6 +2299,7 @@ describe("detection wiring", () => {
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 }
     );
     await tick();
+    await bg._flushVideoFindsPersistence(tabId);
 
     const itemIds = [
       ...new Set(
@@ -2327,6 +2388,7 @@ describe("detection wiring", () => {
     assert.ok(total <= bg.MAX_VIDEO_ITEMS, "DOM video entries stay bounded per tab");
     assert.ok(findings.title.length <= bg.MAX_VIDEO_TITLE_LENGTH, "page titles stay bounded");
 
+    await bg._flushVideoFindsPersistence(tabId);
     const saved = chrome._session.get("videoFinds:v2:" + tabId);
     assert.ok(saved.frames.length <= bg.MAX_VIDEO_FRAMES, "persisted frame IDs stay bounded");
     assert.ok(
@@ -2576,7 +2638,7 @@ describe("detection wiring", () => {
   test("blob-video menu survives a worker restart", async () => {
     const shared = {};
     const first = makeChrome(shared);
-    loadBackground(first);
+    const bg = loadBackground(first);
     await first._listeners["tabs.onActivated"]({ tabId: 9 });
     await first._listeners["webRequest.onResponseStarted"]({
       tabId: 9,
@@ -2591,6 +2653,7 @@ describe("detection wiring", () => {
       { tab: { id: 9 }, frameId: 0 }
     );
     await tick();
+    await bg._flushVideoFindsPersistence(9);
     const saved = shared.session.get("videoFinds:v2:9");
     assert.ok(saved, "per-tab findings are persisted in session storage");
     assert.equal(saved.version, 3);
@@ -3113,7 +3176,7 @@ describe("detection wiring", () => {
     };
     const sender = { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 };
     const first = makeChrome(shared);
-    loadBackground(first);
+    const bg = loadBackground(first);
 
     await first._listeners["webRequest.onResponseStarted"]({
       tabId, frameId: 0, url: manifest,
@@ -3127,6 +3190,7 @@ describe("detection wiring", () => {
       sender,
     );
     await tick();
+    await bg._flushVideoFindsPersistence(tabId);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
     assert.deepEqual(saved.retiredFrames.map(([frameId, retired]) => [
       frameId, retired.source, retired.retiredAtSeq,
@@ -3680,7 +3744,7 @@ describe("detection wiring", () => {
   test("blob identity and frame-scoped manifests survive worker restart", async () => {
     const shared = {};
     const first = makeChrome(shared);
-    loadBackground(first);
+    const firstBg = loadBackground(first);
     const tabId = 144;
     const blobUrl = "blob:https://embed.example.com/frame";
     const manifest = "https://cdn.example.com/embed/master.m3u8";
@@ -3689,6 +3753,7 @@ describe("detection wiring", () => {
       { type: "grab-videos-detected", videos: [{ src: null, blob: true, blobUrl }] },
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 9 },
     );
+    await firstBg._flushVideoFindsPersistence(tabId);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
     assert.ok(saved);
     assert.equal(saved.version, 3);
@@ -4357,7 +4422,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       created.set(props.id, props);
       return originalCreate(props);
     };
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const L = chrome._listeners;
     const tabId = 57;
     const now = Date.now();
@@ -4397,6 +4462,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     );
 
     for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    await bg._flushVideoFindsPersistence(tabId);
     const rows = [...created.values()].filter((item) => item.parentId === "grabVideos" && item.type !== "separator");
     assert.deepEqual(rows.map((item) => item.title), ["Episode One", "Episode Two"]);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
@@ -4773,6 +4839,7 @@ describe("HLS master playlist filtering", () => {
     );
     assert.deepEqual(await bg.resolvedVideoUrlsForFrame(tabId, 0), observed);
 
+    await bg._flushVideoFindsPersistence(tabId);
     const stored = await chrome.storage.session.get("videoFinds:v2:" + tabId);
     assert.equal(stored["videoFinds:v2:" + tabId].rotatingQueryParams.length, 1);
 
@@ -5853,6 +5920,7 @@ describe("caption sniffing", () => {
     const tabId = 405;
     const url = "https://cdn.example.com/captions.de.vtt";
     await sniff(chrome, tabId, url, [header("content-type", "text/vtt")], 7, 1500);
+    await bg._flushVideoFindsPersistence(tabId);
 
     // Corrupt one stored entry; the restored read must drop it, not throw.
     const key = "videoFinds:v2:" + tabId;

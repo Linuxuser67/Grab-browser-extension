@@ -156,6 +156,9 @@ function videoStateTabId(key) {
 const restoredVideoFinds = new Set();
 const restoringVideoFinds = new Map();
 const videoStateWrites = new Map();
+const VIDEO_STATE_PERSIST_DEBOUNCE_MS = 300;
+const VIDEO_STATE_PERSIST_MAX_WAIT_MS = 2_000;
+const pendingVideoStatePersists = new Map();
 
 // storage.session is shared by every tab and by download-interception state.
 // Use the browser's own quota and usage APIs: Chrome 102-111 has a 1 MiB
@@ -1770,10 +1773,14 @@ async function restoreVideoFinds(tabId) {
   await restoring;
 }
 
-async function persistVideoFinds(tabId) {
+async function flushPendingVideoFinds(tabId, pending) {
+  if (pendingVideoStatePersists.get(tabId) !== pending) return;
+  pendingVideoStatePersists.delete(tabId);
+  clearTimeout(pending.debounceTimer);
+  clearTimeout(pending.maxWaitTimer);
+
   const finds = videoFinds.get(tabId);
-  if (!finds || !Number.isInteger(tabId) || tabId < 0) return;
-  restoredVideoFinds.add(tabId);
+  if (!finds) return;
   const snapshot = snapshotVideoFinds(finds);
   try {
     await enqueueVideoStateWrite(tabId, () => storeVideoStateSnapshot(tabId, snapshot));
@@ -1782,8 +1789,45 @@ async function persistVideoFinds(tabId) {
   }
 }
 
+function persistVideoFinds(tabId) {
+  const finds = videoFinds.get(tabId);
+  if (!finds || !Number.isInteger(tabId) || tabId < 0) return;
+  restoredVideoFinds.add(tabId);
+
+  let pending = pendingVideoStatePersists.get(tabId);
+  if (!pending) {
+    pending = { debounceTimer: null, maxWaitTimer: null };
+    pendingVideoStatePersists.set(tabId, pending);
+    // Continuous sniff traffic must not defer durable state indefinitely.
+    pending.maxWaitTimer = setTimeout(
+      () => { void flushPendingVideoFinds(tabId, pending); },
+      VIDEO_STATE_PERSIST_MAX_WAIT_MS,
+    );
+  }
+
+  clearTimeout(pending.debounceTimer);
+  pending.debounceTimer = setTimeout(
+    () => { void flushPendingVideoFinds(tabId, pending); },
+    VIDEO_STATE_PERSIST_DEBOUNCE_MS,
+  );
+}
+
+/// Test seam: force the trailing snapshot to storage and wait for its queued write.
+async function flushVideoFindsPersistence(tabId) {
+  const pending = pendingVideoStatePersists.get(tabId);
+  if (pending) await flushPendingVideoFinds(tabId, pending);
+  const writing = videoStateWrites.get(tabId);
+  if (writing) await writing.catch(() => {});
+}
+
 function forgetVideoFinds(tabId) {
   if (!Number.isInteger(tabId) || tabId < 0) return;
+  const pending = pendingVideoStatePersists.get(tabId);
+  if (pending) {
+    pendingVideoStatePersists.delete(tabId);
+    clearTimeout(pending.debounceTimer);
+    clearTimeout(pending.maxWaitTimer);
+  }
   restoredVideoFinds.add(tabId);
   return enqueueVideoStateWrite(tabId, async () => {
     const keys = [videoStateKey(tabId), "videoFinds:" + tabId];
