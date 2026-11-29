@@ -1043,6 +1043,116 @@ describe("handoff tab separation (review fix 1)", () => {
     assert.equal(anyTab, false);
   });
 
+  test("generic video context menu forwards captions for a direct HTML5 source", async () => {
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const tabId = 52;
+    const pageUrl = "https://player.example.com/watch";
+    const mediaUrl = "https://cdn.example.com/movie.mp4";
+    const captionUrl = "https://subs.example.com/movie.en.vtt";
+    const startedAt = Date.now();
+
+    await bg._restoreVideoFinds(tabId);
+    bg.noteCaption(tabId, 0, captionUrl, "text/vtt", startedAt + 100, "en");
+    bg._videoFinds.get(tabId).frames.set(0, [{
+      src: mediaUrl,
+      blob: false,
+      elementId: 1,
+      loadStartedAt: startedAt,
+    }]);
+    assert.deepEqual(
+      bg.captionCandidatesForStream(tabId, 0, mediaUrl).map((candidate) => candidate.url),
+      [captionUrl],
+      "the caption candidate must match the direct HTML5 player before handoff",
+    );
+
+    await chrome._listeners["menus.onClicked"](
+      {
+        menuItemId: "sendToGrab",
+        mediaType: "video",
+        srcUrl: mediaUrl,
+        pageUrl,
+        frameUrl: pageUrl,
+        frameId: 0,
+      },
+      { id: tabId, url: pageUrl },
+    );
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff");
+    assert.ok(handoff, "the direct video source is handed to Grab");
+    assert.equal(handoff[1], mediaUrl);
+    assert.deepEqual(handoff[2].captions, [{
+      url: captionUrl,
+      headers: [],
+      language: "en",
+      format: "vtt",
+    }]);
+  });
+
+  test("generic video context menu resolves an opaque blob source and forwards its captions", async () => {
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const tabId = 53;
+    const pageUrl = "https://player.example.com/watch";
+    const blobUrl = "blob:https://player.example.com/opaque-player";
+    const manifestUrl = "https://cdn.example.com/stream/master.m3u8";
+    const captionUrl = "https://subs.example.com/stream.fr.vtt";
+    const startedAt = Date.now();
+
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId: 0,
+      url: manifestUrl,
+      timeStamp: startedAt - 50,
+      responseHeaders: [{
+        name: "content-type",
+        value: "application/vnd.apple.mpegurl",
+      }],
+    });
+    bg.noteCaption(tabId, 0, captionUrl, "text/vtt", startedAt + 100, "fr");
+    const video = {
+      src: null,
+      blob: true,
+      blobUrl,
+      elementId: 2,
+      loadStartedAt: startedAt,
+    };
+    bg._videoFinds.get(tabId).frames.set(0, [video]);
+
+    assert.equal(
+      await bg.resolvedBlobVideoUrlForFrame(tabId, 0, video),
+      manifestUrl,
+      "the opaque blob player must resolve to its sniffed HTTP manifest",
+    );
+    assert.deepEqual(
+      bg.captionCandidatesForStream(tabId, 0, manifestUrl).map((candidate) => candidate.url),
+      [captionUrl],
+      "the caption candidate must match the resolved blob player before handoff",
+    );
+
+    await chrome._listeners["menus.onClicked"](
+      {
+        menuItemId: "sendToGrab",
+        mediaType: "video",
+        srcUrl: blobUrl,
+        pageUrl,
+        frameUrl: pageUrl,
+        frameId: 0,
+      },
+      { id: tabId, url: pageUrl },
+    );
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff");
+    assert.ok(handoff, "the resolved HTTP manifest is handed to Grab");
+    assert.equal(handoff[1], manifestUrl);
+    assert.deepEqual(handoff[2].captions, [{
+      url: captionUrl,
+      headers: [],
+      language: "fr",
+      format: "vtt",
+    }]);
+  });
+
   test("explicit context-menu send uses HTTP handoff when Grab is up", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
