@@ -877,7 +877,7 @@ if (chrome.permissions && chrome.permissions.onAdded &&
 /// isn't reachable at all (connection failure). If Grab responded — even
 /// with 409 (card opened or declined) or 408 — it handled the URL; falling
 /// back would duplicate the handoff.
-async function explicitSend(url, tabId, incognito, sourceReferer, captionCandidates = []) {
+async function explicitSend(url, tabId, incognito, sourceReferer, captionCandidates = [], cookieStoreId) {
   if (!toGrabUrl(url)) return;
   // The warned-tab set is rebuilt from session storage after a worker restart.
   await warnedTabsReady;
@@ -886,6 +886,9 @@ async function explicitSend(url, tabId, incognito, sourceReferer, captionCandida
   const ctx = {
     tabId,
     incognito,
+    ...(typeof cookieStoreId === "string" && cookieStoreId
+      ? { cookieStoreId }
+      : {}),
     ...(referer && referer !== url ? { referer } : {}),
     ...(captions.length > 0 ? { captions } : {}),
   };
@@ -1021,6 +1024,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         tab && tab.incognito === true,
         tab && tab.url,
         captions,
+        tab && tab.cookieStoreId,
       );
     }
     return;

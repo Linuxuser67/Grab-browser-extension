@@ -2944,6 +2944,68 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(fetchCalls[1].opts.headers["X-Grab-Token"], undefined);
   });
 
+  test("detected manifest handoff forwards the clicked tab cookie store and page Referer", async () => {
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: true });
+    chrome.permissions = { contains: async () => true };
+
+    const tabId = 712;
+    const cookieStoreId = "firefox-container-video";
+    const pageUrl = "https://watch.example.test/player/episode";
+    const manifestUrl = "https://cdn.example.test/stream/master.m3u8";
+    const cookieReads = [];
+    chrome.cookies.getAll = async (options) => {
+      cookieReads.push(options);
+      return [{
+        name: "session",
+        value: "manifest-session",
+        domain: "cdn.example.test",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome.tabs.get = async () => {
+      throw new Error("the clicked tab cookieStoreId must be used without a second tab lookup");
+    };
+    mockPairedGrab();
+
+    await chrome._listeners["tabs.onActivated"]({ tabId });
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId: 0,
+      url: manifestUrl,
+      responseHeaders: [],
+    });
+    await chrome._listeners["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: null,
+          blob: true,
+          blobUrl: "blob:https://watch.example.test/player",
+        }],
+      },
+      { tab: { id: tabId, url: pageUrl }, frameId: 0 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    await chrome._listeners["menus.onClicked"](
+      { menuItemId: "grabVideo:0" },
+      { id: tabId, url: pageUrl, incognito: false, cookieStoreId },
+    );
+
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post, "the detected manifest is handed off through /add");
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.url, manifestUrl);
+    assert.equal(body.referer, "https://watch.example.test/");
+    assert.deepEqual(body.cookies.map((cookie) => cookie.name), ["session"]);
+    assert.equal(cookieReads.length, 1, "browser cookies are read once per pick");
+    assert.equal(cookieReads[0].storeId, cookieStoreId);
+    assert.equal(cookieReads[0].url, manifestUrl);
+  });
+
   // --- cold start --------------------------------------------------------
 
   test("context-menu cold start waits for a slow Grab and forwards cookies", async () => {
