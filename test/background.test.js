@@ -1047,7 +1047,8 @@ describe("handoff tab separation (review fix 1)", () => {
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
     const tabId = 52;
-    const pageUrl = "https://player.example.com/watch";
+    const pageUrl = "https://site.example.com/article";
+    const framePageUrl = "https://player.example.com/watch";
     const mediaUrl = "https://cdn.example.com/movie.mp4";
     const captionUrl = "https://subs.example.com/movie.en.vtt";
     const startedAt = Date.now();
@@ -1072,7 +1073,7 @@ describe("handoff tab separation (review fix 1)", () => {
         mediaType: "video",
         srcUrl: mediaUrl,
         pageUrl,
-        frameUrl: pageUrl,
+        frameUrl: framePageUrl,
         frameId: 0,
       },
       { id: tabId, url: pageUrl },
@@ -1080,7 +1081,11 @@ describe("handoff tab separation (review fix 1)", () => {
 
     const handoff = chrome._calls.find(([name]) => name === "handoff");
     assert.ok(handoff, "the video's page URL is handed to Grab");
-    assert.equal(handoff[1], pageUrl);
+    assert.equal(
+      handoff[1],
+      framePageUrl,
+      "the page in the frame that opened the context menu must be sent instead of the outer tab URL",
+    );
     assert.equal(
       handoff[2].captions,
       undefined,

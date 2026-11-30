@@ -1040,61 +1040,18 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     updateTab(tab && tab.id, magnet);
     return;
   }
-  // Right-clicking a video behaves like the old yt-dlp menu: hand Grab the
-  // video's own page URL, not the detected stream. Direct streams and their
-  // captions stay in the "Videos detected by Grab" submenu.
+  // The generic video menu is page-oriented, like the old yt-dlp flow.
+  // Prefer the page in the frame that triggered the menu; stream URLs and
+  // their frame-bound captions remain exclusive to the detected-video submenu.
   if (info.mediaType === "video") {
-    const videoPageUrl = toGrabUrl(info.pageUrl) ? info.pageUrl : pageUrl;
+    const videoPageUrl = [info.frameUrl, info.pageUrl, pageUrl].find((url) => toGrabUrl(url));
     if (videoPageUrl) {
       await explicitSend(videoPageUrl, tab && tab.id, tab && tab.incognito === true);
-      return;
     }
+    return;
   }
-  // A media context menu can provide blob:/data: instead of a downloadable
-  // URL. Resolve it against the exact element and originating frame; never
-  // choose the first stream found elsewhere in the tab.
-  let target = candidates.find((u) => toGrabUrl(u));
-  let captions = [];
-  if (
-    info.mediaType === "video" &&
-    tab &&
-    Number.isInteger(tab.id) &&
-    typeof info.srcUrl === "string"
-  ) {
-    await restoreVideoFinds(tab.id);
-    const matched = findVideoForSource(tab.id, info.srcUrl, info.frameId);
-    if (matched) {
-      let matchedMedia = false;
-      if (matched.video.blobUrl === info.srcUrl) {
-        if (matched.video.blob === true) {
-          const detected = await resolvedBlobVideoUrlForFrame(
-            tab.id,
-            matched.frameId,
-            matched.video,
-          );
-          if (detected && toGrabUrl(detected)) {
-            target = detected;
-            matchedMedia = true;
-          }
-        } else if (toGrabUrl(matched.video.src) && matched.video.src !== pageUrl) {
-          const detected = await resolvedVideoUrlsForFrame(tab.id, matched.frameId);
-          target = detected.length === 1 && toGrabUrl(detected[0])
-            ? detected[0]
-            : matched.video.src;
-          matchedMedia = true;
-        }
-      } else if (toGrabUrl(matched.video.src) && matched.video.src !== pageUrl) {
-        // Right-clicking a normal HTML5 video also has to pass through the
-        // player match: its captions are associated with the element's frame
-        // and playback start, not just with the URL's host.
-        target = matched.video.src;
-        matchedMedia = true;
-      }
-      if (matchedMedia) {
-        captions = captionCandidatesForStream(tab.id, matched.frameId, target);
-      }
-    }
-  }
+  // Non-video context menus may hand us a direct link or media URL.
+  const target = candidates.find((url) => toGrabUrl(url));
   // Prefer the media/link target, but a blob:/data: media URL can't leave
   // the browser — fall back to the page URL so yt-dlp can extract it there.
   // Try the paired HTTP handoff first (sends cookies); fall back to grab://
@@ -1106,7 +1063,6 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       tab && tab.id,
       tab && tab.incognito === true,
       sourceReferer !== target ? sourceReferer : undefined,
-      captions,
     );
   }
 });
