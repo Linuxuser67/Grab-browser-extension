@@ -1091,8 +1091,7 @@ chrome.commands.onCommand.addListener(async (command) => {
     const url = tab && tab.url;
     // Paired HTTP handoff first (sends cookies); grab:// fallback only when
     // Grab isn't reachable at all.
-    if (
-      url &&
+    if (url) {
       await explicitSend(
         url,
         tab.id,
@@ -1100,8 +1099,8 @@ chrome.commands.onCommand.addListener(async (command) => {
         undefined,
         [],
         tab.cookieStoreId,
-      )
-    ) { /* handled above */ }
+      );
+    }
   } catch {
     if (tab) {
       await flagTab(
