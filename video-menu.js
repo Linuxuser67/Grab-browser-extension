@@ -1893,7 +1893,7 @@ async function doRefreshVideoMenu(tabId) {
       lastMenuSignature = null;
       lastMenuSignatureTabId = null;
       chrome.storage.session.set({ menuUrls: [], menuFrames: [] }).catch(() => {});
-      if (tabScope(tabId) && !warnedTabs.has(tabId)) {
+      if (isTabWarned(tabId) === false) {
         const cleared = chrome.action.setBadgeText({ tabId, text: "" });
         if (cleared && typeof cleared.catch === "function") cleared.catch(() => {});
       }
@@ -1968,7 +1968,7 @@ async function doRefreshVideoMenu(tabId) {
       lastMenuSignatureTabId = tabId;
       lastMenuSignature = signature;
       chrome.storage.session.set({ menuUrls: [], menuFrames: [] }).catch(() => {});
-      if (tabScope(tabId) && !warnedTabs.has(tabId)) {
+      if (isTabWarned(tabId) === false) {
         const result = chrome.action.setBadgeText({ tabId, text: "" });
         if (result && typeof result.catch === "function") {
           result.catch(() => {});
@@ -2055,7 +2055,7 @@ function clearAllVideoUi() {
   }).catch(() => {});
   refreshVideoMenu(videoUi.activeTabId);
   for (const id of tabIds) {
-    if (warnedTabs.has(id)) continue;
+    if (isTabWarned(id)) continue;
     const badged = chrome.action.setBadgeText({ tabId: id, text: "" });
     if (badged && typeof badged.catch === "function") {
       badged.catch(() => {});

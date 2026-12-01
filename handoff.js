@@ -215,6 +215,11 @@ async function verifyGrab(secret) {
   return probeGrab(secret);
 }
 
+/// True only for a valid tab whose warning badge is still owned by handoff.
+function isTabWarned(tabId) {
+  return tabScope(tabId) && warnedTabs.has(tabId);
+}
+
 /// Reachability is cached in the send context across the same URL-only
 /// handoff/retry, because no credentials are sent in unpaired mode.
 async function isGrabListening(ctx) {
@@ -743,7 +748,7 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
   // A warned tab keeps its "!" until a handoff verifies: overwriting it here
   // would clear the visible warning without clearing warnedTabs.
   const keepWarning =
-    tabScope(tabId) && warnedTabs.has(tabId);
+    isTabWarned(tabId);
   const run = (async () => {
     try {
       // Launch through the tab the user acted on before waiting for the cookie
@@ -931,7 +936,7 @@ async function explicitSend(url, tabId, incognito, sourceReferer, captionCandida
     // surface any reason cookie forwarding was unavailable.
     sendToGrab(url, tabId);
     const alreadyWarned =
-      tabScope(tabId) && warnedTabs.has(tabId);
+      isTabWarned(tabId);
     if (ctx.cookieWarning && !alreadyWarned) await showCookieWarning(ctx);
   } else if (status === STATUS_UNVERIFIED) {
     // Something else answers on Grab's port. Don't hand the URL to a
@@ -942,7 +947,7 @@ async function explicitSend(url, tabId, incognito, sourceReferer, captionCandida
       // A pre-existing warning already carries useful information. Do not
       // replace or clear its badge while this handoff starts or completes.
       const alreadyWarned =
-        tabScope(tabId) && warnedTabs.has(tabId);
+        isTabWarned(tabId);
       if (!alreadyWarned) await showCookieWarning(ctx);
     } else {
       // Success: clear any earlier warning.
