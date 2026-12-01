@@ -253,7 +253,7 @@ if (
     };
   }
 
-  function report(lifecycleOverride = null, lifecycleSourceOverride = null, lifecycleAtOverride = null, deep = false) {
+  function report({ lifecycle: lifecycleOverride = null, source: lifecycleSourceOverride = null, at: lifecycleAtOverride = null, deep = false } = {}) {
     // Deep scans happen on startup and when the worker asks after a new
     // playlist path; ordinary media events read the document and already
     // wired shadow roots instead of walking every element on the page.
@@ -364,7 +364,7 @@ if (
     // source requests normally arrive. Pause/end remain debounced.
     if (timer) clearTimeout(timer);
     timer = null;
-    report("reset", source, Date.now());
+    report({ lifecycle: "reset", source, at: Date.now() });
   }
 
   function onLoadedMetadata(e) {
@@ -554,11 +554,11 @@ if (
       lastSent = "";
       // The worker only rescans after a new playlist path or a worker restart:
       // look for shadow roots that mounted since the last deep walk.
-      report(null, null, null, true);
+      report({ deep: true });
     }
   });
 
-  report(null, null, null, true);
+  report({ deep: true });
 }
 
 // Test hook for node:test.
