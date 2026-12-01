@@ -5534,6 +5534,24 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("IPv6 FE private/link-local host range boundaries stay exact", () => {
+    const bg = loadBackground(makeChrome());
+    for (const suffix of ["80", "bf", "c0", "ff"]) {
+      assert.equal(
+        bg.isHlsPlaylistFetchAllowed(`http://[fe${suffix}::1]/master.m3u8`),
+        false,
+        `fe${suffix} belongs to the blocked FE range`,
+      );
+    }
+    for (const suffix of ["00", "7f"]) {
+      assert.equal(
+        bg.isHlsPlaylistFetchAllowed(`http://[fe${suffix}::1]/master.m3u8`),
+        true,
+        `fe${suffix} is outside the blocked FE range`,
+      );
+    }
+  });
+
   test("rejects loopback and credential-bearing playlist fetches", async () => {
     const bg = loadBackground(makeChrome());
     assert.equal(await bg.inspectHlsPlaylist("http://127.0.0.1/master.m3u8"), null);
