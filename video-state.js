@@ -26,20 +26,26 @@ function boundedVideoTitle(value) {
   return value.replace(/\s+/g, " ").trim().slice(0, MAX_VIDEO_TITLE_LENGTH);
 }
 
+/// Every per-frame map in a video-find record. Keep creation, frame listing,
+/// and frame removal in sync through this one ordered registry.
+const FRAME_MAP_KEYS = Object.freeze([
+  "frames",
+  "sniffedByFrame",
+  "mediaByFrame",
+  "wholeMediaByFrame",
+  "mediaSizesByFrame",
+  "captionsByFrame",
+  "kindsByFrame",
+  "sniffSequencesByFrame",
+  "sniffTimesByFrame",
+  "sniffFirstSeenByFrame",
+  "rotatingQueryParamsByFrame",
+  "retiredFrames",
+]);
+
 function createVideoFinds() {
   return {
-    frames: new Map(),
-    sniffedByFrame: new Map(),
-    mediaByFrame: new Map(),
-    wholeMediaByFrame: new Map(),
-    mediaSizesByFrame: new Map(),
-    captionsByFrame: new Map(),
-    kindsByFrame: new Map(),
-    sniffSequencesByFrame: new Map(),
-    sniffTimesByFrame: new Map(),
-    sniffFirstSeenByFrame: new Map(),
-    rotatingQueryParamsByFrame: new Map(),
-    retiredFrames: new Map(),
+    ...Object.fromEntries(FRAME_MAP_KEYS.map((key) => [key, new Map()])),
     sniffSequence: 0,
     title: "",
   };
@@ -49,21 +55,8 @@ function createVideoFinds() {
 /// One budget covers all sources: a frame never occupies two slots.
 function trackedFrameIds(f) {
   const ids = new Set();
-  const maps = [
-    f.frames,
-    f.sniffedByFrame,
-    f.mediaByFrame,
-    f.wholeMediaByFrame,
-    f.mediaSizesByFrame,
-    f.captionsByFrame,
-    f.kindsByFrame,
-    f.sniffSequencesByFrame,
-    f.sniffTimesByFrame,
-    f.sniffFirstSeenByFrame,
-    f.rotatingQueryParamsByFrame,
-    f.retiredFrames,
-  ];
-  for (const map of maps) {
+  for (const key of FRAME_MAP_KEYS) {
+    const map = f[key];
     if (!(map instanceof Map)) continue;
     for (const id of map.keys()) ids.add(id);
   }
@@ -73,20 +66,8 @@ function trackedFrameIds(f) {
 /// Drop every trace of a frame. Chrome's frame ids grow with the frame, so
 /// the smallest id is the oldest one.
 function dropFrame(f, frameId) {
-  for (const map of [
-    f.frames,
-    f.sniffedByFrame,
-    f.mediaByFrame,
-    f.wholeMediaByFrame,
-    f.mediaSizesByFrame,
-    f.captionsByFrame,
-    f.kindsByFrame,
-    f.sniffSequencesByFrame,
-    f.sniffTimesByFrame,
-    f.sniffFirstSeenByFrame,
-    f.rotatingQueryParamsByFrame,
-    f.retiredFrames,
-  ]) {
+  for (const key of FRAME_MAP_KEYS) {
+    const map = f[key];
     if (map instanceof Map) map.delete(frameId);
   }
 }
@@ -320,30 +301,28 @@ function validLifecycleSource(value) {
   return fitsGrabUrl(value) || validBlobUrl(value) ? value : null;
 }
 
-function sniffSequenceMapForFrame(finds, frameId, create = false) {
-  if (!(finds.sniffSequencesByFrame instanceof Map)) {
+/// Read or create a nested Map for one frame. Missing maps stay missing
+/// unless the caller explicitly requests creation.
+function frameMapFor(finds, key, frameId, create = false) {
+  if (!(finds[key] instanceof Map)) {
     if (!create) return null;
-    finds.sniffSequencesByFrame = new Map();
+    finds[key] = new Map();
   }
-  let sequences = finds.sniffSequencesByFrame.get(frameId);
-  if (!sequences && create) {
-    sequences = new Map();
-    finds.sniffSequencesByFrame.set(frameId, sequences);
+  const byFrame = finds[key];
+  let values = byFrame.get(frameId);
+  if (!values && create) {
+    values = new Map();
+    byFrame.set(frameId, values);
   }
-  return sequences || null;
+  return values || null;
+}
+
+function sniffSequenceMapForFrame(finds, frameId, create = false) {
+  return frameMapFor(finds, "sniffSequencesByFrame", frameId, create);
 }
 
 function sniffTimeMapForFrame(finds, frameId, create = false) {
-  if (!(finds.sniffTimesByFrame instanceof Map)) {
-    if (!create) return null;
-    finds.sniffTimesByFrame = new Map();
-  }
-  let times = finds.sniffTimesByFrame.get(frameId);
-  if (!times && create) {
-    times = new Map();
-    finds.sniffTimesByFrame.set(frameId, times);
-  }
-  return times || null;
+  return frameMapFor(finds, "sniffTimesByFrame", frameId, create);
 }
 
 function validLifecycleTime(value, fallback = Date.now()) {
