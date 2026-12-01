@@ -1051,6 +1051,18 @@ function videoStateSnapshotByteLength(snapshot) {
   return new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
 }
 
+/// Evict the oldest candidates in stable child-frame-first, oldest-observation
+/// order. The caller owns the collection-specific removal operation.
+function evictOldest(candidates, remove, fraction) {
+  if (candidates.length === 0) return 0;
+  candidates.sort((a, b) =>
+    Number(a.frameId === 0) - Number(b.frameId === 0) ||
+    a.observedAt - b.observedAt);
+  const count = Math.max(1, Math.ceil(candidates.length * Math.min(0.5, fraction)));
+  remove(candidates.slice(0, count));
+  return count;
+}
+
 /// Remove old, page-controlled records until the complete serialized object
 /// fits the per-tab budget. Preserve the top frame and retirement markers as
 /// long as possible; old child-frame observations go first.
@@ -1060,6 +1072,8 @@ function fitVideoStateSnapshot(snapshot) {
     snapshot.rotatingQueryParams = [];
     size = videoStateSnapshotByteLength(snapshot);
   }
+  // Keep percentage rounding unchanged: at least one percent is evicted each
+  // pass, capped at half of the remaining candidates.
   const overageFraction = () => Math.max(
     1,
     Math.ceil(Math.max(1, size - MAX_VIDEO_STATE_SNAPSHOT_BYTES) /
@@ -1080,14 +1094,12 @@ function fitVideoStateSnapshot(snapshot) {
       }
     }
     if (candidates.length === 0) break;
-    candidates.sort((a, b) =>
-      Number(a.frameId === 0) - Number(b.frameId === 0) ||
-      a.observedAt - b.observedAt);
-    const count = Math.max(1, Math.ceil(candidates.length * Math.min(0.5, overageFraction())));
-    const removed = new Set(candidates.slice(0, count).map((entry) => entry.record));
-    snapshot.observations = snapshot.observations
-      .map(([frameId, records]) => [frameId, records.filter((record) => !removed.has(record))])
-      .filter(([, records]) => records.length > 0);
+    evictOldest(candidates, (oldest) => {
+      const removed = new Set(oldest.map((entry) => entry.record));
+      snapshot.observations = snapshot.observations
+        .map(([frameId, records]) => [frameId, records.filter((record) => !removed.has(record))])
+        .filter(([, records]) => records.length > 0);
+    }, overageFraction());
     size = videoStateSnapshotByteLength(snapshot);
   }
 
@@ -1105,19 +1117,17 @@ function fitVideoStateSnapshot(snapshot) {
       }
     }
     if (candidates.length === 0) break;
-    candidates.sort((a, b) =>
-      Number(a.frameId === 0) - Number(b.frameId === 0) ||
-      a.observedAt - b.observedAt);
-    const count = Math.max(1, Math.ceil(candidates.length * Math.min(0.5, overageFraction())));
-    const removed = new Map();
-    for (const item of candidates.slice(0, count)) {
-      let indexes = removed.get(item.retired);
-      if (!indexes) removed.set(item.retired, indexes = new Set());
-      indexes.add(item.index);
-    }
-    for (const [retired, indexes] of removed) {
-      retired.previousVideos = retired.previousVideos.filter((_, index) => !indexes.has(index));
-    }
+    evictOldest(candidates, (oldest) => {
+      const removed = new Map();
+      for (const item of oldest) {
+        let indexes = removed.get(item.retired);
+        if (!indexes) removed.set(item.retired, indexes = new Set());
+        indexes.add(item.index);
+      }
+      for (const [retired, indexes] of removed) {
+        retired.previousVideos = retired.previousVideos.filter((_, index) => !indexes.has(index));
+      }
+    }, overageFraction());
     size = videoStateSnapshotByteLength(snapshot);
   }
 
@@ -1134,22 +1144,20 @@ function fitVideoStateSnapshot(snapshot) {
       }
     }
     if (candidates.length === 0) break;
-    candidates.sort((a, b) =>
-      Number(a.frameId === 0) - Number(b.frameId === 0) ||
-      a.observedAt - b.observedAt);
-    const count = Math.max(1, Math.ceil(candidates.length * Math.min(0.5, overageFraction())));
-    const removed = new Map();
-    for (const item of candidates.slice(0, count)) {
-      let indexes = removed.get(item.frameId);
-      if (!indexes) removed.set(item.frameId, indexes = new Set());
-      indexes.add(item.index);
-    }
-    snapshot.frames = snapshot.frames
-      .map(([frameId, videos]) => [
-        frameId,
-        videos.filter((_, index) => !(removed.get(frameId) || new Set()).has(index)),
-      ])
-      .filter(([, videos]) => videos.length > 0);
+    evictOldest(candidates, (oldest) => {
+      const removed = new Map();
+      for (const item of oldest) {
+        let indexes = removed.get(item.frameId);
+        if (!indexes) removed.set(item.frameId, indexes = new Set());
+        indexes.add(item.index);
+      }
+      snapshot.frames = snapshot.frames
+        .map(([frameId, videos]) => [
+          frameId,
+          videos.filter((_, index) => !(removed.get(frameId) || new Set()).has(index)),
+        ])
+        .filter(([, videos]) => videos.length > 0);
+    }, overageFraction());
     size = videoStateSnapshotByteLength(snapshot);
   }
 
