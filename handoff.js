@@ -822,6 +822,13 @@ function currentGlobalWarningRevision() {
   return globalWarningRevision;
 }
 
+/// Whether a clear request has been superseded by a newer warning revision
+/// or no longer matches the warning kind it was asked to resolve.
+function isStaleGlobalWarningClear(expectedRevision, expectedKind) {
+  return expectedRevision !== globalWarningRevision ||
+    (expectedKind && globalWarningKind !== expectedKind);
+}
+
 /// Clear only the global action fallback. Tab-scoped warning overrides remain
 /// in place until their own handoff succeeds or their tab closes. A clear
 /// started by an older handoff must not erase a warning raised while it waited.
@@ -831,14 +838,10 @@ async function clearGlobalWarning(
   expectedKind = null,
 ) {
   await globalWarningKindReady;
-  if (expectedRevision !== globalWarningRevision) return;
-  if (expectedKind && globalWarningKind !== expectedKind) return;
+  if (isStaleGlobalWarningClear(expectedRevision, expectedKind)) return;
   try {
     await chrome.action.setBadgeText({ text: "" });
-    if (
-      expectedRevision !== globalWarningRevision ||
-      (expectedKind && globalWarningKind !== expectedKind)
-    ) return;
+    if (isStaleGlobalWarningClear(expectedRevision, expectedKind)) return;
     await chrome.action.setTitle({ title: "" });
     if (expectedRevision === globalWarningRevision) {
       globalWarningStateTouched = true;
