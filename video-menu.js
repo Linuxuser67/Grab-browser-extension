@@ -1703,11 +1703,7 @@ function wholeMediaUrlsForFrame(finds, frameId) {
 
 function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMediaSize = null) {
   if (!fitsGrabUrl(url) || (kind !== "manifest" && kind !== "media")) return false;
-  let f = videoFinds.get(tabId);
-  if (!f) {
-    f = createVideoFinds();
-    videoFinds.set(tabId, f);
-  }
+  const f = getOrCreateFinds(tabId);
   pruneExpiredRetiredFrames(f);
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
   pruneExpiredAdaptiveQueryMarkers(f, sourceFrame);
@@ -2278,11 +2274,7 @@ async function onVideoReport(msg, sender) {
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
   const frameId =
     Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
-  let f = videoFinds.get(tabId);
-  if (!f) {
-    f = createVideoFinds();
-    videoFinds.set(tabId, f);
-  }
+  const f = getOrCreateFinds(tabId);
   let changed = pruneExpiredRetiredFrames(f);
   const candidates = normalizeVideoReport(msg.videos, MAX_VIDEO_ITEMS);
   const previousVideos = f.frames.get(frameId) || [];
