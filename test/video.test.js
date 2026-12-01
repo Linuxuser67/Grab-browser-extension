@@ -4434,6 +4434,54 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/hls/master.m3u8"]);
   });
 
+  test("an HLS manifest row shows the active player's decoded resolution and hands over the master", async () => {
+    const manifestUrl = "https://cdn.example.com/hls/master.m3u8?token=live";
+    const { chrome, items } = await build({
+      manifestUrl,
+      videos: [{
+        src: null,
+        blob: true,
+        blobUrl: "blob:https://page.example/player",
+        height: 1080,
+        title: "HLS Lecture",
+      }],
+      title: "Shared page title",
+    });
+    const rows = rowsOf(items);
+    assert.deepEqual(rows.map((item) => item.title), ["HLS Lecture • 1080p"]);
+    await click(chrome, rows[0].id);
+    assert.deepEqual(sent(chrome), [manifestUrl]);
+  });
+
+  test("a DASH manifest row shows the active player's decoded resolution and hands over the MPD", async () => {
+    const manifestUrl = "https://cdn.example.com/dash/stream.mpd?token=live";
+    const { chrome, items } = await build({
+      manifestUrl,
+      videos: [{
+        src: null,
+        blob: true,
+        blobUrl: "blob:https://page.example/player",
+        height: 720,
+        title: "DASH Lecture",
+      }],
+      title: "Shared page title",
+    });
+    const rows = rowsOf(items);
+    assert.deepEqual(rows.map((item) => item.title), ["DASH Lecture • 720p"]);
+    await click(chrome, rows[0].id);
+    assert.deepEqual(sent(chrome), [manifestUrl]);
+  });
+
+  test("a manifest without a decoded player height keeps its original unlabeled row", async () => {
+    const manifestUrl = "https://cdn.example.com/hls/master.m3u8";
+    const { items } = await build({
+      manifestUrl,
+      videos: [{ src: null, blob: true, blobUrl: "blob:https://page.example/player" }],
+      title: "Manifest only",
+    });
+    assert.deepEqual(rowsOf(items).map((item) => item.title), ["Manifest only"]);
+  });
+
   test("the main Download with Grab item still works with videos detected", async () => {
     const { chrome } = await build({
       manifestUrl: null,

@@ -235,6 +235,31 @@ describe("shadow-root video detection (jsdom)", () => {
     }
   });
 
+  test("a video resize event refreshes its reported decoded height", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
+    const { messages, document, window, cleanup } = loadContent(dom);
+    try {
+      messages.length = 0;
+      const video = makeVideo(document, { muted: false });
+      document.body.appendChild(video);
+      video.dispatchEvent(new window.Event("play", { bubbles: false }));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      let reports = messages.filter((message) => message.type === "grab-videos-detected");
+      assert.equal(reports.at(-1).videos[0].height, 360);
+
+      Object.defineProperty(video, "videoHeight", { value: 720, configurable: true });
+      video.dispatchEvent(new window.Event("resize", { bubbles: false }));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      reports = messages.filter((message) => message.type === "grab-videos-detected");
+      assert.equal(reports.at(-1).videos[0].height, 720);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    } finally {
+      cleanup();
+    }
+  });
+
   test("light-DOM video still reports (control)", async () => {
     const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
     const { messages, document, window, cleanup } = loadContent(dom);
