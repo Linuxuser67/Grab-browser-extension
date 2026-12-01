@@ -1032,7 +1032,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // A detected stream is paired only with captions from the same frame and
     // playback session. Restore session state before reading those candidates.
     let captions = [];
-    if (url && tab && Number.isInteger(tab.id) && Number.isInteger(frameId)) {
+    if (url && tab && tabScope(tab.id) && Number.isInteger(frameId)) {
       await restoreVideoFinds(tab.id);
       captions = captionCandidatesForStream(
         tab.id,

@@ -1533,7 +1533,7 @@ function nearestCaptionAnchor(anchors, observedAt) {
 /// frame can host more than one player, so timestamps must identify the same
 /// playback session; ambiguous candidates are discarded rather than shared.
 function captionCandidatesForStream(tabId, frameId, url, peerUrls = []) {
-  if (!Number.isInteger(tabId) || tabId < 0 ||
+  if (!tabScope(tabId) ||
       !Number.isInteger(frameId) || frameId < 0 ||
       typeof url !== "string") return [];
   const finds = videoFinds.get(tabId);
@@ -2034,7 +2034,7 @@ function clearVideoUi(tabId) {
 
 function clearAllVideoUi() {
   const tabIds = [...new Set([...videoFinds.keys(), videoUi.activeTabId])]
-    .filter((id) => Number.isInteger(id) && id >= 0);
+    .filter((id) => tabScope(id) !== null);
   videoFinds.clear();
   lastMenuSignature = null;
   lastMenuSignatureTabId = null;
@@ -2043,7 +2043,7 @@ function clearAllVideoUi() {
   chrome.storage.session.get(null).then((stored) => {
     for (const key of Object.keys(stored || {})) {
       const id = videoStateTabId(key);
-      if (id !== null && Number.isInteger(id) && id >= 0) {
+      if (id !== null && tabScope(id)) {
         videoFinds.delete(id);
         forgetVideoFinds(id);
       }
@@ -2258,7 +2258,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     if (changes.showContextMenu.newValue) {
       createContextMenu();
       // removeAll also dropped the video submenu; rebuild it.
-      if (Number.isInteger(videoUi.activeTabId) && videoUi.activeTabId >= 0) {
+      if (tabScope(videoUi.activeTabId)) {
         refreshVideoMenu(videoUi.activeTabId);
       }
     }
