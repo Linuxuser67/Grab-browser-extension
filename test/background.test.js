@@ -849,6 +849,15 @@ describe("master interception toggle", () => {
         (name === "handoff" && arg === "https://example.com/file.zip")
     );
 
+  test("tabScope rejects invalid tab IDs and preserves zero", () => {
+    const bg = loadBackground(makeChrome());
+    assert.deepEqual(bg.tabScope(0), { tabId: 0 });
+    assert.deepEqual(bg.tabScope(7), { tabId: 7 });
+    for (const invalid of [-1, 1.5, NaN, Infinity, "7", null, undefined, {}]) {
+      assert.equal(bg.tabScope(invalid), null, String(invalid));
+    }
+  });
+
   test("onCreated leaves the download in the browser when off", async () => {
     const chrome = makeChrome({
       syncSettings: { interceptDownloads: false },

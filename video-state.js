@@ -703,7 +703,7 @@ function boundCaptionsByFrame(captionsByFrame) {
 /// Record one sniffed caption response for a tab/frame. Returns true when the
 /// bounded candidate list changed (so the caller can persist it).
 function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
-  if (!Number.isInteger(tabId) || tabId < 0) return false;
+  if (!tabScope(tabId)) return false;
   const entry = normalizeCaptionEntry({ url, contentType, observedAt, language });
   if (!entry) return false;
   let f = videoFinds.get(tabId);
@@ -1476,7 +1476,7 @@ function rekeyRestoredVideoMetadata(map, urlsForFrame, finds) {
 }
 
 async function restoreVideoFinds(tabId) {
-  if (!Number.isInteger(tabId) || tabId < 0 || restoredVideoFinds.has(tabId)) return;
+  if (!tabScope(tabId) || restoredVideoFinds.has(tabId)) return;
   const current = restoringVideoFinds.get(tabId);
   if (current) {
     await current;
@@ -1808,7 +1808,7 @@ async function flushPendingVideoFinds(tabId, pending) {
 
 function persistVideoFinds(tabId) {
   const finds = videoFinds.get(tabId);
-  if (!finds || !Number.isInteger(tabId) || tabId < 0) return;
+  if (!finds || !tabScope(tabId)) return;
   restoredVideoFinds.add(tabId);
 
   let pending = pendingVideoStatePersists.get(tabId);
@@ -1838,7 +1838,7 @@ async function flushVideoFindsPersistence(tabId) {
 }
 
 function forgetVideoFinds(tabId) {
-  if (!Number.isInteger(tabId) || tabId < 0) return;
+  if (!tabScope(tabId)) return;
   const pending = pendingVideoStatePersists.get(tabId);
   if (pending) {
     pendingVideoStatePersists.delete(tabId);

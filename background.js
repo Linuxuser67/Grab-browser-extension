@@ -176,7 +176,7 @@ class PersistedTabSet extends Set {
       if (Array.isArray(ids)) {
         // Union, not replace: a warning added while this read was in flight
         // must survive it. Calls super.add: hydration needs no write-back.
-        for (const id of ids) if (Number.isInteger(id)) super.add(id);
+        for (const id of ids) if (tabScope(id)) super.add(id);
       }
     } catch {
       // Nothing to restore.
@@ -234,6 +234,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     toGrabUrl,
+    tabScope,
     isSkipped,
     minSizeBytes,
     decidePending,
