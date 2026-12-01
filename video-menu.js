@@ -1390,9 +1390,6 @@ function detectedKindForUrl(finds, url, frameId = null) {
   return finds && finds.kinds instanceof Map ? finds.kinds.get(key) || null : null;
 }
 
-/// Resolve a player-specific title for a menu URL. Direct sources match by
-/// origin/path; blob players use the same timing attribution as their manifest
-/// selection, so labels cannot leak across simultaneous players.
 /// Resolve the unique player-reported decoded height for one menu URL.
 /// Blob players use the same timing attribution as their manifest selection,
 /// preventing a concurrent player in the same frame from supplying the wrong
@@ -1428,6 +1425,9 @@ function videoHeightForUrl(finds, url) {
   return heights.size === 1 ? heights.values().next().value : 0;
 }
 
+/// Resolve a player-specific title for a menu URL. Direct sources match by
+/// origin/path; blob players use the same timing attribution as their manifest
+/// selection, so labels cannot leak across simultaneous players.
 function videoTitleForUrl(finds, url) {
   if (!finds || !(finds.frames instanceof Map)) return "";
   const labels = new Set();
