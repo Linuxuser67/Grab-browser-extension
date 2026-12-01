@@ -20,6 +20,13 @@ const SHARED_DEFAULTS = {
 /// (pairing) permissions it is the only broad access the extension asks for.
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
 
+/// Count the UTF-8 bytes that are sent or persisted for a string.
+let utf8Encoder = null;
+function utf8Bytes(value) {
+  if (!utf8Encoder) utf8Encoder = new TextEncoder();
+  return utf8Encoder.encode(value).byteLength;
+}
+
 /// Attach a rejection sink to optional browser API promises without
 /// assuming every supported browser version returns a Promise.
 function ignoreRejection(result) {
@@ -89,5 +96,5 @@ async function hasCookiePermission(unknownResult = false) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, utf8Bytes };
 }

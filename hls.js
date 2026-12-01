@@ -6,6 +6,7 @@ const HLS_INSPECTION_CONTEXT = "grab-inspect-hls\u0000";
 /// Paired HLS inspection is read-only and returns only path keys.
 const HLS_INSPECT_TIMEOUT_MS = 5_000;
 const HLS_INSPECTION_HANDSHAKE_MAX_AGE_MS = 2_000;
+const MAX_HLS_CHILD_KEY_CHARS = 2048;
 const MAX_HLS_INSPECT_RESPONSE_BYTES = 16 * 1024;
 const MAX_HLS_INSPECT_CHILDREN = 256;
 
@@ -110,7 +111,7 @@ function createHlsInspectionInspectorForBatch() {
 /// Standalone calls verify after acquiring a slot. Batch calls share a recent
 /// proof and refresh it on-slot when queueing makes it too old.
 async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
-  if (typeof value !== "string" || new TextEncoder().encode(value).length > 2048) {
+  if (typeof value !== "string" || utf8Bytes(value) > MAX_GRAB_URL_BYTES) {
     return null;
   }
   let url;
@@ -149,7 +150,7 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
       timestamp_ms: Date.now(),
       nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
     });
-    if (new TextEncoder().encode(body).length > 4096) return null;
+    if (utf8Bytes(body) > 4096) return null;
 
     let token;
     try {
@@ -175,7 +176,7 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
       });
       if (!response.ok) return null;
       const text = await response.text();
-      if (new TextEncoder().encode(text).length > MAX_HLS_INSPECT_RESPONSE_BYTES) {
+      if (utf8Bytes(text) > MAX_HLS_INSPECT_RESPONSE_BYTES) {
         return null;
       }
       const result = JSON.parse(text);
@@ -185,7 +186,7 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
         !Array.isArray(result.child_keys) ||
         result.child_keys.length > MAX_HLS_INSPECT_CHILDREN ||
         !result.child_keys.every((key) => {
-          if (typeof key !== "string" || new TextEncoder().encode(key).length > 2048) return false;
+          if (!fitsGrabUrl(key)) return false;
           try {
             const child = new URL(key);
             return (
@@ -420,7 +421,7 @@ function normalizeHlsInspection(result) {
     typeof result.is_master !== "boolean" ||
     !Array.isArray(result.child_keys) ||
     result.child_keys.length > 256 ||
-    !result.child_keys.every((key) => typeof key === "string" && key.length <= 2048)
+    !result.child_keys.every((key) => typeof key === "string" && key.length <= MAX_HLS_CHILD_KEY_CHARS)
   ) return null;
   return { is_master: result.is_master, child_keys: [...result.child_keys] };
 }

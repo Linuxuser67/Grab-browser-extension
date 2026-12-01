@@ -157,17 +157,16 @@ let videoStateStorageIndex = null;
 let videoStateStorageIndexPromise = null;
 
 function videoStateStorageEntryByteLength(key, value) {
-  const encoder = new TextEncoder();
   let valueBytes = 0;
   try {
     const serialized = JSON.stringify(value);
-    if (typeof serialized === "string") valueBytes = encoder.encode(serialized).byteLength;
+    if (typeof serialized === "string") valueBytes = utf8Bytes(serialized);
   } catch {
     // Malformed stored state is treated as large so it is evicted early.
     valueBytes = MAX_VIDEO_STATE_SNAPSHOT_BYTES;
   }
   // Include the storage key and conservative per-entry bookkeeping overhead.
-  return valueBytes + encoder.encode(key).byteLength + 64;
+  return valueBytes + utf8Bytes(key) + 64;
 }
 
 async function loadVideoStateStorageIndex() {
@@ -1022,7 +1021,7 @@ function compactVideoObservations(snapshot, finds) {
 }
 
 function videoStateSnapshotByteLength(snapshot) {
-  return new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
+  return utf8Bytes(JSON.stringify(snapshot));
 }
 
 /// Evict the oldest candidates in stable child-frame-first, oldest-observation
