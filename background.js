@@ -48,7 +48,7 @@ function restrictContentScriptStorage(area) {
   if (!area || typeof area.setAccessLevel !== "function") return;
   try {
     const result = area.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-    if (result && typeof result.catch === "function") result.catch(() => {});
+    ignoreRejection(result);
   } catch {
     // Older browsers may not implement access-level restrictions.
   }
@@ -68,7 +68,7 @@ const GRAB_SCHEME = "grab://";
 chrome.runtime.onStartup.addListener(() => {
   try {
     const saved = chrome.storage.session.set({ browserStartTime: Date.now() });
-    if (saved && typeof saved.catch === "function") saved.catch(() => {});
+    ignoreRejection(saved);
   } catch {
     // Session storage may be full; interception still fails safe without this marker.
   }
@@ -126,7 +126,7 @@ function updateTab(tabId, url) {
     tabId != null && tabId >= 0
       ? chrome.tabs.update(tabId, { url })
       : chrome.tabs.update({ url });
-  if (r && typeof r.catch === "function") r.catch(() => {});
+  ignoreRejection(r);
 }
 
 /// Keep URL and body limits aligned with Grab's server-side validation.
@@ -164,7 +164,7 @@ class PersistedTabSet extends Set {
   _save() {
     try {
       const saved = chrome.storage.session.set({ [WARNED_TABS_KEY]: [...this] });
-      if (saved && typeof saved.catch === "function") saved.catch(() => {});
+      ignoreRejection(saved);
     } catch {
       // Storage unavailable: the in-memory set still works for this lifetime.
     }

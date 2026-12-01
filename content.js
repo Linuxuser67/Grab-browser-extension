@@ -8,6 +8,11 @@
 // them with the stream manifests it sniffed via webRequest, the same approach
 // FDM/IDM-style downloaders use.
 
+/// Content scripts run in an isolated world and do not load shared.js.
+function ignoreRejection(result) {
+  if (result && typeof result.catch === "function") result.catch(() => {});
+}
+
 const MIN_VIDEO_PX = 120; // ignore tiny players (ads, trackers)
 /// First http(s) candidate among currentSrc, src and <source> children.
 function usableVideoSrc(video) {
@@ -276,7 +281,7 @@ if (
     const sent = chrome.runtime.sendMessage(message);
     // Rejects when no receiver is listening (worker restarting, or a stale
     // script after an extension update). Nothing to recover.
-    if (sent && typeof sent.catch === "function") sent.catch(() => {});
+    ignoreRejection(sent);
   }
 
   let timer = null;

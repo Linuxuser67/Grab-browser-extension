@@ -1874,7 +1874,7 @@ function refreshVideoMenu(tabId) {
 function safeMenuCreate(props) {
   try {
     const r = chrome.contextMenus.create(props);
-    if (r && typeof r.catch === "function") r.catch(() => {});
+    ignoreRejection(r);
   } catch {
     // Duplicate id from a raced rebuild; the next event rebuilds.
   }
@@ -1895,7 +1895,7 @@ async function doRefreshVideoMenu(tabId) {
       chrome.storage.session.set({ menuUrls: [], menuFrames: [] }).catch(() => {});
       if (tabScope(tabId) && !warnedTabs.has(tabId)) {
         const cleared = chrome.action.setBadgeText({ tabId, text: "" });
-        if (cleared && typeof cleared.catch === "function") cleared.catch(() => {});
+        ignoreRejection(cleared);
       }
       return;
     }
@@ -1970,9 +1970,7 @@ async function doRefreshVideoMenu(tabId) {
       chrome.storage.session.set({ menuUrls: [], menuFrames: [] }).catch(() => {});
       if (tabScope(tabId) && !warnedTabs.has(tabId)) {
         const result = chrome.action.setBadgeText({ tabId, text: "" });
-        if (result && typeof result.catch === "function") {
-          result.catch(() => {});
-        }
+        ignoreRejection(result);
       }
       return;
     }
@@ -2014,7 +2012,7 @@ async function doRefreshVideoMenu(tabId) {
       tabId,
       text: String(entries.length),
     });
-    if (badged && typeof badged.catch === "function") badged.catch(() => {});
+    ignoreRejection(badged);
     lastMenuSignatureTabId = tabId;
     lastMenuSignature = signature;
   };
@@ -2030,9 +2028,7 @@ function clearVideoUi(tabId) {
   if (tabId === videoUi.activeTabId) {
     refreshVideoMenu(tabId); // rebuild sees no finds: drops the menu
     const badged = chrome.action.setBadgeText({ tabId, text: "" });
-    if (badged && typeof badged.catch === "function") {
-      badged.catch(() => {});
-    }
+    ignoreRejection(badged);
   }
 }
 
@@ -2057,9 +2053,7 @@ function clearAllVideoUi() {
   for (const id of tabIds) {
     if (warnedTabs.has(id)) continue;
     const badged = chrome.action.setBadgeText({ tabId: id, text: "" });
-    if (badged && typeof badged.catch === "function") {
-      badged.catch(() => {});
-    }
+    ignoreRejection(badged);
   }
 }
 
@@ -2080,7 +2074,7 @@ function requestRescan(tabId, requestedFrameId = 0) {
       { type: "grab-rescan" },
       { frameId },
     );
-    if (result && typeof result.catch === "function") result.catch(() => {});
+    ignoreRejection(result);
   };
   send();
   const retry = setTimeout(send, 1500);
@@ -2454,8 +2448,6 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   if (!tabs || !tabs[0] || tabs[0].id == null) return;
   videoUi.activeTabId = tabs[0].id;
   const sent = chrome.tabs.sendMessage(tabs[0].id, { type: "grab-rescan" });
-  if (sent && typeof sent.catch === "function") {
-    sent.catch(() => {});
-  }
+  ignoreRejection(sent);
 });
 

@@ -143,7 +143,7 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
   const ping = () => {
     try {
       const result = chrome.runtime.getPlatformInfo?.();
-      if (result && typeof result.catch === "function") result.catch(() => {});
+      ignoreRejection(result);
     } catch {
       // Not available here; the wait just runs without pings.
     }
