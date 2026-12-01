@@ -21,9 +21,10 @@ const SHARED_DEFAULTS = {
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
 
 /// Count the UTF-8 bytes that are sent or persisted for a string.
-const UTF8_ENCODER = new TextEncoder();
+let utf8Encoder = null;
 function utf8Bytes(value) {
-  return UTF8_ENCODER.encode(value).byteLength;
+  if (!utf8Encoder) utf8Encoder = new TextEncoder();
+  return utf8Encoder.encode(value).byteLength;
 }
 
 /// Scope an action API call to a real tab; null means use the global default.
