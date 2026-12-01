@@ -356,6 +356,13 @@ if (
     scheduleReport();
   }
 
+  // Adaptive players can switch rendition after metadata has loaded. Refresh
+  // the reported decoded height when the browser signals intrinsic-size change.
+  function onVideoResize(e) {
+    const t = e && e.target;
+    if (t && t.tagName === "VIDEO") scheduleReport();
+  }
+
   // Media events don't bubble and aren't composed, so they never leave a
   // shadow root. Attach the same capture listeners to each open shadow root
   // found during a sweep; events fired inside a root are visible there.
@@ -484,6 +491,7 @@ if (
       sr.addEventListener("ended", onStopped, true);
       sr.addEventListener("emptied", onEmptied, true);
       sr.addEventListener("loadedmetadata", onLoadedMetadata, true);
+      sr.addEventListener("resize", onVideoResize, true);
     }
     // A previously detached root may be reattached; restore it to shallow
     // scans and reconnect its observer after knownShadowRoots pruned it.
@@ -498,8 +506,10 @@ if (
   document.addEventListener("pause", onStopped, true);
   document.addEventListener("ended", onStopped, true);
   document.addEventListener("emptied", onEmptied, true);
-  // The decoded height only exists once metadata has loaded.
+  // The decoded height only exists once metadata has loaded, and can
+  // change later when an adaptive stream switches rendition.
   document.addEventListener("loadedmetadata", onLoadedMetadata, true);
+  document.addEventListener("resize", onVideoResize, true);
 
   // Pointer/click events expose the open shadow roots on the event path. Wire
   // only those roots; don't walk every node on the page for each interaction.

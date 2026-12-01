@@ -244,17 +244,24 @@ function videoName(url, index, pageTitle, kind, playerTitle = "") {
   return file ? shorten(file) : "Video " + (index + 1);
 }
 
-/// One row for an HLS master or DASH manifest: hand it to Grab, whose
-/// yt-dlp picks the quality.
-function manifestMenuRows(url) {
-  return [{ quality: "", url }];
+/// Clamp player-reported decoded heights before using them in a label.
+function boundedVideoHeight(height) {
+  return Number.isFinite(height) && height > 0
+    ? Math.min(8640, Math.floor(height))
+    : 0;
+}
+
+/// One row for an HLS master or DASH manifest: hand the original manifest to
+/// Grab, whose yt-dlp still chooses the actual download quality. The optional
+/// height is the rendition currently decoded by the browser player.
+function manifestMenuRows(url, height) {
+  const boundedHeight = boundedVideoHeight(height);
+  return [{ quality: boundedHeight > 0 ? `${boundedHeight}p` : "", url }];
 }
 
 /// Row for a direct file: the height the player reported, when known.
 function directMenuRow(url, height) {
-  const boundedHeight = Number.isFinite(height) && height > 0
-    ? Math.min(8640, Math.floor(height))
-    : 0;
+  const boundedHeight = boundedVideoHeight(height);
   return { quality: boundedHeight > 0 ? `${boundedHeight}p` : "", url };
 }
 
@@ -288,7 +295,7 @@ function manifestKind(url) {
 function buildVideoEntry(url, ctx = {}) {
   const kind = manifestKind(url) || (ctx.kind === "manifest" ? "manifest" : null);
   const rows = kind
-    ? manifestMenuRows(url)
+    ? manifestMenuRows(url, ctx.height)
     : [directMenuRow(url, ctx.height)];
   return { url, kind, rows };
 }
@@ -1386,6 +1393,41 @@ function detectedKindForUrl(finds, url, frameId = null) {
 /// Resolve a player-specific title for a menu URL. Direct sources match by
 /// origin/path; blob players use the same timing attribution as their manifest
 /// selection, so labels cannot leak across simultaneous players.
+/// Resolve the unique player-reported decoded height for one menu URL.
+/// Blob players use the same timing attribution as their manifest selection,
+/// preventing a concurrent player in the same frame from supplying the wrong
+/// resolution.
+function videoHeightForUrl(finds, url) {
+  if (!finds || !(finds.frames instanceof Map)) return 0;
+  const heights = new Set();
+
+  for (const [frameId, videos] of finds.frames) {
+    if (!Array.isArray(videos) || videos.length === 0) continue;
+    const candidates = sniffedManifestsForFrame(finds, frameId)
+      .concat(wholeMediaUrlsForFrame(finds, frameId));
+    const frameKey = videoUrlIdentityKey(url, finds, frameId);
+    const sniffTimes = sniffTimesForFrame(finds, frameId);
+    const firstSeenTimes = sniffFirstSeenTimesForFrame(finds, frameId);
+
+    for (const video of videos) {
+      const height = boundedVideoHeight(video?.height);
+      if (!height) continue;
+      let matches = typeof video.src === "string" &&
+        video.src &&
+        videoUrlIdentityKey(video.src, finds, frameId) === frameKey;
+      if (!matches && video.blob === true && candidates.length > 0) {
+        matches = attributedManifestUrlsForVideo(
+          videos, video, candidates, sniffTimes, firstSeenTimes, finds, frameId,
+        ).some((candidate) =>
+          videoUrlIdentityKey(candidate, finds, frameId) === frameKey
+        );
+      }
+      if (matches) heights.add(height);
+    }
+  }
+  return heights.size === 1 ? heights.values().next().value : 0;
+}
+
 function videoTitleForUrl(finds, url) {
   if (!finds || !(finds.frames instanceof Map)) return "";
   const labels = new Set();
@@ -1875,7 +1917,7 @@ async function doRefreshVideoMenu(tabId) {
     for (const candidate of candidates) {
       entries.push({
         ...buildVideoEntry(candidate.url, {
-          height: heights.get(candidate.url),
+          height: heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url),
           kind: detectedKindForUrl(finds, candidate.url, candidate.frameId),
         }),
         frameId: candidate.frameId,
