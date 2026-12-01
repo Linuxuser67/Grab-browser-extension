@@ -273,6 +273,12 @@ function limitHandoffCookies(cookies) {
     .map(({ cookie }) => cookie);
 }
 
+const CAPTION_FORMAT_BY_CONTENT_TYPE = new Map([
+  ["text/vtt", "vtt"],
+  ["text/webvtt", "vtt"],
+  ["application/x-subrip", "srt"],
+]);
+
 function normalizeCaptionCandidates(raw) {
   if (!Array.isArray(raw)) return [];
   const captions = [];
@@ -297,11 +303,10 @@ function normalizeCaptionCandidates(raw) {
     const contentType = typeof candidate.contentType === "string"
       ? candidate.contentType.toLowerCase().split(";")[0].trim()
       : "";
-    const format = path.endsWith(".vtt") || contentType === "text/vtt" || contentType === "text/webvtt"
-      ? "vtt"
-      : path.endsWith(".srt") || contentType === "application/x-subrip"
-        ? "srt"
-        : "";
+    let format = "";
+    if (path.endsWith(".vtt")) format = "vtt";
+    else if (path.endsWith(".srt")) format = "srt";
+    else format = CAPTION_FORMAT_BY_CONTENT_TYPE.get(contentType) || "";
     if (!format) continue;
     const language = typeof candidate.language === "string" &&
       candidate.language.length <= 35 &&
@@ -957,30 +962,30 @@ async function explicitSend(url, tabId, incognito, sourceReferer, captionCandida
   } else {
     // Concrete HTTP rejections (especially exhausted 429 retries, 408, or
     // 409) need visible feedback. Never fall back to grab:// after a response.
-    const title = status === 408
-      ? "Grab did not respond in time (HTTP 408). Check Grab before retrying."
-      : status === 409
-        ? "Grab did not queue this URL (HTTP 409). Check the Grab dialog."
-        : status === 414
-          ? "URL exceeds Grab's 2048-byte handoff limit; the original download was not handed off."
-          : status === 429
-            ? "Grab's queue is full after retries (HTTP 429). Try again after a download finishes."
-            : `Grab could not accept this URL (HTTP ${status}).`;
+    const title = HANDOFF_HTTP_STATUS_MESSAGES[status] ||
+      `Grab could not accept this URL (HTTP ${status}).`;
     await flagTab(tabId, title);
   }
   // STATUS_MAYBE_SENT may have been accepted; never fall back because that
   // risks a duplicate download.
 }
 
+const PAIRING_OUTCOME_MESSAGES = Object.freeze({
+  409: "Grab's confirmation was declined; the URL was not queued.",
+  408: "Grab's confirmation timed out; the URL was not queued.",
+  202: "Grab opened a confirmation card but did not queue the URL yet.",
+});
+const HANDOFF_HTTP_STATUS_MESSAGES = Object.freeze({
+  408: "Grab did not respond in time (HTTP 408). Check Grab before retrying.",
+  409: "Grab did not queue this URL (HTTP 409). Check the Grab dialog.",
+  414: "URL exceeds Grab's 2048-byte handoff limit; the original download was not handed off.",
+  429: "Grab's queue is full after retries (HTTP 429). Try again after a download finishes.",
+});
+
 /// Show why a paired handoff was accepted only after confirmation.
 async function showPairingWarning(ctx, status) {
-  const outcome = status === 409
-    ? "Grab's confirmation was declined; the URL was not queued."
-    : status === 408
-      ? "Grab's confirmation timed out; the URL was not queued."
-      : status === 202
-        ? "Grab opened a confirmation card but did not queue the URL yet."
-        : "Grab accepted this URL through confirmation-only mode.";
+  const outcome = PAIRING_OUTCOME_MESSAGES[status] ||
+    "Grab accepted this URL through confirmation-only mode.";
   const detail = (ctx.pairingWarning || "Grab's saved pairing is stale.") +
     " " + outcome + " Re-pair in Options.";
   await flagTab(ctx.tabId, detail, "pairing");

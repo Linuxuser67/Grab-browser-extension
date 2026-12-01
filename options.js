@@ -10,6 +10,13 @@ const pairingStatusEl = document.getElementById("pairingStatus");
 const forwardCookiesEl = document.getElementById("forwardCookies");
 const forwardCookiesStatusEl = document.getElementById("forwardCookiesStatus");
 
+const COOKIE_ACCESS_STATUS_MESSAGES = new Map([
+  [true, "Cookie access is granted."],
+  [false, "Cookie access is not granted, so handoffs are URL-only."],
+  [null, "Cookie permission status is unavailable."],
+  [undefined, "Cookie permission status is unavailable."],
+]);
+
 let pairingStatusRevision = 0;
 // Bumped whenever the user changes the toggle, so a slow initial read cannot
 // overwrite their choice.
@@ -67,11 +74,7 @@ async function verifySavedPairing(code, cookieAccessGranted, revision) {
     const forwardCookies = await loadForwardCookies();
     if (!isCurrentPairingOperation(revision, code)) return;
     const cookieStatus = forwardCookies
-      ? cookieAccessGranted === true
-        ? "Cookie access is granted."
-        : cookieAccessGranted === false
-          ? "Cookie access is not granted, so handoffs are URL-only."
-          : "Cookie permission status is unavailable."
+      ? COOKIE_ACCESS_STATUS_MESSAGES.get(cookieAccessGranted)
       : "Cookie forwarding is off, so handoffs stay URL-only.";
     showPairingStatus(`Verified — Grab recognizes this code. ${cookieStatus}`);
   } else if (reply && reply.state === "unverified") {
