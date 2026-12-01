@@ -2113,22 +2113,20 @@ async function onSniffedResponse(details) {
   if (details.tabId == null || details.tabId < 0) return;
   // Classify first: it is synchronous and rejects nearly every response,
   // so unrelated traffic is discarded before touching detection state.
-  const kind = classifyStream(
-    details.url,
-    sniffedHeader(details.responseHeaders, "content-type"),
-  );
+  const contentType = sniffedHeader(details.responseHeaders, "content-type");
+  const kind = classifyStream(details.url, contentType);
   if (kind === null) return;
   await restoreVideoFinds(details.tabId);
+  const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   // Captions are stored as bounded candidates for the later handoff; they do
   // not become menu rows or trigger a player rescan.
   if (kind === "caption") {
-    const contentType = sniffedHeader(details.responseHeaders, "content-type");
     const added = noteCaption(
       details.tabId,
       details.frameId,
       details.url,
       contentType,
-      Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now(),
+      observedAt,
       captionLanguageFor(
         details.url,
         sniffedHeader(details.responseHeaders, "content-language"),
@@ -2142,7 +2140,7 @@ async function onSniffedResponse(details) {
     details.frameId,
     details.url,
     kind,
-    Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now(),
+    observedAt,
     kind === "media" ? wholeVideoMediaSize(details) : null,
   );
   // A live stream re-fetches the same playlist every few seconds. The
