@@ -453,6 +453,57 @@ function requireHandoffContext(ctx = {}) {
   return ctx;
 }
 
+/// Resolve browser cookies only after the paired Grab listener is verified.
+/// Warning and prepared-snapshot state stays on the existing handoff context.
+async function resolveHandoffCookies(url, ctx, secret) {
+  if (!secret) return [];
+
+  if (!(await loadForwardCookies())) {
+    // The user turned cookie forwarding off: skip permission/store checks and
+    // discard any stale prepared snapshot.
+    ctx.preparedCookies = undefined;
+    return [];
+  }
+  if (!(await hasCookiePermission())) {
+    // Pairing alone is not enough: cookie forwarding also needs permission.
+    ctx.cookieWarning = COOKIE_WARNINGS.permission;
+    return [];
+  }
+  if (Array.isArray(ctx.preparedCookies)) {
+    // Reuse the preflight snapshot instead of reading after grab:// navigation.
+    return ctx.preparedCookies;
+  }
+
+  try {
+    const storeId = await resolveStoreId(ctx);
+    if (storeId === null) {
+      ctx.cookieWarning = COOKIE_WARNINGS.incognito;
+      return [];
+    }
+    return await readCookies(url, storeId, ctx);
+  } catch {
+    ctx.cookieWarning = COOKIE_WARNINGS.readFailure;
+    return [];
+  }
+}
+
+/// Build a byte-bounded request body and sign the exact serialized body.
+/// Returns null when even the URL-only request exceeds Grab's body limit.
+async function buildSignedRequest(url, cookies, userAgent, requestMetadata, captions, secret) {
+  const fitted = fitHandoffBody(url, cookies, userAgent, requestMetadata, captions);
+  if (fitted === null) return null;
+
+  const headers = { "Content-Type": "application/json" };
+  if (secret) {
+    headers["X-Grab-Token"] = await hmacHex(secret, CLIENT_CONTEXT, fitted.body);
+  }
+  return {
+    body: fitted.body,
+    headers,
+    sentCookieCount: fitted.count,
+  };
+}
+
 /// POST one URL to Grab and wait for its answer to the confirm dialog.
 /// Resolves to the HTTP status, 0 when Grab can't be reached (not running),
 /// STATUS_UNVERIFIED when the listener could not prove it is Grab, or
@@ -489,8 +540,7 @@ async function postToGrab(url, ctx = {}) {
     } catch {
       return 0; // No POST was attempted; the explicit cold-start path is safe.
     }
-  }
-  if (secret) {
+  } else {
     let verified;
     try {
       verified = await verifyGrab(secret);
@@ -498,37 +548,10 @@ async function postToGrab(url, ctx = {}) {
       return 0; // Grab not reachable.
     }
     if (!verified) return STATUS_UNVERIFIED;
-    // Cookies let Grab's yt-dlp pass bot challenges (Cloudflare etc.).
-    // They go only to a Grab that has proven it holds the pairing code.
-    // Never export incognito cookies; retain Firefox container scoping for
-    // ordinary downloads using DownloadItem.cookieStoreId.
-    if (!(await loadForwardCookies())) {
-      // The user turned cookie forwarding off in Options: skip all cookie
-      // permission and store checks, and discard any stale prepared snapshot.
-      cookies = [];
-      ctx.preparedCookies = undefined;
-    } else if (!(await hasCookiePermission())) {
-      // Pairing alone is not enough: the optional Cookies permission is
-      // required for authenticated sites. Make the URL-only fallback visible.
-      cookies = [];
-      ctx.cookieWarning = COOKIE_WARNINGS.permission;
-    } else if (Array.isArray(ctx.preparedCookies)) {
-      // The cold-start preflight already resolved the source cookie store and
-      // read these cookies. Reuse that snapshot instead of reading again after
-      // the grab:// wake navigation.
-      cookies = ctx.preparedCookies;
-    } else try {
-      const storeId = await resolveStoreId(ctx);
-      if (storeId === null) {
-        cookies = [];
-        ctx.cookieWarning = COOKIE_WARNINGS.incognito;
-      } else {
-        cookies = await readCookies(url, storeId, ctx);
-      }
-    } catch {
-      cookies = [];
-      ctx.cookieWarning = COOKIE_WARNINGS.readFailure;
-    }
+
+    // Cookies are sent only after the paired listener proves its identity.
+    // Incognito tabs remain URL-only and Firefox container scoping is retained.
+    cookies = await resolveHandoffCookies(url, ctx, secret);
   }
   let body, headers, sentCookieCount = 0;
   try {
@@ -538,15 +561,10 @@ async function postToGrab(url, ctx = {}) {
       typeof navigator !== "undefined" && navigator.userAgent
         ? navigator.userAgent
         : undefined;
-    // Preserve the URL and retain the highest-value auth cookies within the
-    // payload budget; don't drop the whole jar as the first fallback.
-    // Every authenticated POST gets fresh signed metadata. Retrying postToGrab
-    // generates a new nonce, so a network retry can never replay an earlier body.
-    // Source-page context is sent only over the paired, authenticated
-    // handoff. Unpaired explicit sends intentionally remain URL-only.
-    const referer = secret
-      ? normalizeReferer(ctx.referer)
-      : undefined;
+    // Source-page context is sent only over the paired, authenticated handoff.
+    // Unpaired explicit sends intentionally remain URL-only.
+    const referer = secret ? normalizeReferer(ctx.referer) : undefined;
+    // Retrying postToGrab creates a new timestamp/nonce pair for each POST.
     const requestMetadata = {
       ...(referer ? { referer } : {}),
       ...(secret
@@ -556,24 +574,23 @@ async function postToGrab(url, ctx = {}) {
           }
         : {}),
     };
-    const captions = secret
-      ? normalizeCaptionCandidates(ctx.captions)
-      : [];
-    const fitted = fitHandoffBody(url, cookies, userAgent, requestMetadata, captions);
-    if (fitted === null) return 413; // Do not send a body Grab will reject.
-    body = fitted.body;
-    sentCookieCount = fitted.count;
-    headers = { "Content-Type": "application/json" };
-    if (secret) headers["X-Grab-Token"] = await hmacHex(secret, CLIENT_CONTEXT, body);
+    const captions = secret ? normalizeCaptionCandidates(ctx.captions) : [];
+    // Preserve high-value cookies within the payload budget; don't drop the jar
+    // as the first fallback. The builder signs the exact body it returns.
+    let request = await buildSignedRequest(
+      url, cookies, userAgent, requestMetadata, captions, secret,
+    );
+    if (request === null) return 413;
+    ({ body, headers, sentCookieCount } = request);
+
     // A toggle flipped off while the body was built must not send a jar the
     // user just withdrew: rebuild and re-sign the URL-only body.
     if (sentCookieCount > 0 && !(await loadForwardCookies())) {
-      const bare = fitHandoffBody(url, [], userAgent, requestMetadata, captions);
-      if (bare === null) return 413;
-      body = bare.body;
-      sentCookieCount = 0;
-      headers = { "Content-Type": "application/json" };
-      if (secret) headers["X-Grab-Token"] = await hmacHex(secret, CLIENT_CONTEXT, body);
+      request = await buildSignedRequest(
+        url, [], userAgent, requestMetadata, captions, secret,
+      );
+      if (request === null) return 413;
+      ({ body, headers, sentCookieCount } = request);
     }
   } catch {
     return 0; // Crypto failed; POST never sent, safe to fall back.
