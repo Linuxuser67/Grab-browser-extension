@@ -1050,7 +1050,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.mediaType === "video") {
     const videoPageUrl = [info.frameUrl, info.pageUrl, pageUrl].find((url) => toGrabUrl(url));
     if (videoPageUrl) {
-      await explicitSend(videoPageUrl, tab && tab.id, tab && tab.incognito === true);
+      await explicitSend(
+        videoPageUrl,
+        tab && tab.id,
+        tab && tab.incognito === true,
+        undefined,
+        [],
+        tab && tab.cookieStoreId,
+      );
     }
     return;
   }
@@ -1067,6 +1074,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       tab && tab.id,
       tab && tab.incognito === true,
       sourceReferer !== target ? sourceReferer : undefined,
+      [],
+      tab && tab.cookieStoreId,
     );
   }
 });
@@ -1082,7 +1091,16 @@ chrome.commands.onCommand.addListener(async (command) => {
     const url = tab && tab.url;
     // Paired HTTP handoff first (sends cookies); grab:// fallback only when
     // Grab isn't reachable at all.
-    if (url) await explicitSend(url, tab.id, tab.incognito === true);
+    if (url) {
+      await explicitSend(
+        url,
+        tab.id,
+        tab.incognito === true,
+        undefined,
+        [],
+        tab.cookieStoreId,
+      );
+    }
   } catch {
     if (tab) {
       await flagTab(

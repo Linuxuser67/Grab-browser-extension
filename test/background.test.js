@@ -3006,6 +3006,129 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(cookieReads[0].url, manifestUrl);
   });
 
+  test("generic video menu forwards the clicked tab cookie store", async () => {
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: true });
+    chrome.permissions = { contains: async () => true };
+    const tabId = 713;
+    const cookieStoreId = "firefox-container-generic-video";
+    const pageUrl = "https://watch.example.test/player/generic";
+    const cookieReads = [];
+    chrome.cookies.getAll = async (options) => {
+      cookieReads.push(options);
+      return [{
+        name: "session",
+        value: "generic-video-session",
+        domain: "watch.example.test",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome.tabs.get = async () => {
+      throw new Error("the captured cookie store must be used after the tab closes");
+    };
+    mockPairedGrab();
+
+    await chrome._listeners["menus.onClicked"](
+      { menuItemId: "sendToGrab", mediaType: "video", frameUrl: pageUrl, pageUrl },
+      { id: tabId, url: pageUrl, incognito: false, cookieStoreId },
+    );
+
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post, "the generic video menu sends the page URL");
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.url, pageUrl);
+    assert.deepEqual(body.cookies.map((cookie) => cookie.name), ["session"]);
+    assert.equal(cookieReads.length, 1);
+    assert.equal(cookieReads[0].storeId, cookieStoreId);
+  });
+
+  test("link context menu forwards the clicked tab cookie store", async () => {
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: true });
+    chrome.permissions = { contains: async () => true };
+    const tabId = 714;
+    const cookieStoreId = "firefox-container-link";
+    const pageUrl = "https://watch.example.test/player/link";
+    const targetUrl = "https://watch.example.test/files/episode.zip";
+    const cookieReads = [];
+    chrome.cookies.getAll = async (options) => {
+      cookieReads.push(options);
+      return [{
+        name: "session",
+        value: "link-session",
+        domain: "watch.example.test",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome.tabs.get = async () => {
+      throw new Error("the captured cookie store must be used after the tab closes");
+    };
+    mockPairedGrab();
+
+    await chrome._listeners["menus.onClicked"](
+      {
+        menuItemId: "sendToGrab",
+        linkUrl: targetUrl,
+        frameUrl: pageUrl,
+        pageUrl,
+      },
+      { id: tabId, url: pageUrl, incognito: false, cookieStoreId },
+    );
+
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post, "the link context menu sends the selected link");
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.url, targetUrl);
+    assert.deepEqual(body.cookies.map((cookie) => cookie.name), ["session"]);
+    assert.equal(cookieReads.length, 1);
+    assert.equal(cookieReads[0].storeId, cookieStoreId);
+  });
+
+  test("keyboard shortcut forwards the active tab cookie store", async () => {
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: true });
+    chrome.permissions = { contains: async () => true };
+    const tabId = 715;
+    const cookieStoreId = "firefox-container-shortcut";
+    const targetUrl = "https://watch.example.test/files/shortcut.zip";
+    const cookieReads = [];
+    chrome.tabs.query = async () => [{
+      id: tabId,
+      url: targetUrl,
+      incognito: false,
+      cookieStoreId,
+    }];
+    chrome.cookies.getAll = async (options) => {
+      cookieReads.push(options);
+      return [{
+        name: "session",
+        value: "shortcut-session",
+        domain: "watch.example.test",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome.tabs.get = async () => {
+      throw new Error("the captured cookie store must be used after the tab closes");
+    };
+    mockPairedGrab();
+
+    await chrome._listeners["commands.onCommand"]("send-tab-to-grab");
+
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post, "the keyboard shortcut sends the active tab URL");
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.url, targetUrl);
+    assert.deepEqual(body.cookies.map((cookie) => cookie.name), ["session"]);
+    assert.equal(cookieReads.length, 1);
+    assert.equal(cookieReads[0].storeId, cookieStoreId);
+  });
+
   // --- cold start --------------------------------------------------------
 
   test("context-menu cold start waits for a slow Grab and forwards cookies", async () => {
