@@ -25,6 +25,11 @@ async function isClaimed(id) {
 
 // --- Automatic interception ----------------------------------------------
 
+/// True for terminal download states which must not be handed off.
+function isDownloadFinished(state) {
+  return state === "complete" || state === "interrupted";
+}
+
 /// Remove the browser's own copy of a download Grab has taken over.
 async function removeBrowserCopy(id) {
   try {
@@ -53,7 +58,7 @@ async function interceptDownload(item) {
   // Otherwise preserve the original URL so Grab can follow the redirect.
   const finalUrl = toGrabUrl(item.finalUrl) ? item.finalUrl : null;
   const url = finalUrl &&
-    new TextEncoder().encode(finalUrl).length <= MAX_GRAB_URL_BYTES
+    fitsGrabUrl(finalUrl)
       ? finalUrl
       : item.url;
   // Non-http(s) URLs (blob:, data:) and URLs with credentials can't be
@@ -99,20 +104,17 @@ async function interceptDownload(item) {
     // Grab already accepted the download. If the browser state cannot be read,
     // continue with cancellation rather than leave a second copy running.
   }
-  if (current && current.state === "complete") {
-    await removeBrowserCopy(item.id);
-    await unclaimDownload(item.id);
-    return;
-  }
-  try {
-    await chrome.downloads.cancel(item.id);
-  } catch {
-    // Already gone; the onChanged guard below still cleans up.
+  if (!current || current.state !== "complete") {
+    try {
+      await chrome.downloads.cancel(item.id);
+    } catch {
+      // Already gone; the onChanged guard below still cleans up.
+    }
   }
   // A successful interception replaces the browser's copy entirely: remove
-  // its partial file and erase the history entry, just like the fast-finish
-  // race above. Do not rely on onChanged to release the session claim: the
-  // cancel transition can race with this cleanup or be absent after a restart.
+  // its partial file and erase the history entry. Do not rely on onChanged to
+  // release the session claim: the cancel transition can race with cleanup or
+  // be absent after a restart.
   await removeBrowserCopy(item.id);
   await unclaimDownload(item.id);
 }
@@ -205,7 +207,7 @@ async function decidePending(id) {
     // The download finished or failed while parked (or in the async gap
     // between deciding to park and persisting the pending state): too late
     // to hand over — leave the browser copy alone.
-    if (item.state === "complete" || item.state === "interrupted") {
+    if (isDownloadFinished(item.state)) {
       await dropPending(id);
       return;
     }
@@ -295,8 +297,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
     const current = fresh[0];
     if (
       !current ||
-      current.state === "complete" ||
-      current.state === "interrupted"
+      isDownloadFinished(current.state)
     ) {
       await dropPending(item.id);
     } else {
@@ -311,7 +312,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
 chrome.downloads.onChanged.addListener(async (delta) => {
   if (await isPending(delta.id)) {
     const state = delta.state && delta.state.current;
-    if (state === "complete" || state === "interrupted") {
+    if (isDownloadFinished(state)) {
       // Finished or failed before the required metadata arrived: too late to hand over.
       await dropPending(delta.id);
       return;
@@ -332,7 +333,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     // the duplicate so only Grab's copy remains.
     await removeBrowserCopy(delta.id);
   }
-  if (state === "complete" || state === "interrupted") {
+  if (isDownloadFinished(state)) {
     await unclaimDownload(delta.id);
   }
 });
