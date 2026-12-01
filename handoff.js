@@ -903,7 +903,13 @@ if (chrome.permissions && chrome.permissions.onAdded &&
 /// isn't reachable at all (connection failure). If Grab responded — even
 /// with 409 (card opened or declined) or 408 — it handled the URL; falling
 /// back would duplicate the handoff.
-async function explicitSend(url, tabId, incognito, sourceReferer, captionCandidates = [], cookieStoreId) {
+async function explicitSend(url, {
+  tabId,
+  incognito,
+  referer: sourceReferer,
+  captions: captionCandidates = [],
+  cookieStoreId,
+} = {}) {
   if (!toGrabUrl(url)) return;
   // The warned-tab set is rebuilt from session storage after a worker restart.
   await warnedTabsReady;
@@ -1044,14 +1050,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Try the paired HTTP handoff first; fall back to grab:// only if Grab is
     // unreachable. Unpaired requests remain URL-only inside postToGrab().
     if (url) {
-      await explicitSend(
-        url,
-        tab && tab.id,
-        tab && tab.incognito === true,
-        tab && tab.url,
+      await explicitSend(url, {
+        tabId: tab && tab.id,
+        incognito: tab && tab.incognito === true,
+        referer: tab && tab.url,
         captions,
-        tab && tab.cookieStoreId,
-      );
+        cookieStoreId: tab && tab.cookieStoreId,
+      });
     }
     return;
   }
@@ -1076,14 +1081,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.mediaType === "video") {
     const videoPageUrl = [info.frameUrl, info.pageUrl, pageUrl].find((url) => toGrabUrl(url));
     if (videoPageUrl) {
-      await explicitSend(
-        videoPageUrl,
-        tab && tab.id,
-        tab && tab.incognito === true,
-        undefined,
-        [],
-        tab && tab.cookieStoreId,
-      );
+      await explicitSend(videoPageUrl, {
+        tabId: tab && tab.id,
+        incognito: tab && tab.incognito === true,
+        cookieStoreId: tab && tab.cookieStoreId,
+      });
     }
     return;
   }
@@ -1095,14 +1097,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   // only when Grab isn't reachable at all.
   if (target) {
     const sourceReferer = info.frameUrl || pageUrl;
-    await explicitSend(
-      target,
-      tab && tab.id,
-      tab && tab.incognito === true,
-      sourceReferer !== target ? sourceReferer : undefined,
-      [],
-      tab && tab.cookieStoreId,
-    );
+    await explicitSend(target, {
+      tabId: tab && tab.id,
+      incognito: tab && tab.incognito === true,
+      referer: sourceReferer !== target ? sourceReferer : undefined,
+      cookieStoreId: tab && tab.cookieStoreId,
+    });
   }
 });
 
@@ -1118,14 +1118,11 @@ chrome.commands.onCommand.addListener(async (command) => {
     // Paired HTTP handoff first (sends cookies); grab:// fallback only when
     // Grab isn't reachable at all.
     if (url) {
-      await explicitSend(
-        url,
-        tab.id,
-        tab.incognito === true,
-        undefined,
-        [],
-        tab.cookieStoreId,
-      );
+      await explicitSend(url, {
+        tabId: tab.id,
+        incognito: tab.incognito === true,
+        cookieStoreId: tab.cookieStoreId,
+      });
     }
   } catch {
     if (tab) {

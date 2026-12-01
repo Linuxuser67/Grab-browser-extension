@@ -2177,7 +2177,10 @@ describe("HTTP handoff to Grab", () => {
     await pair();
 
     mockPairedGrab({ pairingState: "stale", addStatus: 200 });
-    await bg.explicitSend("https://example.com/accepted.zip", 71, false);
+    await bg.explicitSend("https://example.com/accepted.zip", {
+      tabId: 71,
+      incognito: false,
+    });
     assert.ok(bg._warnedTabs.has(71), "accepted handoff retains a pairing warning");
     assert.ok(
       chrome._calls.some(([name, args]) =>
@@ -2191,7 +2194,10 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(tabsCreated().length, 0, "the accepted HTTP handoff does not fall back to grab://");
 
     mockPairedGrab({ pairingState: "stale", addStatus: 409 });
-    await bg.explicitSend("https://example.com/declined.zip", 72, false);
+    await bg.explicitSend("https://example.com/declined.zip", {
+      tabId: 72,
+      incognito: false,
+    });
     assert.ok(bg._warnedTabs.has(72), "declined handoff still exposes stale pairing");
     assert.ok(
       chrome._calls.some(([name, args]) =>
@@ -2278,18 +2284,17 @@ describe("HTTP handoff to Grab", () => {
       contentType: "text/vtt",
       language: "en",
     };
-    await bg.explicitSend(
-      "https://cdn.example.com/episode/master.m3u8",
-      7,
-      false,
-      "https://example.com/watch/episode",
-      [
+    await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
+      tabId: 7,
+      incognito: false,
+      referer: "https://example.com/watch/episode",
+      captions: [
         candidate,
         { url: "http://subs.example.com/insecure.vtt", contentType: "text/vtt", language: "en" },
         { url: "https://subs.example.com/notes.txt", contentType: "text/plain", language: "en" },
         { url: "https://user:pass@subs.example.com/private.vtt", contentType: "text/vtt", language: "en" },
       ],
-    );
+    });
     const post = posts().find((call) => call.opts.method === "POST");
     assert.ok(post);
     const body = JSON.parse(post.opts.body);
@@ -2383,17 +2388,16 @@ describe("HTTP handoff to Grab", () => {
 
   test("unpaired video sends remain URL-only even when caption candidates exist", async () => {
     mockFetch(200);
-    await bg.explicitSend(
-      "https://cdn.example.com/episode/master.m3u8",
-      7,
-      false,
-      "https://example.com/watch/episode",
-      [{
+    await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
+      tabId: 7,
+      incognito: false,
+      referer: "https://example.com/watch/episode",
+      captions: [{
         url: "https://subs.example.com/episode.en.vtt",
         contentType: "text/vtt",
         language: "en",
       }],
-    );
+    });
     const post = posts()[0];
     assert.ok(post);
     const body = JSON.parse(post.opts.body);
@@ -2519,7 +2523,9 @@ describe("HTTP handoff to Grab", () => {
       return [{ name: "sid", value: "v", domain: "example.com" }];
     };
 
-    await bg.explicitSend("https://example.com/f.zip", 7, undefined);
+    await bg.explicitSend("https://example.com/f.zip", {
+      tabId: 7,
+    });
 
     assert.equal(cookieReads, 0, "no cookie API read occurs for a private tab");
     const post = posts().find((call) => call.opts.method === "POST");
@@ -3302,7 +3308,10 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(0);
     mockFetch("down");
 
-    await bg.explicitSend("https://example.com/f.zip", 7, false);
+    await bg.explicitSend("https://example.com/f.zip", {
+      tabId: 7,
+      incognito: false,
+    });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
     assert.equal(updates.length, 2, "wake attempt, then the URL fallback");
@@ -3322,7 +3331,11 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(1000);
     mockColdStart();
 
-    await bg.explicitSend(targetUrl, 7, false, referer);
+    await bg.explicitSend(targetUrl, {
+      tabId: 7,
+      incognito: false,
+      referer,
+    });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
     assert.deepEqual(updates.map(([, args]) => args.url), ["grab://https/"]);
@@ -3358,7 +3371,11 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(1000);
     mockColdStart();
 
-    await bg.explicitSend(targetUrl, 7, false, referer);
+    await bg.explicitSend(targetUrl, {
+      tabId: 7,
+      incognito: false,
+      referer,
+    });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
     assert.deepEqual(updates.map(([, args]) => args.url), ["grab://https/"]);
@@ -3384,7 +3401,11 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(1000);
     mockColdStart();
 
-    await bg.explicitSend(targetUrl, 7, false, referer);
+    await bg.explicitSend(targetUrl, {
+      tabId: 7,
+      incognito: false,
+      referer,
+    });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
     assert.deepEqual(updates.map(([, args]) => args.url), ["grab://https/"]);
@@ -3436,7 +3457,11 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(1000);
     mockColdStart();
 
-    await bg.explicitSend(targetUrl, 7, false, referer);
+    await bg.explicitSend(targetUrl, {
+      tabId: 7,
+      incognito: false,
+      referer,
+    });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
     assert.deepEqual(updates.map(([, args]) => args.url), ["grab://https/"]);
@@ -3475,7 +3500,11 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(1000);
     mockColdStart();
 
-    await bg.explicitSend(targetUrl, 7, true, referer);
+    await bg.explicitSend(targetUrl, {
+      tabId: 7,
+      incognito: true,
+      referer,
+    });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
     assert.deepEqual(updates.map(([, args]) => args.url), ["grab://https/"]);
@@ -3500,7 +3529,11 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(1000);
     mockColdStart();
 
-    await bg.explicitSend(targetUrl, 7, false, referer);
+    await bg.explicitSend(targetUrl, {
+      tabId: 7,
+      incognito: false,
+      referer,
+    });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
     assert.deepEqual(updates.map(([, args]) => args.url), ["grab://https/"]);
@@ -3518,7 +3551,10 @@ describe("HTTP handoff to Grab", () => {
     bg._setSleep(async () => {});
 
     try {
-      await bg.explicitSend("https://example.com/f.zip", 7, false);
+      await bg.explicitSend("https://example.com/f.zip", {
+        tabId: 7,
+        incognito: false,
+      });
       assert.ok(bg._warnedTabs.has(7), "the HTTP error is recorded as a persistent tab warning");
       await bg._doRefreshVideoMenu(7);
 
@@ -3548,7 +3584,10 @@ describe("HTTP handoff to Grab", () => {
     bg._setWakeTimeout(0);
     mockFetch("down");
 
-    await bg.explicitSend("https://example.com/f.zip", 7, false);
+    await bg.explicitSend("https://example.com/f.zip", {
+      tabId: 7,
+      incognito: false,
+    });
 
     assert.equal(
       chrome._calls.some(([name]) => name === "action.setBadgeText"),
@@ -3589,8 +3628,14 @@ describe("HTTP handoff to Grab", () => {
     };
 
     await Promise.all([
-      bg.explicitSend("https://example.com/a.zip", 7, false),
-      bg.explicitSend("https://example.com/b.zip", 7, false),
+      bg.explicitSend("https://example.com/a.zip", {
+        tabId: 7,
+        incognito: false,
+      }),
+      bg.explicitSend("https://example.com/b.zip", {
+        tabId: 7,
+        incognito: false,
+      }),
     ]);
 
     const wakeUpdates = chrome._calls.filter(
