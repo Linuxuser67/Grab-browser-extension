@@ -276,8 +276,7 @@ function isPrivateNetworkHost(host) {
       value.startsWith("::") ||
       value.startsWith("64:ff9b:") ||
       value.startsWith("2002:") ||
-      /^fe[89ab]/.test(value) ||
-      /^fe[c-f]/.test(value) ||
+      /^fe[89a-f]/.test(value) ||
       /^f[cd]/.test(value) ||
       /^ff/.test(value)
     );
