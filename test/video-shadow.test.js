@@ -340,14 +340,24 @@ describe("shadow-root video detection (jsdom)", () => {
       await new Promise((r) => setTimeout(r, 500));
       messages.length = 0;
 
-      // A pending pause report must not delay or downgrade a real reset.
-      video.dispatchEvent(new window.Event("pause", { bubbles: false }));
-      video.dispatchEvent(new window.Event("emptied", { bubbles: false }));
+      // A reset supersedes a pending pause and must carry its own later time:
+      // the worker uses lifecycleAt as the cutoff for retiring sniff observations.
+      const originalNow = Date.now;
+      let clock = 10_000;
+      Date.now = () => clock;
+      try {
+        video.dispatchEvent(new window.Event("pause", { bubbles: false }));
+        clock = 20_000;
+        video.dispatchEvent(new window.Event("emptied", { bubbles: false }));
+      } finally {
+        Date.now = originalNow;
+      }
       const immediateReports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.ok(immediateReports.length > 0, "source reset is reported synchronously");
       assert.equal(immediateReports.at(-1).lifecycle, "reset");
       assert.equal(immediateReports.at(-1).lifecycleSource, "https://example.com/v.mp4");
       assert.ok(Number.isFinite(immediateReports.at(-1).lifecycleAt), "reset includes its event timestamp");
+      assert.equal(immediateReports.at(-1).lifecycleAt, 20_000, "higher-priority reset keeps the reset event time");
 
       await new Promise((r) => setTimeout(r, 500));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
