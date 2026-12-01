@@ -1716,6 +1716,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     if (!evictOldestFrame(f, sourceFrame)) return false;
   }
   const promotedNames = observeAdaptiveQueryVariants(f, sourceFrame, url, observedAt);
+  const identityForUrl = (candidate) => videoUrlIdentityKey(candidate, f, sourceFrame);
   let changed = promotedNames.length > 0 && collapseAdaptiveQueryPath(
     f,
     sourceFrame,
@@ -1723,11 +1724,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     new Set(promotedNames),
   );
 
-  let kinds = f.kindsByFrame.get(sourceFrame);
-  if (!kinds) {
-    kinds = new Map();
-    f.kindsByFrame.set(sourceFrame, kinds);
-  }
+  const kinds = getOrCreateFrameMap(f, "kindsByFrame", sourceFrame);
   const key = videoUrlIdentityKey(url, f, sourceFrame);
   if (kinds.get(key) !== kind) {
     kinds.set(key, kind);
@@ -1736,63 +1733,28 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   const sequences = sniffSequenceMapForFrame(f, sourceFrame, true);
   const hadPriorObservation =
     sequences.has(key) ||
-    (f.sniffedByFrame.get(sourceFrame) || []).some((candidate) => videoUrlIdentityKey(candidate, f, sourceFrame) === key) ||
-    (f.mediaByFrame.get(sourceFrame) || []).some((candidate) => videoUrlIdentityKey(candidate, f, sourceFrame) === key);
+    hasFrameUrlIdentity(f.sniffedByFrame.get(sourceFrame), key, identityForUrl) ||
+    hasFrameUrlIdentity(f.mediaByFrame.get(sourceFrame), key, identityForUrl);
 
   const listMap = kind === "manifest" ? f.sniffedByFrame : f.mediaByFrame;
-  let urls = listMap.get(sourceFrame);
-  if (!urls) {
-    urls = [];
-    listMap.set(sourceFrame, urls);
-  }
-  const idx = urls.findIndex((candidate) => videoUrlIdentityKey(candidate, f, sourceFrame) === key);
-  if (idx >= 0) {
-    if (urls[idx] !== url) {
-      urls[idx] = url;
-      changed = true;
-    }
-  } else {
-    urls.push(url);
-    changed = true;
-  }
+  const urls = setFrame(listMap, sourceFrame);
+  changed = upsertFrameUrl(urls, url, key, identityForUrl) || changed;
 
   if (kind === "media") {
-    let wholeUrls = f.wholeMediaByFrame.get(sourceFrame);
-    if (!wholeUrls) {
-      wholeUrls = [];
-      f.wholeMediaByFrame.set(sourceFrame, wholeUrls);
-    }
-    let sizes = f.mediaSizesByFrame.get(sourceFrame);
-    if (!sizes) {
-      sizes = new Map();
-      f.mediaSizesByFrame.set(sourceFrame, sizes);
-    }
+    const wholeUrls = setFrame(f.wholeMediaByFrame, sourceFrame);
+    const sizes = getOrCreateFrameMap(f, "mediaSizesByFrame", sourceFrame);
     if (
       Number.isSafeInteger(wholeMediaSize) &&
       wholeMediaSize >= MIN_WHOLE_VIDEO_MEDIA_BYTES &&
       !isSegmentLikeVideoUrl(url)
     ) {
-      const wholeIndex = wholeUrls.findIndex((candidate) => videoUrlIdentityKey(candidate, f, sourceFrame) === key);
-      if (wholeIndex >= 0) {
-        if (wholeUrls[wholeIndex] !== url) {
-          wholeUrls[wholeIndex] = url;
-          changed = true;
-        }
-      } else {
-        wholeUrls.push(url);
-        changed = true;
-      }
+      changed = upsertFrameUrl(wholeUrls, url, key, identityForUrl) || changed;
       if (sizes.get(key) !== wholeMediaSize) {
         sizes.set(key, wholeMediaSize);
         changed = true;
       }
     } else {
-      for (let i = wholeUrls.length - 1; i >= 0; i--) {
-        if (videoUrlIdentityKey(wholeUrls[i], f, sourceFrame) === key) {
-          wholeUrls.splice(i, 1);
-          changed = true;
-        }
-      }
+      changed = removeFrameUrlsByIdentity(wholeUrls, key, identityForUrl) || changed;
       if (sizes.delete(key)) changed = true;
     }
     while (wholeUrls.length > MAX_MEDIA_SNIFFS_PER_FRAME) {
@@ -1809,12 +1771,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   if (!hadPriorObservation) sequences.set(key, nextSniffSequence(f));
   const times = sniffTimeMapForFrame(f, sourceFrame, true);
   times.set(key, validLifecycleTime(observedAt));
-  if (!(f.sniffFirstSeenByFrame instanceof Map)) f.sniffFirstSeenByFrame = new Map();
-  let firstSeen = f.sniffFirstSeenByFrame.get(sourceFrame);
-  if (!firstSeen) {
-    firstSeen = new Map();
-    f.sniffFirstSeenByFrame.set(sourceFrame, firstSeen);
-  }
+  const firstSeen = getOrCreateFrameMap(f, "sniffFirstSeenByFrame", sourceFrame);
   // Do not reconstruct first-seen times for older v2 entries on refresh.
   if (!hadPriorObservation && !firstSeen.has(key)) {
     firstSeen.set(key, validLifecycleTime(observedAt));
@@ -1829,9 +1786,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     const removedKey = videoUrlIdentityKey(removed, f, sourceFrame);
     if (kind === "media") {
       const wholeUrls = f.wholeMediaByFrame.get(sourceFrame) || [];
-      for (let i = wholeUrls.length - 1; i >= 0; i--) {
-        if (videoUrlIdentityKey(wholeUrls[i], f, sourceFrame) === removedKey) wholeUrls.splice(i, 1);
-      }
+      removeFrameUrlsByIdentity(wholeUrls, removedKey, identityForUrl);
       const sizes = f.mediaSizesByFrame.get(sourceFrame);
       if (sizes) {
         sizes.delete(removedKey);
@@ -1840,8 +1795,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
       if (wholeUrls.length === 0) f.wholeMediaByFrame.delete(sourceFrame);
     }
     const otherList = kind === "manifest" ? f.mediaByFrame.get(sourceFrame) : f.sniffedByFrame.get(sourceFrame);
-    const stillPresent = Array.isArray(otherList) &&
-      otherList.some((candidate) => videoUrlIdentityKey(candidate, f, sourceFrame) === removedKey);
+    const stillPresent = hasFrameUrlIdentity(otherList, removedKey, identityForUrl);
     if (!stillPresent) {
       sequences.delete(removedKey);
       times.delete(removedKey);

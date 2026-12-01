@@ -3380,6 +3380,66 @@ describe("detection wiring", () => {
     assert.deepEqual(await bg.resolvedBlobVideoUrlForFrame(tabId, 0), manifestB);
   });
 
+  test("media sniff upserts by identity and drops whole-file status for partial responses", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 166;
+    const frameId = 0;
+    const baseUrl = "https://cdn.example.com/video/full.mp4";
+    const observations = ["one", "two", "three", "four"].map((token, index) => ({
+      url: baseUrl + "?token=" + token,
+      timeStamp: 1_000 + index,
+      statusCode: 200,
+      responseHeaders: [
+        { name: "content-type", value: "video/mp4" },
+        { name: "content-length", value: "8388608" },
+      ],
+    }));
+
+    for (const observation of observations) {
+      await chrome._listeners["webRequest.onResponseStarted"]({
+        tabId,
+        frameId,
+        ...observation,
+      });
+    }
+
+    const finds = bg._videoFinds.get(tabId);
+    const latestUrl = observations.at(-1).url;
+    const identity = bg.videoUrlIdentityKey(latestUrl, finds, frameId);
+    assert.deepEqual(finds.mediaByFrame.get(frameId), [latestUrl]);
+    assert.deepEqual(finds.wholeMediaByFrame.get(frameId), [latestUrl]);
+    assert.equal(finds.mediaSizesByFrame.get(frameId).get(identity), 8 * 1024 * 1024);
+    assert.equal(finds.sniffSequencesByFrame.get(frameId).size, 1);
+
+    const partialUrl = baseUrl + "?token=partial";
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url: partialUrl,
+      timeStamp: 2_000,
+      statusCode: 206,
+      responseHeaders: [
+        { name: "content-type", value: "video/mp4" },
+        { name: "content-length", value: "1024" },
+        { name: "content-range", value: "bytes 0-1023/8388608" },
+      ],
+    });
+
+    assert.deepEqual(
+      finds.mediaByFrame.get(frameId),
+      [partialUrl],
+      "the newest URL replaces the prior entry with the same identity",
+    );
+    assert.equal(finds.wholeMediaByFrame.has(frameId), false);
+    assert.equal(finds.mediaSizesByFrame.has(frameId), false);
+    assert.equal(
+      finds.sniffSequencesByFrame.get(frameId).size,
+      1,
+      "a URL refresh does not allocate a new observation sequence",
+    );
+  });
+
   test("60 mp4 media sniffs cannot evict the manifest and remain in a bounded ring", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
