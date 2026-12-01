@@ -920,6 +920,39 @@ describe("master interception toggle", () => {
     assert.equal(reads, 0, "an intercept must never touch the cookie store while off");
   });
 
+  test("pending download policy returns drop, park, or intercept", () => {
+    const bg = loadBackground(makeChrome());
+    const deadline = 2_000;
+    const now = 1_000;
+    const settings = {
+      interceptDownloads: true,
+      minSizeMB: 0,
+      skipTypes: "",
+    };
+    const download = (overrides = {}) => ({
+      id: 44,
+      url: "https://example.com/file.zip",
+      finalUrl: "https://example.com/file.zip",
+      filename: "/home/user/Downloads/file.zip",
+      fileSize: 200 * MiB,
+      state: "in_progress",
+      ...overrides,
+    });
+
+    assert.equal(bg.decidePendingAction(null, settings, deadline, now), "drop");
+    assert.equal(bg.decidePendingAction(download({ state: "complete" }), settings, deadline, now), "drop");
+    assert.equal(bg.decidePendingAction(download({ state: "interrupted" }), settings, deadline, now), "drop");
+    assert.equal(bg.decidePendingAction(download({ url: "https://example.com/file.pdf" }), { ...settings, skipTypes: "pdf" }, deadline, now), "drop");
+    assert.equal(bg.decidePendingAction(download({ fileSize: 1 * MiB }), { ...settings, minSizeMB: 100 }, deadline, now), "drop");
+    assert.equal(bg.decidePendingAction(download(), { ...settings, interceptDownloads: false }, deadline, now), "drop");
+    assert.equal(bg.decidePendingAction(download(), { ...settings, skipTypes: "pdf" }, deadline, now), "intercept");
+    assert.equal(bg.decidePendingAction(download({ filename: undefined }), { ...settings, skipTypes: "pdf" }, deadline, now), "park");
+    assert.equal(bg.decidePendingAction(download({ filename: undefined }), { ...settings, skipTypes: "pdf" }, deadline, deadline), "drop");
+    assert.equal(bg.decidePendingAction(download({ fileSize: -1 }), { ...settings, minSizeMB: 100 }, deadline, now), "park");
+    assert.equal(bg.decidePendingAction(download({ fileSize: -1 }), { ...settings, minSizeMB: 100 }, deadline, deadline), "intercept");
+    assert.equal(bg.decidePendingAction(download({ url: "ftp://example.com/file.zip" }), settings, deadline, now), "drop");
+  });
+
   test("the size-wait decision respects a toggle flipped off mid-wait", async () => {
     const shared = {
       localSettings: pairedLocal(),
