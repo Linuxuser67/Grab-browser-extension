@@ -20,6 +20,12 @@ const SHARED_DEFAULTS = {
 /// (pairing) permissions it is the only broad access the extension asks for.
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
 
+/// Attach a rejection sink to optional browser API promises without
+/// assuming every supported browser version returns a Promise.
+function ignoreRejection(result) {
+  if (result && typeof result.catch === "function") result.catch(() => {});
+}
+
 /// Scope an action API call to a real tab; null means use the global default.
 function tabScope(tabId) {
   return Number.isInteger(tabId) && tabId >= 0 ? { tabId } : null;
