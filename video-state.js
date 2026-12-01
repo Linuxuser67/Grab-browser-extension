@@ -475,7 +475,7 @@ function recordRetiredFrame(
 ) {
   if (!(finds.retiredFrames instanceof Map)) finds.retiredFrames = new Map();
   const validSource = validLifecycleSource(source);
-  const normalizedPreviousVideos = normalizeVideoReport(previousVideos, MAX_VIDEO_ITEMS);
+  const normalizedPreviousVideos = normalizeVideoReport(previousVideos);
   const existing = finds.retiredFrames.get(frameId);
   if (existing) {
     existing.source = existing.source || validSource;
@@ -616,12 +616,12 @@ function validVideoSourceUrl(value) {
 
 /// A blob URL is retained only as a short-lived element identity for matching
 /// context-menu clicks. It is never included in a handoff to Grab.
-function normalizeVideoReport(rawVideos, maximum) {
+function normalizeVideoReport(rawVideos) {
   const input = Array.isArray(rawVideos) ? rawVideos.slice(0, MAX_VIDEO_ITEMS) : [];
   const out = [];
   const seen = new Set();
   for (const video of input) {
-    if (out.length >= maximum) break;
+    if (out.length >= MAX_VIDEO_ITEMS) break;
     if (!video || typeof video !== "object") continue;
     const src = validVideoSourceUrl(video.src) ? video.src : null;
     const blobUrl = validBlobUrl(video.blobUrl);
@@ -751,7 +751,7 @@ function snapshotVideoFindsV2(finds) {
     for (const video of videos || []) {
       if (remainingVideos <= 0) break;
       if (!video || typeof video !== "object") continue;
-      const src = typeof video.src === "string" && video.src && fitsGrabUrl(video.src) ? video.src : null;
+      const src = validVideoSourceUrl(video.src) ? video.src : null;
       const blobUrl = validBlobUrl(video.blobUrl);
       if (!src && video.blob !== true) continue;
       const identity = src || blobUrl;
@@ -931,7 +931,7 @@ function snapshotVideoFindsV2(finds) {
       videoCount: Number.isInteger(retired.videoCount) && retired.videoCount >= 0
         ? Math.min(retired.videoCount, MAX_VIDEO_ITEMS)
         : 0,
-      previousVideos: normalizeVideoReport(retired.previousVideos, MAX_VIDEO_ITEMS),
+      previousVideos: normalizeVideoReport(retired.previousVideos),
       expired: retired.expired === true,
     }]);
   }
@@ -1527,7 +1527,7 @@ async function restoreVideoFinds(tabId) {
           const seen = new Set();
           for (const video of savedVideos.slice(0, MAX_VIDEO_ITEMS)) {
             if (remaining <= 0 || !video || typeof video !== "object") continue;
-            const src = typeof video.src === "string" && video.src && fitsGrabUrl(video.src) ? video.src : null;
+            const src = validVideoSourceUrl(video.src) ? video.src : null;
             const blobUrl = validBlobUrl(video.blobUrl);
             if (!src && video.blob !== true) continue;
             const identity = src || blobUrl;
@@ -1720,7 +1720,7 @@ async function restoreVideoFinds(tabId) {
             videoCount: Number.isInteger(pair[1].videoCount) && pair[1].videoCount >= 0
               ? Math.min(pair[1].videoCount, MAX_VIDEO_ITEMS)
               : 0,
-            previousVideos: normalizeVideoReport(pair[1].previousVideos, MAX_VIDEO_ITEMS),
+            previousVideos: normalizeVideoReport(pair[1].previousVideos),
             expired: pair[1].expired === true,
           });
         }

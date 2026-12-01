@@ -2292,7 +2292,7 @@ async function onVideoReport(msg, sender) {
     videoFinds.set(tabId, f);
   }
   let changed = pruneExpiredRetiredFrames(f);
-  const candidates = normalizeVideoReport(msg.videos, MAX_VIDEO_ITEMS);
+  const candidates = normalizeVideoReport(msg.videos);
   const previousVideos = f.frames.get(frameId) || [];
   const retiredBeforeReport = f.retiredFrames.get(frameId) || null;
   const lifecycle = msg.lifecycle;
