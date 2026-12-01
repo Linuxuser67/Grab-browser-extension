@@ -2444,6 +2444,88 @@ describe("detection wiring", () => {
     );
   });
 
+  test("snapshot and restore reject non-HTTP video sources", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 1641;
+    const invalidSources = [
+      "ftp://cdn.example.com/ftp.mp4",
+      "file:///tmp/local.mp4",
+      "javascript:alert(1)",
+      "//cdn.example.com/protocol-relative.mp4",
+      "https://user:pass@cdn.example.com/credentials.mp4",
+    ];
+    const entries = [
+      { src: "https://cdn.example.com/https.mp4", blob: false },
+      { src: "http://cdn.example.com/http.mp4", blob: false },
+      ...invalidSources.map((src) => ({ src, blob: false })),
+      {
+        src: null,
+        blob: true,
+        blobUrl: "blob:https://example.com/player-identity",
+      },
+    ];
+    const frameMapKeys = [
+      "frames",
+      "sniffedByFrame",
+      "mediaByFrame",
+      "wholeMediaByFrame",
+      "mediaSizesByFrame",
+      "captionsByFrame",
+      "kindsByFrame",
+      "sniffSequencesByFrame",
+      "sniffTimesByFrame",
+      "sniffFirstSeenByFrame",
+      "rotatingQueryParamsByFrame",
+      "retiredFrames",
+    ];
+    const finds = Object.fromEntries(frameMapKeys.map((key) => [key, new Map()]));
+    finds.frames.set(0, entries);
+    finds.sniffSequence = 0;
+    finds.title = "source validation";
+
+    const snapshot = bg.snapshotVideoFinds(finds);
+    assert.deepEqual(
+      snapshot.frames[0][1].map((video) => video.src),
+      [
+        "https://cdn.example.com/https.mp4",
+        "http://cdn.example.com/http.mp4",
+        null,
+      ],
+      "snapshot serialization retains only valid HTTP(S) sources and supported blob identities",
+    );
+    assert.equal(snapshot.frames[0][1][2].blobUrl, "blob:https://example.com/player-identity");
+
+    chrome._session.set("videoFinds:v2:" + tabId, {
+      version: 2,
+      frames: [[0, entries]],
+      sniffedFrames: [],
+      kindsFrames: [],
+      mediaFrames: [],
+      wholeMediaFrames: [],
+      mediaSizesFrames: [],
+      captions: [],
+      sniffSequences: [],
+      sniffTimes: [],
+      sniffFirstSeen: [],
+      sniffSequence: 0,
+      retiredFrames: [],
+      title: "restore validation",
+    });
+    await bg._restoreVideoFinds(tabId);
+    const restored = bg._videoFinds.get(tabId).frames.get(0);
+    assert.deepEqual(
+      restored.map((video) => video.src),
+      [
+        "https://cdn.example.com/https.mp4",
+        "http://cdn.example.com/http.mp4",
+        null,
+      ],
+      "restoration applies the same URL validation as report ingestion",
+    );
+    assert.equal(restored[2].blobUrl, "blob:https://example.com/player-identity");
+  });
+
   test("frames without videos do not consume the frame budget", async () => {
     // A page with ad and analytics iframes: every frame reports, but most
     // have no video. Those empty reports must not use up the frame budget,
