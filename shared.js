@@ -20,6 +20,12 @@ const SHARED_DEFAULTS = {
 /// (pairing) permissions it is the only broad access the extension asks for.
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
 
+/// Count the UTF-8 bytes that are sent or persisted for a string.
+const UTF8_ENCODER = new TextEncoder();
+function utf8Bytes(value) {
+  return UTF8_ENCODER.encode(value).byteLength;
+}
+
 /// Scope an action API call to a real tab; null means use the global default.
 function tabScope(tabId) {
   return Number.isInteger(tabId) && tabId >= 0 ? { tabId } : null;

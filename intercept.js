@@ -53,7 +53,7 @@ async function interceptDownload(item) {
   // Otherwise preserve the original URL so Grab can follow the redirect.
   const finalUrl = toGrabUrl(item.finalUrl) ? item.finalUrl : null;
   const url = finalUrl &&
-    new TextEncoder().encode(finalUrl).length <= MAX_GRAB_URL_BYTES
+    fitsGrabUrl(finalUrl)
       ? finalUrl
       : item.url;
   // Non-http(s) URLs (blob:, data:) and URLs with credentials can't be
