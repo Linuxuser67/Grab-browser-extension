@@ -217,11 +217,10 @@ async function verifyGrab(secret) {
 
 /// Reachability is cached in the send context across the same URL-only
 /// handoff/retry, because no credentials are sent in unpaired mode.
-async function isGrabListening(ctx) {
-  if (ctx.grabReachable === true) return true;
+async function assertGrabListening(ctx) {
+  if (ctx.grabReachable === true) return;
   await probeGrab();
   ctx.grabReachable = true;
-  return true;
 }
 
 /// Prefer cookies most likely to carry authentication when the 100-cookie
@@ -485,7 +484,7 @@ async function postToGrab(url, ctx = {}) {
     try {
       // Any HTTP response proves a listener is present. Unlike verifyGrab,
       // this is only a liveness check: no credentials are sent in unpaired mode.
-      await isGrabListening(ctx);
+      await assertGrabListening(ctx);
     } catch {
       return 0; // No POST was attempted; the explicit cold-start path is safe.
     }
