@@ -600,18 +600,7 @@ function resumeRetiredFrame(finds, frameId, videos) {
 /// DOM video sources may only be absolute HTTP(S) URLs. The browser content
 /// script already applies this restriction; enforce it again at ingestion.
 function validVideoSourceUrl(value) {
-  if (typeof value !== "string" || !value || !fitsGrabUrl(value)) return false;
-  try {
-    const url = new URL(value);
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      url.hostname !== "" &&
-      !url.username &&
-      !url.password
-    );
-  } catch {
-    return false;
-  }
+  return typeof value === "string" && fitsGrabUrl(value) && parseHttpUrl(value) !== null;
 }
 
 /// A blob URL is retained only as a short-lived element identity for matching

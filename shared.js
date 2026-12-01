@@ -20,6 +20,24 @@ const SHARED_DEFAULTS = {
 /// (pairing) permissions it is the only broad access the extension asks for.
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
 
+/// Parse an absolute HTTP(S) URL without credentials. Callers retain their
+/// own trimming, byte limits, and URL serialization rules.
+function parseHttpUrl(value) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      !url.hostname ||
+      url.username ||
+      url.password
+    ) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 /// Scope an action API call to a real tab; null means use the global default.
 function tabScope(tabId) {
   return Number.isInteger(tabId) && tabId >= 0 ? { tabId } : null;

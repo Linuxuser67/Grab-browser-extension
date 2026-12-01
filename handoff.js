@@ -244,21 +244,12 @@ function normalizeReferer(value) {
   if (typeof value !== "string" || value.trim() === "") return undefined;
   const raw = value.trim();
   if (new TextEncoder().encode(raw).length > 2048) return undefined;
-  try {
-    const url = new URL(raw);
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      !url.hostname ||
-      url.username ||
-      url.password
-    ) return undefined;
-    url.pathname = "/";
-    url.search = "";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    return undefined;
-  }
+  const url = parseHttpUrl(raw);
+  if (!url) return undefined;
+  url.pathname = "/";
+  url.search = "";
+  url.hash = "";
+  return url.toString();
 }
 
 function limitHandoffCookies(cookies) {
@@ -280,19 +271,8 @@ function normalizeCaptionCandidates(raw) {
   for (const candidate of raw.slice(0, 4)) {
     if (!candidate || typeof candidate !== "object" || typeof candidate.url !== "string") continue;
     if (new TextEncoder().encode(candidate.url).length > MAX_GRAB_URL_BYTES) continue;
-    let parsed;
-    try {
-      parsed = new URL(candidate.url);
-    } catch {
-      continue;
-    }
-    if (
-      parsed.protocol !== "https:" ||
-      !parsed.hostname ||
-      parsed.username ||
-      parsed.password ||
-      seen.has(candidate.url)
-    ) continue;
+    const parsed = parseHttpUrl(candidate.url);
+    if (!parsed || parsed.protocol !== "https:" || seen.has(candidate.url)) continue;
     const path = parsed.pathname.toLowerCase();
     const contentType = typeof candidate.contentType === "string"
       ? candidate.contentType.toLowerCase().split(";")[0].trim()

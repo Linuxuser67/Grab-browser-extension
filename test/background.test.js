@@ -315,6 +315,28 @@ const MiB = 1024 * 1024;
 const pairedLocal = () => ({ pairingCode: "cd".repeat(32) });
 
 describe("toGrabUrl", () => {
+  test("parseHttpUrl accepts safe HTTP(S) URLs and rejects unsafe sources", () => {
+    const bg = loadBackground(makeChrome());
+    assert.equal(bg.parseHttpUrl("https://example.com/watch")?.origin, "https://example.com");
+    assert.equal(bg.parseHttpUrl("http://example.com/file")?.protocol, "http:");
+    for (const invalid of [
+      "",
+      "relative/path",
+      "//example.com/video.mp4",
+      "ftp://example.com/video.mp4",
+      "file:///tmp/video.mp4",
+      "javascript:alert(1)",
+      "https://user:pass@example.com/video.mp4",
+      "https://",
+      null,
+      undefined,
+      7,
+    ]) {
+      assert.equal(bg.parseHttpUrl(invalid), null, String(invalid));
+    }
+  });
+
+
   let bg;
   beforeEach(() => {
     bg = loadBackground(makeChrome());
