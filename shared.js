@@ -2,6 +2,9 @@
 /// Loaded via importScripts in background.js, and via <script> in
 /// popup.html / options.html before their own scripts.
 
+/// Grab rejects longer URLs (HTTP 414); all background modules share this bound.
+const MAX_GRAB_URL_BYTES = 2048;
+
 const SHARED_DEFAULTS = {
   interceptDownloads: false,
   // Comma-separated file extensions the browser keeps handling itself.

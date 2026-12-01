@@ -131,7 +131,6 @@ function updateTab(tabId, url) {
 
 /// Keep URL and body limits aligned with Grab's server-side validation.
 /// The body limit is measured as UTF-8 bytes over the exact JSON string sent.
-const MAX_GRAB_URL_BYTES = 2048;
 // Bound menu creation and per-tab DOM snapshots while retaining many videos.
 const MAX_VIDEO_ITEMS = 50;
 /// Grab rejects longer URLs (HTTP 414), so they are never worth tracking.
