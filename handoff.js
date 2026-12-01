@@ -116,15 +116,23 @@ function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
-/// fetch() with a deadline.
-async function fetchWithTimeout(url, opts, ms) {
+/// Run an async operation with an AbortSignal and one deadline. The timer
+/// covers every awaited step inside the callback, including optional body reads.
+async function withDeadline(ms, task) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
-    return await fetch(url, { ...opts, signal: controller.signal });
+    return await task(controller.signal);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/// fetch() with a deadline that ends when response headers arrive.
+async function fetchWithTimeout(url, opts, ms) {
+  return withDeadline(ms, (signal) =>
+    fetch(url, { ...opts, signal }),
+  );
 }
 
 /// Interval for keeping the MV3 worker awake during a long handoff wait.
@@ -160,19 +168,15 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
 /// a listener that sends headers and then stalls must not hold a handoff open.
 /// A malformed body yields null, which callers treat as unverified.
 async function fetchJsonWithTimeout(url, ms) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    const resp = await fetch(url, { method: "GET", signal: controller.signal });
+  return withDeadline(ms, async (signal) => {
+    const resp = await fetch(url, { method: "GET", signal });
     if (!resp.ok) return { ok: false, body: null };
     try {
       return { ok: true, body: await resp.json() };
     } catch {
       return { ok: true, body: null };
     }
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 /// Fetch one nonce-bound response from Grab's local hello endpoint.
