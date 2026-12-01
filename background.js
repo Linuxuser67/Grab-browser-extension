@@ -237,6 +237,7 @@ if (typeof module !== "undefined" && module.exports) {
     isSkipped,
     minSizeBytes,
     decidePending,
+    decidePendingAction,
     parkForSize,
     dropPending,
     isPending,

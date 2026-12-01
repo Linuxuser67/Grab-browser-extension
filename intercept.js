@@ -186,6 +186,36 @@ async function dropPending(id) {
 const minSizeBytes = (settings) =>
   Math.max(0, settings.minSizeMB | 0) * 1024 * 1024;
 
+/// Decide the pending-download policy without performing storage, alarm,
+/// browser-download, or handoff side effects. `now` is injected so the
+/// deadline boundary is deterministic in tests.
+function decidePendingAction(item, settings, deadline, now) {
+  if (!item || isDownloadFinished(item.state)) return "drop";
+
+  // The user may have changed their mind while the download was parked.
+  if (
+    !settings.interceptDownloads ||
+    isSkipped(item.url, settings.skipTypes, item.filename) ||
+    isSkipped(item.finalUrl, settings.skipTypes, item.filename) ||
+    !toGrabUrl(item.url)
+  ) return "drop";
+
+  const sizeCapBytes = minSizeBytes(settings);
+  if (item.fileSize >= 0 && item.fileSize < sizeCapBytes) return "drop";
+
+  if (needsFilenameForSkip(item, settings)) {
+    // Keep the browser copy until the filename can be checked. At the deadline
+    // an unknown type remains in the browser rather than being handed off.
+    return now < deadline ? "park" : "drop";
+  }
+  if (sizeCapBytes > 0 && !(item.fileSize >= 0) && now < deadline) {
+    // Unknown size before the deadline: wait for the real deadline instead
+    // of intercepting early. The alarm is only the worker wakeup.
+    return "park";
+  }
+  return "intercept";
+}
+
 async function decidePending(id) {
   // Acquire the guard before the first await: two interleaved calls (an alarm
   // and a size event arriving together) would otherwise both pass the check
@@ -200,53 +230,15 @@ async function decidePending(id) {
     const settings = await getSettings();
     const items = await chrome.downloads.search({ id });
     const item = items[0];
-    if (!item) {
+    const action = decidePendingAction(item, settings, deadline, Date.now());
+    if (action === "drop") {
       await dropPending(id);
       return;
     }
-    // The download finished or failed while parked (or in the async gap
-    // between deciding to park and persisting the pending state): too late
-    // to hand over — leave the browser copy alone.
-    if (isDownloadFinished(item.state)) {
-      await dropPending(id);
-      return;
-    }
-    // The user may have changed their mind while we waited.
-    if (
-      !settings.interceptDownloads ||
-      isSkipped(item.url, settings.skipTypes, item.filename) ||
-      isSkipped(item.finalUrl, settings.skipTypes, item.filename) ||
-      !toGrabUrl(item.url)
-    ) {
-      await dropPending(id);
-      return;
-    }
-    const sizeCapBytes = minSizeBytes(settings);
-    if (item.fileSize >= 0 && item.fileSize < sizeCapBytes) {
-      // Size is known and below the user's threshold.
-      await dropPending(id);
-      return;
-    }
-    if (needsFilenameForSkip(item, settings)) {
-      if (Date.now() < deadline) {
-        // Keep the browser copy until the filename can be checked.
-        if (!(await parkForSize(item, deadline))) await dropPending(id);
-      } else {
-        // Unknown type at the deadline: preserve the browser's download.
-        await dropPending(id);
-      }
-      return;
-    }
-    if (sizeCapBytes > 0 && !(item.fileSize >= 0) && Date.now() < deadline) {
-      // Size still unknown but the deadline hasn't passed: this call came
-      // too early (the alarm is only the wakeup). Re-park and wait for the
-      // real deadline instead of intercepting early. Don't drop: parkForSize
-      // refreshes the pending entry.
+    if (action === "park") {
       if (!(await parkForSize(item, deadline))) await dropPending(id);
       return;
     }
-    // Unknown size past the deadline: streams rarely report one, and they
-    // belong in Grab (see SIZE_WAIT_MS).
     // Drop the pending entry AFTER the handoff starts, so a worker death
     // in between doesn't lose the download silently.
     await interceptDownload(item);
