@@ -28,16 +28,6 @@ function boundedVideoTitle(value) {
   return value.replace(/\s+/g, " ").trim().slice(0, MAX_VIDEO_TITLE_LENGTH);
 }
 
-/// Return the existing per-tab video-find record or create its empty form.
-function getOrCreateFinds(tabId) {
-  let finds = videoFinds.get(tabId);
-  if (!finds) {
-    finds = createVideoFinds();
-    videoFinds.set(tabId, finds);
-  }
-  return finds;
-}
-
 /// Every per-frame map in a video-find record. Keep creation, frame listing,
 /// and frame removal in sync through this one ordered registry.
 const FRAME_MAP_KEYS = Object.freeze([
@@ -62,6 +52,17 @@ function createVideoFinds() {
     title: "",
   };
 }
+
+/// Return the existing per-tab video-find record or create its empty form.
+function getOrCreateFinds(tabId) {
+  let finds = videoFinds.get(tabId);
+  if (!finds) {
+    finds = createVideoFinds();
+    videoFinds.set(tabId, finds);
+  }
+  return finds;
+}
+
 
 /// Frame IDs tracked for a tab, across the DOM, network, kind, and pause maps.
 /// One budget covers all sources: a frame never occupies two slots.
