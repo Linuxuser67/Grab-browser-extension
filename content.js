@@ -39,6 +39,34 @@ function isBigEnough(video) {
   return false;
 }
 
+/// Merge frame-level lifecycle signals by priority. A stronger event owns
+/// its timestamp; equal-priority events retain the earliest time, and source
+/// attribution is dropped when equal-priority events come from different videos.
+function mergeFrameLifecycle(pending, incoming, priority) {
+  const pendingPriority = priority[pending.lifecycle] || 0;
+  const incomingPriority = priority[incoming.lifecycle] || 0;
+  if (incomingPriority > pendingPriority) {
+    return {
+      lifecycle: incoming.lifecycle,
+      source: incoming.source,
+      at: incoming.at,
+    };
+  }
+  if (incomingPriority === pendingPriority && incomingPriority > 0) {
+    const bothTimes = [incoming.at, pending.at].filter(Number.isFinite);
+    return {
+      lifecycle: incoming.lifecycle,
+      source: incoming.source === pending.source ? incoming.source : null,
+      at: bothTimes.length ? Math.min(...bothTimes) : null,
+    };
+  }
+  return {
+    lifecycle: pending.lifecycle,
+    source: pending.source,
+    at: pending.at,
+  };
+}
+
 /// Only actively playing videos stay in the menu. Sites may start primary
 /// playback automatically, and transient user activation is not a reliable
 /// signal for distinguishing a real video from autoplay.
@@ -238,23 +266,20 @@ if (
       deep ? null : knownShadowRoots(),
     );
     const title = pageVideoTitle(document);
-    // Keep the strongest lifecycle event when media events coalesce during
-    // the debounce window (a reset must not be downgraded to a pause).
-    const pendingPriority = frameLifecyclePriority[pendingFrameLifecycle] || 0;
-    const overridePriority = frameLifecyclePriority[lifecycleOverride] || 0;
-    const samePriorityLifecycle = overridePriority > 0 && overridePriority === pendingPriority;
-    const lifecycle = overridePriority > pendingPriority || samePriorityLifecycle
-      ? lifecycleOverride
-      : pendingFrameLifecycle;
-    const lifecycleSource = samePriorityLifecycle
-      ? (lifecycleSourceOverride === pendingFrameLifecycleSource
-        ? lifecycleSourceOverride
-        : null)
-      : (overridePriority > pendingPriority
-        ? lifecycleSourceOverride
-        : pendingFrameLifecycleSource);
-    const lifecycleTimes = [lifecycleAtOverride, pendingFrameLifecycleAt].filter(Number.isFinite);
-    const lifecycleAt = lifecycleTimes.length ? Math.min(...lifecycleTimes) : null;
+    const mergedLifecycle = mergeFrameLifecycle(
+      {
+        lifecycle: pendingFrameLifecycle,
+        source: pendingFrameLifecycleSource,
+        at: pendingFrameLifecycleAt,
+      },
+      {
+        lifecycle: lifecycleOverride,
+        source: lifecycleSourceOverride,
+        at: lifecycleAtOverride,
+      },
+      frameLifecyclePriority,
+    );
+    const { lifecycle, source: lifecycleSource, at: lifecycleAt } = mergedLifecycle;
     pendingFrameLifecycle = null;
     pendingFrameLifecycleSource = null;
     pendingFrameLifecycleAt = null;
@@ -281,23 +306,18 @@ if (
 
   let timer = null;
   function scheduleReport(lifecycle = null, lifecycleSource = null, lifecycleAt = null) {
-    const incomingPriority = frameLifecyclePriority[lifecycle] || 0;
-    const pendingPriority = frameLifecyclePriority[pendingFrameLifecycle] || 0;
-    if (lifecycle && incomingPriority > pendingPriority) {
-      pendingFrameLifecycle = lifecycle;
-      pendingFrameLifecycleSource = lifecycleSource;
-      pendingFrameLifecycleAt = lifecycleAt;
-    } else if (lifecycle && incomingPriority === pendingPriority) {
-      pendingFrameLifecycleAt =
-        Number.isFinite(lifecycleAt) && Number.isFinite(pendingFrameLifecycleAt)
-          ? Math.min(lifecycleAt, pendingFrameLifecycleAt)
-          : (Number.isFinite(lifecycleAt) ? lifecycleAt : pendingFrameLifecycleAt);
-      if (lifecycleSource !== pendingFrameLifecycleSource) {
-        // Coalesced events from different elements are ambiguous. Do not attribute
-        // the frame-level manifest to whichever element happened to fire last.
-        pendingFrameLifecycleSource = null;
-      }
-    }
+    const mergedLifecycle = mergeFrameLifecycle(
+      {
+        lifecycle: pendingFrameLifecycle,
+        source: pendingFrameLifecycleSource,
+        at: pendingFrameLifecycleAt,
+      },
+      { lifecycle, source: lifecycleSource, at: lifecycleAt },
+      frameLifecyclePriority,
+    );
+    pendingFrameLifecycle = mergedLifecycle.lifecycle;
+    pendingFrameLifecycleSource = mergedLifecycle.source;
+    pendingFrameLifecycleAt = mergedLifecycle.at;
     if (timer) clearTimeout(timer);
     timer = setTimeout(report, 400);
   }
