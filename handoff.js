@@ -652,6 +652,28 @@ async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(
   }
 }
 
+/// Add the startup warning only when a prepared cookie snapshot could not
+/// accompany a cold start and no more specific warning already explains why.
+function setStartupCookieWarningIfNeeded(ready, ctx) {
+  if (
+    !ready &&
+    Array.isArray(ctx.preparedCookies) &&
+    ctx.preparedCookies.length > 0 &&
+    !ctx.cookieWarning
+  ) {
+    ctx.cookieWarning = COOKIE_WARNINGS.startup;
+  }
+}
+
+/// Update the transient wake badge/title as one ordered pair. API failures
+/// are intentionally best-effort; the handoff result is determined separately.
+async function updateWakeBadge(tabArg, text, title) {
+  try {
+    await chrome.action.setBadgeText({ ...tabArg, text });
+    await chrome.action.setTitle({ ...tabArg, title });
+  } catch {}
+}
+
 /// Launch Grab without a URL, then wait for its local server to answer.
 /// Cookie forwarding is optional: the wake is also needed to preserve the
 /// source-page referrer when there are no cookies, forwarding is disabled, or
@@ -692,15 +714,7 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
   // from the store resolved before that tab was navigated.
   if (wakeInFlight) {
     const [ready] = await Promise.all([wakeInFlight, prepareCookies()]);
-    if (
-      !ready &&
-      Array.isArray(ctx.preparedCookies) &&
-      ctx.preparedCookies.length > 0 &&
-      !ctx.cookieWarning
-    ) {
-      ctx.cookieWarning =
-        COOKIE_WARNINGS.startup;
-    }
+    setStartupCookieWarningIfNeeded(ready, ctx);
     return ready;
   }
   const tabArg = tabScope(tabId) || {};
@@ -715,10 +729,7 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
       // background tab is created.
       updateTab(tabId, GRAB_WAKE_URL);
       if (!keepWarning) {
-        try {
-          await chrome.action.setBadgeText({ ...tabArg, text: "…" });
-          await chrome.action.setTitle({ ...tabArg, title: "Starting Grab…" });
-        } catch {}
+        await updateWakeBadge(tabArg, "…", "Starting Grab…");
       }
       const deadline = Date.now() + wakeTimeoutMs;
       return await withWorkerKeepAlive(async () => {
@@ -734,25 +745,14 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
       });
     } finally {
       if (!keepWarning) {
-        try {
-          await chrome.action.setBadgeText({ ...tabArg, text: "" });
-          await chrome.action.setTitle({ ...tabArg, title: "" });
-        } catch {}
+        await updateWakeBadge(tabArg, "", "");
       }
     }
   })();
   wakeInFlight = run;
   try {
     const [ready] = await Promise.all([run, prepareCookies()]);
-    if (
-      !ready &&
-      Array.isArray(ctx.preparedCookies) &&
-      ctx.preparedCookies.length > 0 &&
-      !ctx.cookieWarning
-    ) {
-      ctx.cookieWarning =
-        COOKIE_WARNINGS.startup;
-    }
+    setStartupCookieWarningIfNeeded(ready, ctx);
     return ready;
   } finally {
     if (wakeInFlight === run) wakeInFlight = null;
