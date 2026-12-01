@@ -480,18 +480,30 @@ if (
     shadowRootObservers.set(root, observer);
   }
 
+  /// Shared capture listeners for video media events. Keep this order aligned
+  /// across the document and every open shadow root we discover.
+  const VIDEO_MEDIA_EVENT_LISTENERS = Object.freeze([
+    ["loadstart", onLoadStart],
+    ["play", onPlay],
+    ["playing", onPlay],
+    ["pause", onStopped],
+    ["ended", onStopped],
+    ["emptied", onEmptied],
+    ["loadedmetadata", onLoadedMetadata],
+    ["resize", onVideoResize],
+  ]);
+  
+  function wireVideoMediaListeners(root) {
+    for (const [eventName, handler] of VIDEO_MEDIA_EVENT_LISTENERS) {
+      root.addEventListener(eventName, handler, true);
+    }
+  }
+  
   function wireShadowRoot(sr) {
     if (!sr) return;
     if (!shadowRootsWired.has(sr)) {
       shadowRootsWired.add(sr);
-      sr.addEventListener("loadstart", onLoadStart, true);
-      sr.addEventListener("play", onPlay, true);
-      sr.addEventListener("playing", onPlay, true);
-      sr.addEventListener("pause", onStopped, true);
-      sr.addEventListener("ended", onStopped, true);
-      sr.addEventListener("emptied", onEmptied, true);
-      sr.addEventListener("loadedmetadata", onLoadedMetadata, true);
-      sr.addEventListener("resize", onVideoResize, true);
+      wireVideoMediaListeners(sr);
     }
     // A previously detached root may be reattached; restore it to shallow
     // scans and reconnect its observer after knownShadowRoots pruned it.
@@ -500,16 +512,8 @@ if (
   }
 
   // play/playing don't bubble; capture at the document.
-  document.addEventListener("loadstart", onLoadStart, true);
-  document.addEventListener("play", onPlay, true);
-  document.addEventListener("playing", onPlay, true);
-  document.addEventListener("pause", onStopped, true);
-  document.addEventListener("ended", onStopped, true);
-  document.addEventListener("emptied", onEmptied, true);
-  // The decoded height only exists once metadata has loaded, and can
-  // change later when an adaptive stream switches rendition.
-  document.addEventListener("loadedmetadata", onLoadedMetadata, true);
-  document.addEventListener("resize", onVideoResize, true);
+  // play/playing don't bubble; capture all media events at the document.
+  wireVideoMediaListeners(document);
 
   // Pointer/click events expose the open shadow roots on the event path. Wire
   // only those roots; don't walk every node on the page for each interaction.
