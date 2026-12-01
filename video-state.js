@@ -26,6 +26,16 @@ function boundedVideoTitle(value) {
   return value.replace(/\s+/g, " ").trim().slice(0, MAX_VIDEO_TITLE_LENGTH);
 }
 
+/// Return the existing per-tab video-find record or create its empty form.
+function getOrCreateFinds(tabId) {
+  let finds = videoFinds.get(tabId);
+  if (!finds) {
+    finds = createVideoFinds();
+    videoFinds.set(tabId, finds);
+  }
+  return finds;
+}
+
 function createVideoFinds() {
   return {
     frames: new Map(),
@@ -706,11 +716,7 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
   if (!Number.isInteger(tabId) || tabId < 0) return false;
   const entry = normalizeCaptionEntry({ url, contentType, observedAt, language });
   if (!entry) return false;
-  let f = videoFinds.get(tabId);
-  if (!f) {
-    f = createVideoFinds();
-    videoFinds.set(tabId, f);
-  }
+  const f = getOrCreateFinds(tabId);
   if (!(f.captionsByFrame instanceof Map)) f.captionsByFrame = new Map();
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
   let entries = f.captionsByFrame.get(sourceFrame);
