@@ -1192,6 +1192,7 @@ function restoreRotatingQueryParams(entries) {
       pair.length !== 2 ||
       !Number.isInteger(pair[0]) ||
       pair[0] < 0 ||
+      restored.has(pair[0]) ||
       restored.size >= MAX_VIDEO_FRAMES ||
       !Array.isArray(pair[1])
     ) continue;

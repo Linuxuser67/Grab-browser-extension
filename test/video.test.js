@@ -4951,6 +4951,37 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("v3 rotating-query restore keeps the first valid duplicate frame", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 167;
+    const path = "https://cdn.example.com/live/master.m3u8";
+    const firstExpiry = Date.now() + 10_000;
+    const laterExpiry = Date.now() + 20_000;
+    chrome._session.set("videoFinds:v2:" + tabId, {
+      version: 3,
+      savedAt: Date.now(),
+      frames: [],
+      observations: [],
+      sniffSequence: 0,
+      retiredFrames: [],
+      rotatingQueryParams: [
+        [0, [[path, [["token", firstExpiry]]]]],
+        [0, [[path, [["token", laterExpiry]]]]],
+      ],
+      title: "",
+    });
+
+    await bg._restoreVideoFinds(tabId);
+    const restored = bg._videoFinds.get(tabId).rotatingQueryParamsByFrame;
+    assert.equal(
+      restored.get(0).get(path).get("token"),
+      firstExpiry,
+      "duplicate frame entries follow restoreFrameMap's first-valid-entry-wins rule",
+    );
+    assert.equal(restored.size, 1);
+  });
+
   test("expires adaptive identities and restores full query keys after an idle window", async () => {
     const originalNow = Date.now;
     let now = 1_800_000_000_000;
