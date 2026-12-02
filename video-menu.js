@@ -1075,12 +1075,7 @@ function videoTitleForUrl(finds, url) {
   return labels.size === 1 ? labels.values().next().value : "";
 }
 
-function sniffedHeader(headers, name) {
-  for (const h of headers || []) {
-    if (h.name && h.name.toLowerCase() === name) return h.value || "";
-  }
-  return "";
-}
+
 
 /// Accept only language tags at the end of the filename. Page titles commonly
 /// contain short words ("The.Last.of.Us") that resemble language codes; taking
@@ -1231,31 +1226,6 @@ function captionCandidatesForStream(tabId, frameId, url, peerUrls = []) {
 /// "range=0-999" (googlevideo). Such a URL is a slice, not the video. Applied
 /// to whole-media candidates only, never to manifests.
 
-
-/// Return Content-Length only for a whole-object response suitable for a
-/// conservative blob-player fallback. Partial responses are never candidates.
-function wholeVideoMediaSize(details) {
-  if (!details || details.statusCode !== 200) return null;
-  const contentType = sniffedHeader(details.responseHeaders, "content-type")
-    .toLowerCase()
-    .split(";")[0]
-    .trim();
-  const mediaByUrl = classifyStream(details.url, contentType) === "media";
-  const mediaByMime = PROGRESSIVE_VIDEO_MIME_TYPES.has(contentType);
-  if (
-    (!mediaByUrl && !mediaByMime) ||
-    sniffedHeader(details.responseHeaders, "content-range") ||
-    isSegmentLikeVideoUrl(details.url) ||
-    isByteRangeSliceUrl(details.url) ||
-    (!mediaByUrl && isExtensionlessMediaSegmentUrl(details.url))
-  ) return null;
-  const rawLength = sniffedHeader(details.responseHeaders, "content-length");
-  if (!/^\d+$/.test(rawLength)) return null;
-  const length = Number(rawLength);
-  return Number.isSafeInteger(length) && length >= MIN_WHOLE_VIDEO_MEDIA_BYTES
-    ? length
-    : null;
-}
 
 function wholeMediaUrlsForFrame(finds, frameId) {
   const urls = finds.wholeMediaByFrame instanceof Map
