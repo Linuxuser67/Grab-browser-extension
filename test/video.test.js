@@ -5203,6 +5203,23 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("public HLS inspection bounds child keys by UTF-8 bytes", async () => {
+    const bg = loadBackground(makeChrome());
+    const url = "https://cdn.example.com/live/master.m3u8";
+    const oversizedChild = "https://cdn.example.com/" + "é".repeat(1025) + ".m3u8";
+    assert.ok(oversizedChild.length < 2048, "the child key is within the old character limit");
+    assert.ok(
+      new TextEncoder().encode(oversizedChild).byteLength > 2048,
+      "the child key exceeds the URL byte limit",
+    );
+
+    const result = await bg.inspectHlsPlaylist(url, null, async () => ({
+      is_master: true,
+      child_keys: [oversizedChild],
+    }));
+    assert.equal(result, null, "a child key over the byte limit invalidates the inspection");
+  });
+
   test("HLS child filtering preserves separate query-identified streams", async () => {
     const bg = loadBackground(makeChrome());
     const master = "https://cdn.example.com/live/master.m3u8?id=alpha";
