@@ -5991,6 +5991,46 @@ describe("worker keep-alive during long handoff waits", () => {
   });
 });
 
+describe("video-menu warning badge tab validation", () => {
+  test("isTabWarned returns a strict boolean for valid and invalid tab ids", async () => {
+    const bg = loadBackground(makeChrome());
+    await bg.warnedTabsReady;
+
+    for (const tabId of [null, undefined, -1, 1.5, "7"]) {
+      assert.equal(bg.isTabWarned(tabId), false, String(tabId));
+      assert.equal(typeof bg.isTabWarned(tabId), "boolean", String(tabId));
+    }
+    assert.equal(bg.isTabWarned(7), false);
+
+    bg._warnedTabs.add(7);
+    assert.equal(bg.isTabWarned(7), true);
+  });
+
+  test("badge clearing skips invalid tabs and preserves warned tabs", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    await bg.warnedTabsReady;
+
+    for (const tabId of [null, undefined, -1, 1.5, "7"]) {
+      bg.clearUnwarnedVideoMenuBadge(tabId);
+    }
+    assert.deepEqual(
+      chrome._calls.filter(([name]) => name === "action.setBadgeText"),
+      [],
+      "invalid tab ids must never reach the action API",
+    );
+
+    bg.clearUnwarnedVideoMenuBadge(7);
+    bg._warnedTabs.add(8);
+    bg.clearUnwarnedVideoMenuBadge(8);
+    assert.deepEqual(
+      chrome._calls.filter(([name]) => name === "action.setBadgeText"),
+      [["action.setBadgeText", { tabId: 7, text: "" }]],
+      "only an unwarned valid tab has its badge cleared",
+    );
+  });
+});
+
 describe("warned tabs survive a worker restart", () => {
   const tick = () => new Promise((r) => setTimeout(r, 30));
 
