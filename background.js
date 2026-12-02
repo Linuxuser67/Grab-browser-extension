@@ -220,7 +220,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
+  const testHooks = {
     toGrabUrl,
     parseHttpUrl,
     tabScope,
@@ -332,4 +332,5 @@ if (typeof module !== "undefined" && module.exports) {
     _flushVideoFindsPersistence: flushVideoFindsPersistence,
     VIDEO_STATE_PERSIST_DEBOUNCE_MS,
   };
+  module.exports = { _test: testHooks };
 }
