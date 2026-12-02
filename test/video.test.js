@@ -551,6 +551,26 @@ describe("mergeVideoFinds", () => {
     assert.deepEqual(merged, ["https://a.example/s.m3u8"]);
   });
 
+  test("opaque HLS and DASH manifests with different stream IDs remain separate", () => {
+    const hls = "https://cdn.example.com/playback/master?id=one";
+    const dash = "https://cdn.example.com/playback/manifest?id=two";
+    const kinds = new Map([
+      [bg.videoUrlIdentityKey(hls), "hls"],
+      [bg.videoUrlIdentityKey(dash), "dash"],
+    ]);
+    assert.deepEqual(bg.mergeVideoFinds([], [hls, dash], kinds), [hls, dash]);
+  });
+
+  test("opaque HLS and DASH manifests with the same stream ID remain one family", () => {
+    const hls = "https://cdn.example.com/playback/master?id=one";
+    const dash = "https://cdn.example.com/playback/manifest?id=one";
+    const kinds = new Map([
+      [bg.videoUrlIdentityKey(hls), "hls"],
+      [bg.videoUrlIdentityKey(dash), "dash"],
+    ]);
+    assert.deepEqual(bg.mergeVideoFinds([], [dash, hls], kinds), [hls]);
+  });
+
   test("HLS, DASH, and direct renditions produce one entry for a stream", () => {
     const merged = bg.mergeVideoFinds(
       [{ src: "https://cdn.example.com/clip-abc/DASH_720.mp4?source=fallback", blob: false }],
