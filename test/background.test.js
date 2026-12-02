@@ -455,6 +455,46 @@ describe("minSizeBytes", () => {
   });
 });
 
+describe("pending-download decision policy", () => {
+  test("decidePendingAction separates eligibility and wait policy from side effects", () => {
+    const bg = loadBackground(makeChrome());
+    const settings = {
+      interceptDownloads: true,
+      minSizeMB: 1,
+      skipTypes: "pdf",
+    };
+    const deadline = 10_000;
+    const item = {
+      state: "in_progress",
+      url: "https://example.com/video.mp4",
+      finalUrl: "https://example.com/video.mp4",
+      filename: "/downloads/video.mp4",
+      fileSize: 2 * 1024 * 1024,
+    };
+
+    assert.deepEqual(bg.decidePendingAction(null, settings, deadline, 0),
+      { action: "drop", reason: "missing" });
+    assert.deepEqual(bg.decidePendingAction({ ...item, state: "complete" }, settings, deadline, 0),
+      { action: "drop", reason: "finished" });
+    assert.deepEqual(bg.decidePendingAction(item, { ...settings, interceptDownloads: false }, deadline, 0),
+      { action: "drop", reason: "not-eligible" });
+    assert.deepEqual(bg.decidePendingAction({ ...item, url: "https://example.com/archive.pdf" }, settings, deadline, 0),
+      { action: "drop", reason: "not-eligible" });
+    assert.deepEqual(bg.decidePendingAction({ ...item, fileSize: 10 }, settings, deadline, 0),
+      { action: "drop", reason: "below-size-threshold" });
+    assert.deepEqual(bg.decidePendingAction({ ...item, filename: "" }, settings, deadline, 0),
+      { action: "wait", reason: "filename" });
+    assert.deepEqual(bg.decidePendingAction({ ...item, filename: "" }, settings, deadline, deadline),
+      { action: "drop", reason: "filename-deadline" });
+    assert.deepEqual(bg.decidePendingAction({ ...item, fileSize: -1 }, settings, deadline, 0),
+      { action: "wait", reason: "size" });
+    assert.deepEqual(bg.decidePendingAction({ ...item, fileSize: -1 }, settings, deadline, deadline),
+      { action: "intercept" });
+    assert.deepEqual(bg.decidePendingAction(item, settings, deadline, 0),
+      { action: "intercept" });
+  });
+});
+
 describe("size-wait interception", () => {
   let chrome;
   let bg;

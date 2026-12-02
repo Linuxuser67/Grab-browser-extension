@@ -186,6 +186,31 @@ async function dropPending(id) {
 const minSizeBytes = (settings) =>
   Math.max(0, settings.minSizeMB | 0) * 1024 * 1024;
 
+function decidePendingAction(item, settings, deadline, now = Date.now()) {
+  if (!item) return { action: "drop", reason: "missing" };
+  if (isDownloadFinished(item.state)) return { action: "drop", reason: "finished" };
+  if (
+    !settings.interceptDownloads ||
+    isSkipped(item.url, settings.skipTypes, item.filename) ||
+    isSkipped(item.finalUrl, settings.skipTypes, item.filename) ||
+    !toGrabUrl(item.url)
+  ) return { action: "drop", reason: "not-eligible" };
+
+  const sizeCapBytes = minSizeBytes(settings);
+  if (item.fileSize >= 0 && item.fileSize < sizeCapBytes) {
+    return { action: "drop", reason: "below-size-threshold" };
+  }
+  if (needsFilenameForSkip(item, settings)) {
+    return now < deadline
+      ? { action: "wait", reason: "filename" }
+      : { action: "drop", reason: "filename-deadline" };
+  }
+  if (sizeCapBytes > 0 && !(item.fileSize >= 0) && now < deadline) {
+    return { action: "wait", reason: "size" };
+  }
+  return { action: "intercept" };
+}
+
 async function decidePending(id) {
   // Acquire the guard before the first await: two interleaved calls (an alarm
   // and a size event arriving together) would otherwise both pass the check
@@ -200,55 +225,26 @@ async function decidePending(id) {
     const settings = await getSettings();
     const items = await chrome.downloads.search({ id });
     const item = items[0];
-    if (!item) {
+    const decision = decidePendingAction(item, settings, deadline, Date.now());
+
+    if (decision.action === "drop") {
       await dropPending(id);
       return;
     }
-    // The download finished or failed while parked (or in the async gap
-    // between deciding to park and persisting the pending state): too late
-    // to hand over — leave the browser copy alone.
-    if (isDownloadFinished(item.state)) {
-      await dropPending(id);
-      return;
-    }
-    // The user may have changed their mind while we waited.
-    if (
-      !settings.interceptDownloads ||
-      isSkipped(item.url, settings.skipTypes, item.filename) ||
-      isSkipped(item.finalUrl, settings.skipTypes, item.filename) ||
-      !toGrabUrl(item.url)
-    ) {
-      await dropPending(id);
-      return;
-    }
-    const sizeCapBytes = minSizeBytes(settings);
-    if (item.fileSize >= 0 && item.fileSize < sizeCapBytes) {
-      // Size is known and below the user's threshold.
-      await dropPending(id);
-      return;
-    }
-    if (needsFilenameForSkip(item, settings)) {
-      if (Date.now() < deadline) {
-        // Keep the browser copy until the filename can be checked.
-        if (!(await parkForSize(item, deadline))) await dropPending(id);
+    if (decision.action === "wait") {
+      if (decision.reason === "filename") {
+        // Keep the browser copy until the server-provided filename can be checked.
       } else {
-        // Unknown type at the deadline: preserve the browser's download.
-        await dropPending(id);
+        // Size is still unknown and the deadline has not passed. The alarm is
+        // only a wakeup; re-park until the required metadata or real deadline.
       }
-      return;
-    }
-    if (sizeCapBytes > 0 && !(item.fileSize >= 0) && Date.now() < deadline) {
-      // Size still unknown but the deadline hasn't passed: this call came
-      // too early (the alarm is only the wakeup). Re-park and wait for the
-      // real deadline instead of intercepting early. Don't drop: parkForSize
-      // refreshes the pending entry.
       if (!(await parkForSize(item, deadline))) await dropPending(id);
       return;
     }
+
     // Unknown size past the deadline: streams rarely report one, and they
-    // belong in Grab (see SIZE_WAIT_MS).
-    // Drop the pending entry AFTER the handoff starts, so a worker death
-    // in between doesn't lose the download silently.
+    // belong in Grab (see SIZE_WAIT_MS). Drop the pending entry AFTER the
+    // handoff starts, so a worker death in between doesn't lose the download.
     await interceptDownload(item);
     await dropPending(id);
   } finally {

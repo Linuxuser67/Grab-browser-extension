@@ -226,6 +226,7 @@ if (typeof module !== "undefined" && module.exports) {
     tabScope,
     isSkipped,
     minSizeBytes,
+    decidePendingAction,
     decidePending,
     parkForSize,
     dropPending,
