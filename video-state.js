@@ -2117,7 +2117,7 @@ function restoreSniffMaps(saved) {
     const kinds = restoreKeyedValues(
       entries.slice(0, MAX_VIDEO_KIND_ENTRIES),
       remainingKinds,
-      (value) => value === "manifest" || value === "media",
+      (value) => isManifestKind(value) || value === "media",
     );
     remainingKinds -= kinds.size;
     return kinds.size ? kinds : null;
