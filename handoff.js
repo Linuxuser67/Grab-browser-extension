@@ -198,16 +198,17 @@ async function fetchGrabHello() {
   };
 }
 
-/// Probe the local HTTP endpoint under one body-inclusive deadline.
-/// With a pairing secret, only a valid HMAC proves the listener is Grab.
-/// Without one, any HTTP response is only a liveness signal; it deliberately
-/// grants no identity guarantee and never authorizes cookie forwarding.
+/// Compare Grab's nonce-bound hello proof with the stored pairing secret.
 async function proofMatches(hello, secret) {
   if (!hello.hasValidProof) return false;
   const expected = await hmacHex(secret, SERVER_CONTEXT, hello.nonce);
   return constantTimeEqual(hello.proof, expected);
 }
 
+/// Probe the local HTTP endpoint under one body-inclusive deadline.
+/// With a pairing secret, only a valid HMAC proves the listener is Grab.
+/// Without one, any HTTP response is only a liveness signal; it deliberately
+/// grants no identity guarantee and never authorizes cookie forwarding.
 async function probeGrab(secret = "") {
   const hello = await fetchGrabHello();
   if (!secret) return true;
