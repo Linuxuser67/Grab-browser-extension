@@ -515,38 +515,47 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     candidates.push({ url, fromDom: false, kind });
   }
 
-  // Discover manifest families per directory. One HLS and one DASH manifest
-  // in the same directory are protocol alternates of one stream; any other
-  // combination stays separate.
+  // Discover manifest families per directory and retained stream identity.
+  // One HLS and one DASH manifest in the same family are protocol alternates;
+  // different query identities must never hide each other just because a CDN
+  // reuses one directory for multiple opaque playback IDs.
   const byFolder = new Map();
   for (const item of candidates) {
     const kind = manifestKind(item.url) || item.kind;
     if (!isManifestKind(kind)) continue;
     const folder = manifestFolderKey(item.url, kind);
     if (!folder) continue;
+    const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
     let bucket = byFolder.get(folder);
-    if (!bucket) {
-      bucket = { hls: new Set(), dash: new Set(), manifest: new Set() };
-      byFolder.set(folder, bucket);
+    if (!bucket) byFolder.set(folder, bucket = new Map());
+    let family = bucket.get(queryIdentity);
+    if (!family) {
+      family = { hls: new Set(), dash: new Set(), manifest: new Set() };
+      bucket.set(queryIdentity, family);
     }
-    bucket[kind].add(videoUrlIdentityKey(item.url, finds, frameId));
+    family[kind].add(videoUrlIdentityKey(item.url, finds, frameId));
   }
 
   const familyFor = new Map();
   const familiesByFolder = new Map();
-  for (const [folder, bucket] of byFolder) {
-    const hls = [...bucket.hls];
-    const dash = [...bucket.dash];
-    const paired = hls.length === 1 && dash.length === 1;
-    const families = new Set();
-    const familyOf = (key, family) => {
-      familyFor.set(`${folder}\u0000${key}`, family);
-      families.add(family);
-    };
-    for (const key of hls) familyOf(key, paired ? hls[0] : key);
-    for (const key of dash) familyOf(key, paired ? hls[0] : key);
-    for (const key of bucket.manifest) familyOf(key, key);
-    familiesByFolder.set(folder, families);
+  for (const [folder, familiesByIdentity] of byFolder) {
+    for (const [queryIdentity, bucket] of familiesByIdentity) {
+      const hls = [...bucket.hls];
+      const dash = [...bucket.dash];
+      const paired = hls.length === 1 && dash.length === 1;
+      const familyIds = new Set();
+      const familyKey = folder + "\\u0000" + queryIdentity;
+      const familyOf = (key, family) => {
+        familyFor.set(familyKey + "\\u0000" + key, family);
+        familyIds.add(family);
+      };
+      for (const key of hls) familyOf(key, paired ? hls[0] : key);
+      for (const key of dash) familyOf(key, paired ? hls[0] : key);
+      for (const key of bucket.manifest) familyOf(key, key);
+      let identities = familiesByFolder.get(folder);
+      if (!identities) familiesByFolder.set(folder, identities = new Map());
+      identities.set(queryIdentity, familyIds);
+    }
   }
 
   const groups = new Map();
@@ -555,8 +564,10 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     let key;
     if (isManifestKind(kind)) {
       const folder = manifestFolderKey(item.url, kind);
+      const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
+      const familyKey = folder ? folder + "\\u0000" + queryIdentity : null;
       key =
-        (folder && familyFor.get(`${folder}\u0000${videoUrlIdentityKey(item.url, finds, frameId)}`)) ||
+        (familyKey && familyFor.get(familyKey + "\\u0000" + videoUrlIdentityKey(item.url, finds, frameId))) ||
         videoUrlIdentityKey(item.url, finds, frameId);
     } else {
       try {
@@ -564,7 +575,8 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
         const slash = p.pathname.lastIndexOf("/");
         const parent = slash > 0 ? p.pathname.slice(0, slash) : "/";
         const siblingFolder = `${p.origin}${parent}`;
-        const families = familiesByFolder.get(siblingFolder);
+        const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
+        const families = familiesByFolder.get(siblingFolder)?.get(queryIdentity);
         key = families && families.size === 1
           ? [...families][0]
           : videoUrlIdentityKey(item.url, finds, frameId);
