@@ -36,7 +36,7 @@ The extension talks to Grab over a local HTTP endpoint (`127.0.0.1:9412`) — no
 
 ## Other AMO fields
 
-- **Icon**: `grab-icon-128.png` (128×128, in this folder)
+- **Icon**: `grab-icon-128.png` (128×128 PNG, transparent background, in this folder)
 - **Screenshots**: `screenshot-1-popup.png`, `screenshot-2-context-menu.png` (1920×1280)
 - **License**: GNU GPLv3 (LICENSE file in repo root — select GPLv3 in AMO)
 - **Support URL**: https://github.com/Linuxuser67/Grab
@@ -60,7 +60,7 @@ no analytics or remote extension service is used.
 ## Checklist
 
 - [ ] Upload `grab-extension-firefox-<tag>.zip` as the new version
-- [ ] Upload `grab-icon-128.png` as custom icon
+- [ ] Upload `grab-icon-128.png` (transparent PNG) as custom icon
 - [ ] Upload both screenshots
 - [ ] Paste Summary + Description + Version notes
 - [ ] Set license to GPLv3, support URL to the GitHub repo
