@@ -546,6 +546,39 @@ function isSegmentLikeVideoUrl(url) {
   }
 }
 
+function sniffedHeader(headers, name) {
+  for (const h of headers || []) {
+    if (h.name && h.name.toLowerCase() === name) return h.value || "";
+  }
+  return "";
+}
+
+/// Return Content-Length only for a whole-object response suitable for a
+/// conservative blob-player fallback. Partial responses are never candidates.
+function wholeVideoMediaSize(details) {
+  if (!details || details.statusCode !== 200) return null;
+  const contentType = sniffedHeader(details.responseHeaders, "content-type")
+    .toLowerCase()
+    .split(";")[0]
+    .trim();
+  const mediaByUrl = classifyStream(details.url, contentType) === "media";
+  const mediaByMime = PROGRESSIVE_VIDEO_MIME_TYPES.has(contentType);
+  if (
+    (!mediaByUrl && !mediaByMime) ||
+    sniffedHeader(details.responseHeaders, "content-range") ||
+    isSegmentLikeVideoUrl(details.url) ||
+    isByteRangeSliceUrl(details.url) ||
+    (!mediaByUrl && isExtensionlessMediaSegmentUrl(details.url))
+  ) return null;
+  const rawLength = sniffedHeader(details.responseHeaders, "content-length");
+  if (!/^\d+$/.test(rawLength)) return null;
+  const length = Number(rawLength);
+  return Number.isSafeInteger(length) && length >= MIN_WHOLE_VIDEO_MEDIA_BYTES
+    ? length
+    : null;
+}
+
+
 
 function boundedVideoTitle(value) {
   if (typeof value !== "string") return "";
