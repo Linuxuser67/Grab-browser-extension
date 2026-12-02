@@ -1919,22 +1919,36 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(accepted.count, 0);
   });
 
-  test("text HLS manifest hints are restricted to secure named playlist endpoints", () => {
+  test("protocol manifest hints are restricted to secure URLs without durable HLS/DASH suffixes", () => {
     const bg = loadBackground(makeChrome());
     assert.equal(
       bg.normalizeManifestHint("https://cdn.example.com/hls/playlist.txt?token=1", "hls"),
       "hls",
     );
     assert.equal(
-      bg.normalizeManifestHint("https://cdn.example.com/master.txt", "hls"),
+      bg.normalizeManifestHint("https://cdn.example.com/api/live?id=1", "hls"),
       "hls",
     );
+    assert.equal(
+      bg.normalizeManifestHint("https://cdn.example.com/api/manifest?id=2", "dash"),
+      "dash",
+    );
+    assert.equal(
+      bg.normalizeManifestHint("https://cdn.example.com/legacy/opaque?id=3", "auto"),
+      "auto",
+    );
+    assert.equal(
+      bg.normalizeManifestHint("https://cdn.example.com/media.mp4?id=3", "dash"),
+      "dash",
+      "response MIME may identify a manifest even when the path looks like a media file",
+    );
     for (const [url, hint] of [
-      ["https://cdn.example.com/notes.txt", "hls"],
-      ["https://cdn.example.com/hls/playlist.m3u8", "hls"],
-      ["http://cdn.example.com/hls/playlist.txt", "hls"],
-      ["https://cdn.example.com/hls/playlist.txt", "dash"],
-      ["https://user:pass@cdn.example.com/hls/playlist.txt", "hls"],
+      ["https://cdn.example.com/hls/master.m3u8", "hls"],
+      ["https://cdn.example.com/dash/manifest.mpd", "dash"],
+      ["http://cdn.example.com/api/live?id=1", "hls"],
+      ["https://user:pass@cdn.example.com/api/live?id=1", "dash"],
+      ["https://cdn.example.com/api/live?id=1", "video"],
+      ["not a URL", "hls"],
     ]) {
       assert.equal(bg.normalizeManifestHint(url, hint), "");
     }
@@ -1961,6 +1975,30 @@ describe("HTTP handoff to Grab", () => {
       post.opts.headers["X-Grab-Token"],
       hmac("grab-client\u0000", post.opts.body),
       "the manifest hint is covered by the normal body MAC",
+    );
+  });
+
+  test("explicit video send signs opaque DASH protocol hints without changing the source URL", async () => {
+    mockPairedGrab();
+    await pair();
+    const url = "https://cdn.example.com/api/playback?id=opaque-dash";
+
+    await bg.explicitSend(url, {
+      tabId: 72,
+      incognito: false,
+      referer: "https://player.example.com/watch",
+      manifestHint: "dash",
+    });
+
+    assert.equal(posts().length, 1);
+    const post = posts()[0];
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.url, url);
+    assert.equal(body.manifest_hint, "dash");
+    assert.equal(
+      post.opts.headers["X-Grab-Token"],
+      hmac("grab-client\u0000", post.opts.body),
+      "the DASH protocol hint is included in the authenticated body MAC",
     );
   });
 

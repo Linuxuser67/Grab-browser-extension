@@ -227,7 +227,7 @@ function menuRowTitle(name, quality) {
 /// Menu model for one detected URL: {url, kind, rows}. `ctx.height` is
 /// the height the player reported for a direct file.
 function buildVideoEntry(url, ctx = {}) {
-  const kind = manifestKind(url) || (ctx.kind === "manifest" ? "manifest" : null);
+  const kind = manifestKind(url) || (isManifestKind(ctx.kind) ? ctx.kind : null);
   const rows = kind
     ? manifestMenuRows(url, ctx.height)
     : [directMenuRow(url, ctx.height)];
@@ -258,7 +258,7 @@ function manifestFolderKey(url, kind) {
     const namedManifest =
       /^(?:hlsplaylist|dashplaylist|master|index|playlist|manifest|stream|dash|chunklist(?:[_-].*)?|prog_index(?:[_-].*)?)(?:[_-][a-z0-9]+)?\.(?:m3u8|m3u|mpd)$/i.test(basename);
     const extensionlessManifest =
-      kind === "manifest" &&
+      isManifestKind(kind) &&
       !/\.[a-z0-9]{2,8}$/i.test(basename);
     if (!namedManifest && !extensionlessManifest) return null;
     const slash = p.pathname.lastIndexOf("/");
@@ -515,38 +515,54 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     candidates.push({ url, fromDom: false, kind });
   }
 
-  // Discover manifest families per directory. One HLS and one DASH manifest
-  // in the same directory are protocol alternates of one stream; any other
-  // combination stays separate.
+  // Discover manifest families per directory and retained stream identity.
+  // One HLS and one DASH manifest in the same family are protocol alternates;
+  // different query identities must never hide each other just because a CDN
+  // reuses one directory for multiple opaque playback IDs.
   const byFolder = new Map();
   for (const item of candidates) {
     const kind = manifestKind(item.url) || item.kind;
     if (!isManifestKind(kind)) continue;
     const folder = manifestFolderKey(item.url, kind);
     if (!folder) continue;
+    const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
     let bucket = byFolder.get(folder);
-    if (!bucket) {
-      bucket = { hls: new Set(), dash: new Set(), manifest: new Set() };
-      byFolder.set(folder, bucket);
+    if (!bucket) byFolder.set(folder, bucket = new Map());
+    let family = bucket.get(queryIdentity);
+    if (!family) {
+      family = { hls: new Set(), dash: new Set(), manifest: new Set() };
+      bucket.set(queryIdentity, family);
     }
-    bucket[kind].add(videoUrlIdentityKey(item.url, finds, frameId));
+    family[kind].add(videoUrlIdentityKey(item.url, finds, frameId));
   }
 
   const familyFor = new Map();
   const familiesByFolder = new Map();
-  for (const [folder, bucket] of byFolder) {
-    const hls = [...bucket.hls];
-    const dash = [...bucket.dash];
-    const paired = hls.length === 1 && dash.length === 1;
-    const families = new Set();
-    const familyOf = (key, family) => {
-      familyFor.set(`${folder}\u0000${key}`, family);
-      families.add(family);
-    };
-    for (const key of hls) familyOf(key, paired ? hls[0] : key);
-    for (const key of dash) familyOf(key, paired ? hls[0] : key);
-    for (const key of bucket.manifest) familyOf(key, key);
-    familiesByFolder.set(folder, families);
+  const allFamiliesByFolder = new Map();
+  for (const [folder, familiesByIdentity] of byFolder) {
+    for (const [queryIdentity, bucket] of familiesByIdentity) {
+      const hls = [...bucket.hls];
+      const dash = [...bucket.dash];
+      const paired = hls.length === 1 && dash.length === 1;
+      const familyIds = new Set();
+      let familiesByUrl = familyFor.get(folder);
+      if (!familiesByUrl) familyFor.set(folder, familiesByUrl = new Map());
+      let urlFamilies = familiesByUrl.get(queryIdentity);
+      if (!urlFamilies) familiesByUrl.set(queryIdentity, urlFamilies = new Map());
+      const familyOf = (key, family) => {
+        urlFamilies.set(key, family);
+        familyIds.add(family);
+      };
+      for (const key of hls) familyOf(key, paired ? hls[0] : key);
+      for (const key of dash) familyOf(key, paired ? hls[0] : key);
+      for (const key of bucket.manifest) familyOf(key, key);
+      let identities = familiesByFolder.get(folder);
+      if (!identities) familiesByFolder.set(folder, identities = new Map());
+      identities.set(queryIdentity, familyIds);
+      let allFamilies = allFamiliesByFolder.get(folder);
+      if (!allFamilies) allFamiliesByFolder.set(folder, allFamilies = new Set());
+      for (const familyId of familyIds) allFamilies.add(familyId);
+    }
   }
 
   const groups = new Map();
@@ -555,16 +571,24 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     let key;
     if (isManifestKind(kind)) {
       const folder = manifestFolderKey(item.url, kind);
-      key =
-        (folder && familyFor.get(`${folder}\u0000${videoUrlIdentityKey(item.url, finds, frameId)}`)) ||
-        videoUrlIdentityKey(item.url, finds, frameId);
+      const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
+      const identity = videoUrlIdentityKey(item.url, finds, frameId);
+      key = familyFor.get(folder)?.get(queryIdentity)?.get(identity) || identity;
     } else {
       try {
         const p = new URL(item.url);
         const slash = p.pathname.lastIndexOf("/");
         const parent = slash > 0 ? p.pathname.slice(0, slash) : "/";
         const siblingFolder = `${p.origin}${parent}`;
-        const families = familiesByFolder.get(siblingFolder);
+        const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
+        const matchingFamilies = familiesByFolder.get(siblingFolder)?.get(queryIdentity);
+        // Preserve the single-family fallback for direct renditions: CDNs often
+        // attach harmless query metadata to the MP4 but not to its manifest.
+        // When several stream families share the folder, require an exact
+        // retained query identity so unrelated videos never collapse.
+        const families = matchingFamilies && matchingFamilies.size === 1
+          ? matchingFamilies
+          : allFamiliesByFolder.get(siblingFolder);
         key = families && families.size === 1
           ? [...families][0]
           : videoUrlIdentityKey(item.url, finds, frameId);
@@ -984,6 +1008,19 @@ async function resolvedVideoUrls(tabId) {
   return (await resolvedVideoCandidates(tabId)).map((candidate) => candidate.url);
 }
 
+/// Return a typed manifest hint only when the URL itself does not identify
+/// HLS/DASH. The app verifies the downloaded body against this authenticated
+/// hint, so the extension never treats MIME metadata as proof of a manifest.
+function manifestHintForHandoff(finds, url, frameId = null) {
+  if (manifestKind(url)) return undefined;
+  const storedKind = detectedKindForUrl(finds, url, frameId);
+  if (storedKind === "hls" || storedKind === "dash") return storedKind;
+  // Older session snapshots stored response-MIME manifests as an untyped
+  // "manifest"; let the app identify HLS vs DASH from the bounded response.
+  if (isTextHlsManifestCandidate(url)) return "hls";
+  return storedKind === "manifest" ? "auto" : undefined;
+}
+
 function detectedKindForUrl(finds, url, frameId = null) {
   if (finds && finds.kindsByFrame instanceof Map) {
     const entries = Number.isInteger(frameId)
@@ -1247,7 +1284,7 @@ function wholeMediaUrlsForFrame(finds, frameId) {
 }
 
 function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMediaSize = null) {
-  if (!fitsGrabUrl(url) || (kind !== "manifest" && kind !== "media")) return false;
+  if (!fitsGrabUrl(url) || (!isManifestKind(kind) && kind !== "media")) return false;
   const f = getOrCreateFinds(tabId);
   pruneExpiredRetiredFrames(f);
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
@@ -1277,7 +1314,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     hasFrameUrlIdentity(f.sniffedByFrame.get(sourceFrame), key, identityForUrl) ||
     hasFrameUrlIdentity(f.mediaByFrame.get(sourceFrame), key, identityForUrl);
 
-  const listMap = kind === "manifest" ? f.sniffedByFrame : f.mediaByFrame;
+  const listMap = isManifestKind(kind) ? f.sniffedByFrame : f.mediaByFrame;
   const urls = setFrame(listMap, sourceFrame);
   changed = upsertFrameUrl(urls, url, key, identityForUrl) || changed;
 
@@ -1318,7 +1355,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     firstSeen.set(key, validLifecycleTime(observedAt));
   }
 
-  const limit = kind === "manifest"
+  const limit = isManifestKind(kind)
     ? MAX_MANIFESTS_PER_FRAME
     : MAX_MEDIA_SNIFFS_PER_FRAME;
   while (urls.length > limit) {
@@ -1335,7 +1372,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
       }
       if (wholeUrls.length === 0) f.wholeMediaByFrame.delete(sourceFrame);
     }
-    const otherList = kind === "manifest" ? f.mediaByFrame.get(sourceFrame) : f.sniffedByFrame.get(sourceFrame);
+    const otherList = isManifestKind(kind) ? f.mediaByFrame.get(sourceFrame) : f.sniffedByFrame.get(sourceFrame);
     const stillPresent = hasFrameUrlIdentity(otherList, removedKey, identityForUrl);
     if (!stillPresent) {
       sequences.delete(removedKey);
@@ -1635,11 +1672,14 @@ async function onSniffedResponse(details) {
     if (added) await persistVideoFinds(details.tabId);
     return;
   }
+  const storedKind = kind === "manifest"
+    ? manifestProtocolHint(details.url, contentType) || "manifest"
+    : kind;
   const changed = noteSniffed(
     details.tabId,
     details.frameId,
     details.url,
-    kind,
+    storedKind,
     observedAt,
     kind === "media" ? wholeVideoMediaSize(details) : null,
   );
@@ -1726,7 +1766,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         incognito: tab && tab.incognito === true,
         referer: tab && tab.url,
         captions,
-        manifestHint: isTextHlsManifestCandidate(url) ? "hls" : undefined,
+        manifestHint: manifestHintForHandoff(
+          tab && tab.id != null ? videoFinds.get(tab.id) : null,
+          url,
+          frameId,
+        ),
         cookieStoreId: tab && tab.cookieStoreId,
       });
     }

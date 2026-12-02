@@ -386,7 +386,7 @@ function normalizeCaptionCandidates(raw) {
 /// Keep the optional manifest hint narrow and tied to its original URL. It is
 /// sent only in the paired, body-authenticated request below.
 function normalizeManifestHint(url, rawHint) {
-  if (rawHint !== "hls") return "";
+  if (rawHint !== "auto" && rawHint !== "hls" && rawHint !== "dash") return "";
   const parsed = parseHttpUrl(url);
   if (
     !parsed ||
@@ -394,8 +394,11 @@ function normalizeManifestHint(url, rawHint) {
     parsed.username ||
     parsed.password
   ) return "";
-  const basename = parsed.pathname.split("/").filter(Boolean).pop() || "";
-  return /^(?:master|playlist|manifest)\.txt$/i.test(basename) ? "hls" : "";
+  // Standard manifest suffixes already carry their protocol; the app only
+  // needs the authenticated hint for opaque, extensionless, or misleading
+  // media-looking URLs whose response MIME identifies the playlist.
+  if (/\.(?:m3u8|m3u|mpd)$/i.test(parsed.pathname)) return "";
+  return rawHint;
 }
 
 function serializeHandoffBody(url, cookies, userAgent, requestMetadata, captions = []) {

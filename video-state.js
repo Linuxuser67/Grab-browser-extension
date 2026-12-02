@@ -176,6 +176,53 @@ function isManifestKind(kind) {
   return kind === "hls" || kind === "dash" || kind === "manifest";
 }
 
+/// Protocol evidence retained from a successful manifest response. URL
+/// suffixes take precedence; MIME-only evidence is kept as a typed kind so
+/// the paired app handoff can request the matching native parser.
+function manifestProtocolHint(url, contentType) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const fromUrl = manifestKind(parsed.toString());
+  if (fromUrl) return fromUrl;
+
+  // Match the same explicit URL hints accepted by the app before relying on
+  // response MIME. This avoids a MIME header contradicting a durable format
+  // query (for example, ?format=m3u8 paired with a generic CDN response type).
+  for (const [rawKey, rawValue] of parsed.searchParams) {
+    const key = rawKey.toLowerCase();
+    if (!["format", "type", "ext", "manifest"].includes(key)) continue;
+    const value = rawValue.toLowerCase();
+    if (
+      value === "m3u8" ||
+      value === "hls" ||
+      value === "application/vnd.apple.mpegurl" ||
+      value === "application/x-mpegurl"
+    ) return "hls";
+    if (value === "mpd" || value === "dash" || value === "application/dash+xml") {
+      return "dash";
+    }
+  }
+
+  const contentTypeValue = String(contentType || "")
+    .toLowerCase()
+    .split(";")[0]
+    .trim();
+  if (contentTypeValue === "application/dash+xml") return "dash";
+  if (
+    contentTypeValue === "application/vnd.apple.mpegurl" ||
+    contentTypeValue === "application/x-mpegurl" ||
+    contentTypeValue === "application/mpegurl" ||
+    contentTypeValue === "audio/x-mpegurl" ||
+    contentTypeValue === "audio/mpegurl"
+  ) return "hls";
+  if (contentTypeValue === "text/plain" && isTextHlsManifestCandidate(url)) return "hls";
+  return null;
+}
+
 function sniffedUrlsForFrame(finds, frameId) {
   if (finds.sniffedByFrame instanceof Map) return finds.sniffedByFrame.get(frameId) || [];
   return frameId === 0 && Array.isArray(finds.sniffed) ? finds.sniffed : [];
@@ -1392,7 +1439,7 @@ function snapshotKindEntries(_frameId, kinds, remaining) {
     if (
       out.length >= remaining ||
       typeof key !== "string" ||
-      (kind !== "manifest" && kind !== "media")
+      (!isManifestKind(kind) && kind !== "media")
     ) continue;
     out.push([key, kind]);
   }
@@ -1614,7 +1661,7 @@ function compactVideoObservations(snapshot, finds) {
     }
   };
   attach(snapshot.kindsFrames, 2, (value) =>
-    value === "manifest" || value === "media");
+    isManifestKind(value) || value === "media");
   attach(snapshot.sniffSequences, 3, (value) =>
     Number.isSafeInteger(value) && value >= 0);
   attach(snapshot.sniffTimes, 4, (value) =>
@@ -1955,7 +2002,7 @@ function expandCompactVideoSnapshot(saved) {
           frameWhole += 1;
         }
       }
-      if (kind === "manifest" || kind === "media") {
+      if (isManifestKind(kind) || kind === "media") {
         if (remainingKinds > 0) {
           setFrame(kinds, frameId).push([key, kind]);
           remainingKinds -= 1;
@@ -2135,7 +2182,7 @@ function restoreSniffMaps(saved) {
     const kinds = restoreKeyedValues(
       entries.slice(0, MAX_VIDEO_KIND_ENTRIES),
       remainingKinds,
-      (value) => value === "manifest" || value === "media",
+      (value) => isManifestKind(value) || value === "media",
     );
     remainingKinds -= kinds.size;
     return kinds.size ? kinds : null;
