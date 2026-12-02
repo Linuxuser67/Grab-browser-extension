@@ -133,7 +133,11 @@ function makeChrome(shared) {
 
   const capture = (name) => ({
     addListener: (fn) => {
-      if (name !== "storage.onChanged" && name !== "permissions.onAdded") {
+      if (
+        name !== "storage.onChanged" &&
+        name !== "permissions.onAdded" &&
+        name !== "menus.onClicked"
+      ) {
         listeners[name] = fn;
         return;
       }
@@ -144,6 +148,9 @@ function makeChrome(shared) {
         : (existing ? [existing] : []);
       handlers.push(fn);
       const dispatch = (...args) => {
+        if (name === "menus.onClicked") {
+          return Promise.all(handlers.map((handler) => handler(...args)));
+        }
         let result;
         for (const handler of handlers) {
           const value = handler(...args);
