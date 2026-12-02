@@ -244,28 +244,30 @@ test("video and cookie permission checks share the canonical queries", async () 
   };
 
   assert.equal(await context.hasVideoAccess(), true);
-  assert.equal(await context.hasCookiePermission(), true);
+  assert.equal(await context.hasCookiePermission(), "granted");
   assert.deepEqual(JSON.parse(JSON.stringify(queries)), [
     { permissions: ["webRequest"], origins: ORIGINS },
     { permissions: ["cookies"], origins: ORIGINS },
   ]);
 });
 
-test("cookie permission callers can distinguish denied from unknown", async () => {
+test("cookie permission API errors remain unknown and fail closed", async () => {
   const { context, chrome } = setup();
   chrome.permissions.contains = async () => {
     throw new Error("permission state unavailable");
   };
 
-  assert.equal(await context.hasCookiePermission(), false);
-  assert.equal(await context.hasCookiePermission(null), null);
+  const status = await context.hasCookiePermission();
+  assert.equal(status, "unknown");
+  assert.equal(context.cookiePermissionAllowsRead(status), false);
 });
 
 test("missing Permissions API preserves cookie-read fallback but disables video access", async () => {
   const { context, chrome } = setup();
   chrome.permissions.contains = undefined;
 
-  assert.equal(await context.hasCookiePermission(), true);
-  assert.equal(await context.hasCookiePermission(null), null);
+  const status = await context.hasCookiePermission();
+  assert.equal(status, "unknown");
+  assert.equal(context.cookiePermissionAllowsRead(status), true);
   assert.equal(await context.hasVideoAccess(), false);
 });

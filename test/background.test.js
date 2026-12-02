@@ -3444,6 +3444,29 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("cookie permission reports granted, denied, or unknown explicitly", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+
+    chrome.permissions = {};
+    assert.equal(await bg.hasCookiePermission(), "unknown");
+    assert.equal(bg.cookiePermissionAllowsRead("unknown"), true,
+      "missing Permissions API retains the legacy cookies.getAll fallback");
+
+    chrome.permissions = { contains: async () => true };
+    assert.equal(await bg.hasCookiePermission(), "granted");
+    assert.equal(bg.cookiePermissionAllowsRead("granted"), true);
+
+    chrome.permissions = { contains: async () => false };
+    assert.equal(await bg.hasCookiePermission(), "denied");
+    assert.equal(bg.cookiePermissionAllowsRead("denied"), false);
+
+    chrome.permissions = { contains: async () => { throw new Error("permission API failed"); } };
+    assert.equal(await bg.hasCookiePermission(), "unknown");
+    assert.equal(bg.cookiePermissionAllowsRead("unknown"), false,
+      "an available but failing Permissions API remains fail-closed");
+  });
+
   test("cookie forwarding requires page access as well as the cookies permission", async () => {
     mockPairedGrab();
     await pair();
