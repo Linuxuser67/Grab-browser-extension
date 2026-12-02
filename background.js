@@ -124,6 +124,8 @@ if (typeof module !== "undefined" && module.exports) {
     dropPending,
     isPending,
     classifyStream,
+    manifestProtocolHint,
+    manifestHintForHandoff,
     captionLanguageFor,
     noteCaption,
     captionCandidatesForFrame,
