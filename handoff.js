@@ -976,6 +976,7 @@ async function explicitSend(url, {
   incognito,
   referer: sourceReferer,
   captions: captionCandidates = [],
+  manifestHint,
   cookieStoreId,
 } = {}) {
   if (!toGrabUrl(url)) return;
@@ -991,6 +992,7 @@ async function explicitSend(url, {
       : {}),
     ...(referer && referer !== url ? { referer } : {}),
     ...(captions.length > 0 ? { captions } : {}),
+    ...(typeof manifestHint === "string" ? { manifestHint } : {}),
   };
   let status = await postToGrabWithRetry(url, ctx);
   if (status === 0 && (await wakeGrabAndWait(url, tabId, incognito, ctx))) {
