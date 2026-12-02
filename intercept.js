@@ -232,12 +232,8 @@ async function decidePending(id) {
       return;
     }
     if (decision.action === "wait") {
-      if (decision.reason === "filename") {
-        // Keep the browser copy until the server-provided filename can be checked.
-      } else {
-        // Size is still unknown and the deadline has not passed. The alarm is
-        // only a wakeup; re-park until the required metadata or real deadline.
-      }
+      // The filename or size is still needed and the deadline has not passed.
+      // Re-park until the required metadata arrives or the real deadline fires.
       if (!(await parkForSize(item, deadline))) await dropPending(id);
       return;
     }
