@@ -526,13 +526,13 @@ if (
     ["loadedmetadata", onLoadedMetadata],
     ["resize", onVideoResize],
   ]);
-  
+
   function wireVideoMediaListeners(root) {
     for (const [eventName, handler] of VIDEO_MEDIA_EVENT_LISTENERS) {
       root.addEventListener(eventName, handler, true);
     }
   }
-  
+
   function wireShadowRoot(sr) {
     if (!sr) return;
     if (!shadowRootsWired.has(sr)) {
