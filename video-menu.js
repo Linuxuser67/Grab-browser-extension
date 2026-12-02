@@ -1751,6 +1751,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         incognito: tab && tab.incognito === true,
         referer: tab && tab.url,
         captions,
+        manifestHint: isTextHlsManifestCandidate(url) ? "hls" : undefined,
         cookieStoreId: tab && tab.cookieStoreId,
       });
     }

@@ -69,6 +69,19 @@ function isAudioOnlyPlaylistUrl(url, contentType = "") {
   }
 }
 
+/// A deliberately narrow candidate gate for HLS playlists exposed as plain text.
+/// The app must still fetch the response and verify its #EXTM3U signature.
+function isTextHlsManifestCandidate(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") return false;
+    const basename = parsed.pathname.split("/").filter(Boolean).pop() || "";
+    return /^(?:master|playlist|manifest)\.txt$/i.test(basename);
+  } catch {
+    return false;
+  }
+}
+
 function classifyStream(url, contentType) {
   const u = String(url || "").toLowerCase();
   if (!/^https?:\/\//i.test(u)) return null;
@@ -88,6 +101,9 @@ function classifyStream(url, contentType) {
     (/^audio\//.test(ct) && ct !== "audio/x-mpegurl" && ct !== "audio/mpegurl")
   ) return null;
   if (/\.(m3u8|m3u|mpd)$/.test(path)) return "manifest";
+  // text/plain is not generally evidence of media. Only the named HLS
+  // endpoints are surfaced, and the body is deliberately not fetched here.
+  if (ct === "text/plain" && isTextHlsManifestCandidate(url)) return "manifest";
   if (
     ct === "application/vnd.apple.mpegurl" ||
     ct === "application/x-mpegurl" ||
