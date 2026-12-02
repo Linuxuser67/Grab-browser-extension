@@ -2971,7 +2971,7 @@ describe("detection wiring", () => {
     assert.ok(saved, "per-tab findings are persisted in session storage");
     assert.equal(saved.version, 3);
     assert.ok(saved.observations[0][1].some(([url, flags, kind]) =>
-      url === "https://cdn.example.com/s/stream.m3u8" && (flags & 1) === 1 && kind === "manifest"));
+      url === "https://cdn.example.com/s/stream.m3u8" && (flags & 1) === 1 && kind === "hls"));
     assert.equal(saved.frames[0][1][0].blobUrl, "blob:https://example.com/uuid");
 
     const restarted = makeChrome(shared);
@@ -6388,7 +6388,7 @@ describe("caption sniffing", () => {
       assert.ok(finds.sniffedByFrame.get(0).includes(url));
       assert.equal(
         finds.kindsByFrame.get(0).get(bg.videoUrlIdentityKey(url, finds, 0)),
-        "manifest",
+        "hls",
       );
       assert.equal(fetches, 0, "the extension only classifies response metadata");
     } finally {
