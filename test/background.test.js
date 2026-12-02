@@ -1934,6 +1934,10 @@ describe("HTTP handoff to Grab", () => {
       "dash",
     );
     assert.equal(
+      bg.normalizeManifestHint("https://cdn.example.com/legacy/opaque?id=3", "auto"),
+      "auto",
+    );
+    assert.equal(
       bg.normalizeManifestHint("https://cdn.example.com/media.mp4?id=3", "dash"),
       "dash",
       "response MIME may identify a manifest even when the path looks like a media file",
