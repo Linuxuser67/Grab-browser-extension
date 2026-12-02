@@ -296,6 +296,16 @@ describe("classifyStream", () => {
       "a durable URL suffix takes precedence over a contradictory response MIME",
     );
     assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/api/stream?format=m3u8", "application/dash+xml"),
+      "hls",
+      "an explicit format query takes precedence over response MIME",
+    );
+    assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/api/stream?type=mpd", "application/vnd.apple.mpegurl"),
+      "dash",
+      "an explicit DASH query takes precedence over response MIME",
+    );
+    assert.equal(
       bg.manifestProtocolHint("https://cdn.example.com/hls/manifest.txt", "text/plain"),
       "hls",
     );
