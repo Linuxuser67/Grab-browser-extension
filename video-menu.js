@@ -2039,6 +2039,10 @@ function requestRescan(tabId, requestedFrameId = 0) {
   rescanTimers.set(key, { retry, reset });
 }
 
+function rememberActiveVideoTab(tabId) {
+  videoUi.activeTabId = tabId;
+}
+
 function onVideoEvent(tabId) {
   if (!videoUi.detectVideosOn) return;
   if (tabId === videoUi.activeTabId) {
@@ -2051,7 +2055,7 @@ function onVideoEvent(tabId) {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const liveActive = tabs && tabs[0] && tabs[0].id;
     if (liveActive == null) return;
-    videoUi.activeTabId = liveActive; // heal the stale cache
+    rememberActiveVideoTab(liveActive); // heal the stale cache
     if (tabId === liveActive) refreshVideoMenu(tabId);
   });
 }
@@ -2361,7 +2365,7 @@ async function onVideoReport(msg, sender) {
 }
 
 chrome.tabs.onActivated.addListener((info) => {
-  videoUi.activeTabId = info.tabId;
+  rememberActiveVideoTab(info.tabId);
   refreshVideoMenu(info.tabId);
 });
 
@@ -2372,7 +2376,7 @@ if (chrome.windows && chrome.windows.onFocusChanged) {
     if (windowId == null || windowId < 0) return; // WINDOW_ID_NONE
     chrome.tabs.query({ active: true, windowId }, (tabs) => {
       if (!tabs || !tabs[0] || tabs[0].id == null) return;
-      videoUi.activeTabId = tabs[0].id;
+      rememberActiveVideoTab(tabs[0].id);
       refreshVideoMenu(videoUi.activeTabId);
     });
   });
@@ -2395,7 +2399,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 // scripts are still injected: ask the active tab to report again.
 chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   if (!tabs || !tabs[0] || tabs[0].id == null) return;
-  videoUi.activeTabId = tabs[0].id;
+  rememberActiveVideoTab(tabs[0].id);
   const sent = chrome.tabs.sendMessage(tabs[0].id, { type: "grab-rescan" });
   ignoreRejection(sent);
 });
