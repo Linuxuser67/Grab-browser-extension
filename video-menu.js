@@ -1843,7 +1843,7 @@ function sameArray(left, right) {
 
 /// Clear only a valid tab's badge, and never erase a handoff warning.
 function clearUnwarnedVideoMenuBadge(tabId) {
-  if (isTabWarned(tabId) !== false) return;
+  if (!tabScope(tabId) || isTabWarned(tabId)) return;
   const result = chrome.action.setBadgeText({ tabId, text: "" });
   ignoreRejection(result);
 }

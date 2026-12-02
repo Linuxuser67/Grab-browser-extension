@@ -225,7 +225,7 @@ async function verifyGrab(secret) {
 
 /// True only for a valid tab whose warning badge is still owned by handoff.
 function isTabWarned(tabId) {
-  return tabScope(tabId) && warnedTabs.has(tabId);
+  return tabScope(tabId) !== null && warnedTabs.has(tabId);
 }
 
 /// Reachability is cached in the send context across the same URL-only
