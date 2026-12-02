@@ -571,6 +571,39 @@ describe("mergeVideoFinds", () => {
     assert.deepEqual(bg.mergeVideoFinds([], [hls, dash], kinds), [hls, dash]);
   });
 
+  test("a direct rendition with an extra query parameter joins one unique manifest family", () => {
+    const direct = "https://cdn.example.com/clip-abc/DASH_720.mp4?source=fallback";
+    const dash = "https://cdn.example.com/clip-abc/DASHPlaylist.mpd";
+    const hls = "https://cdn.example.com/clip-abc/HLSPlaylist.m3u8";
+    assert.deepEqual(
+      bg.mergeVideoFinds(
+        [{ src: direct, blob: false }],
+        [
+          "https://cdn.example.com/clip-abc/DASH_360.mp4",
+          dash,
+          hls,
+        ],
+      ),
+      [hls],
+      "a harmless URL query must not prevent the direct rendition from joining the only stream family",
+    );
+  });
+
+  test("a direct rendition with a different stream ID does not join a multi-family folder", () => {
+    const direct = "https://cdn.example.com/playback/720p.mp4?id=three";
+    const hls = "https://cdn.example.com/playback/master?id=one";
+    const dash = "https://cdn.example.com/playback/manifest?id=two";
+    const kinds = new Map([
+      [bg.videoUrlIdentityKey(hls), "hls"],
+      [bg.videoUrlIdentityKey(dash), "dash"],
+    ]);
+    assert.deepEqual(
+      bg.mergeVideoFinds([{ src: direct, blob: false }], [hls, dash], kinds),
+      [direct, hls, dash],
+      "unknown IDs must remain separate when the directory contains multiple stream families",
+    );
+  });
+
   test("opaque HLS and DASH manifests with the same stream ID remain one family", () => {
     const hls = "https://cdn.example.com/playback/master?id=one";
     const dash = "https://cdn.example.com/playback/manifest?id=one";
