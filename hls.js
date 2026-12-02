@@ -6,7 +6,6 @@ const HLS_INSPECTION_CONTEXT = "grab-inspect-hls\u0000";
 /// Paired HLS inspection is read-only and returns only path keys.
 const HLS_INSPECT_TIMEOUT_MS = 5_000;
 const HLS_INSPECTION_HANDSHAKE_MAX_AGE_MS = 2_000;
-const MAX_HLS_CHILD_KEY_CHARS = 2048;
 const MAX_HLS_INSPECT_RESPONSE_BYTES = 16 * 1024;
 const MAX_HLS_INSPECT_CHILDREN = 256;
 
@@ -421,7 +420,7 @@ function normalizeHlsInspection(result) {
     typeof result.is_master !== "boolean" ||
     !Array.isArray(result.child_keys) ||
     result.child_keys.length > 256 ||
-    !result.child_keys.every((key) => typeof key === "string" && key.length <= MAX_HLS_CHILD_KEY_CHARS)
+    !result.child_keys.every((key) => fitsGrabUrl(key))
   ) return null;
   return { is_master: result.is_master, child_keys: [...result.child_keys] };
 }
