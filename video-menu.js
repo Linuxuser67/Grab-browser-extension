@@ -538,15 +538,16 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
 
   const familyFor = new Map();
   const familiesByFolder = new Map();
+  const allFamiliesByFolder = new Map();
   for (const [folder, familiesByIdentity] of byFolder) {
     for (const [queryIdentity, bucket] of familiesByIdentity) {
       const hls = [...bucket.hls];
       const dash = [...bucket.dash];
       const paired = hls.length === 1 && dash.length === 1;
       const familyIds = new Set();
-      const familyKey = folder + "\u0000" + queryIdentity;
+      const familyKey = folder + "\\u0000" + queryIdentity;
       const familyOf = (key, family) => {
-        familyFor.set(familyKey + "\u0000" + key, family);
+        familyFor.set(familyKey + "\\u0000" + key, family);
         familyIds.add(family);
       };
       for (const key of hls) familyOf(key, paired ? hls[0] : key);
@@ -555,6 +556,9 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
       let identities = familiesByFolder.get(folder);
       if (!identities) familiesByFolder.set(folder, identities = new Map());
       identities.set(queryIdentity, familyIds);
+      let allFamilies = allFamiliesByFolder.get(folder);
+      if (!allFamilies) allFamiliesByFolder.set(folder, allFamilies = new Set());
+      for (const familyId of familyIds) allFamilies.add(familyId);
     }
   }
 
@@ -576,7 +580,14 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
         const parent = slash > 0 ? p.pathname.slice(0, slash) : "/";
         const siblingFolder = `${p.origin}${parent}`;
         const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
-        const families = familiesByFolder.get(siblingFolder)?.get(queryIdentity);
+        const matchingFamilies = familiesByFolder.get(siblingFolder)?.get(queryIdentity);
+        // Preserve the single-family fallback for direct renditions: CDNs often
+        // attach harmless query metadata to the MP4 but not to its manifest.
+        // When several stream families share the folder, require an exact
+        // retained query identity so unrelated videos never collapse.
+        const families = matchingFamilies && matchingFamilies.size === 1
+          ? matchingFamilies
+          : allFamiliesByFolder.get(siblingFolder);
         key = families && families.size === 1
           ? [...families][0]
           : videoUrlIdentityKey(item.url, finds, frameId);
