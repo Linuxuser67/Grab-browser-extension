@@ -335,6 +335,11 @@ describe("classifyStream", () => {
     assert.equal(findings.kindsByFrame.get(0).get(dashKey), "dash");
     assert.equal(current.manifestHintForHandoff(findings, hls, 0), "hls");
     assert.equal(current.manifestHintForHandoff(findings, dash, 0), "dash");
+    const legacy = "https://cdn.example.com/legacy/opaque?id=3";
+    const legacyFindings = {
+      kindsByFrame: new Map([[0, new Map([[current.videoUrlIdentityKey(legacy), "manifest"]])]]),
+    };
+    assert.equal(current.manifestHintForHandoff(legacyFindings, legacy, 0), "auto");
     assert.deepEqual(
       await current.menuVideoCandidatesForFrame(findings, 0),
       [hls, dash],
