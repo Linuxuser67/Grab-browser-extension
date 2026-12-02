@@ -281,6 +281,82 @@ describe("classifyStream", () => {
     bg = loadBackground(makeChrome());
   });
 
+  test("opaque manifest protocol is identified from the response MIME", () => {
+    assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/api/stream?id=1", "application/vnd.apple.mpegurl"),
+      "hls",
+    );
+    assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/api/manifest?id=2", "application/dash+xml"),
+      "dash",
+    );
+    assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/hls/master.m3u8", "application/dash+xml"),
+      "hls",
+      "a durable URL suffix takes precedence over a contradictory response MIME",
+    );
+    assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/hls/manifest.txt", "text/plain"),
+      "hls",
+    );
+    assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/notes.txt", "text/plain"),
+      null,
+      "ordinary text remains unclassified",
+    );
+    assert.equal(
+      bg.manifestProtocolHint("https://cdn.example.com/api/stream?id=3", "application/octet-stream"),
+      null,
+    );
+  });
+
+  test("typed HLS and DASH kinds survive network observation, persistence and handoff selection", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const current = loadBackground(chrome);
+    const tabId = 431;
+    const hls = "https://cdn.example.com/hls/api?id=1";
+    const dash = "https://cdn.example.com/dash/api?id=2";
+    const observe = chrome._listeners["webRequest.onResponseStarted"];
+
+    await observe({
+      tabId, frameId: 0, url: hls, statusCode: 200, timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await observe({
+      tabId, frameId: 0, url: dash, statusCode: 200, timeStamp: 1100,
+      responseHeaders: [{ name: "content-type", value: "application/dash+xml" }],
+    });
+
+    const findings = current._videoFinds.get(tabId);
+    const hlsKey = current.videoUrlIdentityKey(hls, findings, 0);
+    const dashKey = current.videoUrlIdentityKey(dash, findings, 0);
+    assert.equal(findings.kindsByFrame.get(0).get(hlsKey), "hls");
+    assert.equal(findings.kindsByFrame.get(0).get(dashKey), "dash");
+    assert.equal(current.manifestHintForHandoff(findings, hls, 0), "hls");
+    assert.equal(current.manifestHintForHandoff(findings, dash, 0), "dash");
+    assert.deepEqual(
+      await current.menuVideoCandidatesForFrame(findings, 0),
+      [hls, dash],
+      "opaque HLS and DASH resources remain separate menu candidates",
+    );
+
+    await current._persistVideoFinds(tabId);
+    const restarted = loadBackground(makeChrome(shared));
+    await restarted._restoreVideoFinds(tabId);
+    const restored = restarted._videoFinds.get(tabId);
+    assert.ok(restored);
+    assert.equal(
+      restored.kindsByFrame.get(0).get(restarted.videoUrlIdentityKey(hls, restored, 0)),
+      "hls",
+    );
+    assert.equal(
+      restored.kindsByFrame.get(0).get(restarted.videoUrlIdentityKey(dash, restored, 0)),
+      "dash",
+    );
+    assert.equal(restarted.manifestHintForHandoff(restored, dash, 0), "dash");
+  });
+
   test("an extension in the query string is not a media file", () => {
     assert.equal(bg.classifyStream("https://example.com/page?file=a.mp4", ""), null);
     assert.equal(bg.classifyStream("https://example.com/watch?u=x.m3u8#t", ""), null);
