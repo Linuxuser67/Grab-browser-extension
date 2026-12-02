@@ -271,6 +271,7 @@ if (typeof module !== "undefined" && module.exports) {
     preferMasterPlaylists,
     hlsChildPlaylistKeys,
     snapshotVideoFinds,
+    FRAME_MAP_KEYS,
     cookieRetentionPriority,
     limitHandoffCookies,
     fitHandoffBody,

@@ -1793,20 +1793,14 @@ function publishRestoredVideoFinds(tabId, saved, restored) {
   rekeyRestoredVideoMetadata(restored.sniffFirstSeenByFrame, urlsForFrame, saved);
 
   const finds = {
-    frames: restored.frames,
-    sniffedByFrame: restored.sniffedByFrame,
-    mediaByFrame: restored.mediaByFrame,
-    wholeMediaByFrame: restored.wholeMediaByFrame,
-    mediaSizesByFrame: restored.mediaSizesByFrame,
-    captionsByFrame: restored.captionsByFrame,
-    kindsByFrame: restored.kindsByFrame,
-    sniffSequencesByFrame: restored.sniffSequencesByFrame,
-    sniffTimesByFrame: restored.sniffTimesByFrame,
-    sniffFirstSeenByFrame: restored.sniffFirstSeenByFrame,
-    rotatingQueryParamsByFrame: saved.rotatingQueryParamsByFrame instanceof Map
-      ? saved.rotatingQueryParamsByFrame
-      : new Map(),
-    retiredFrames: restored.retiredFrames,
+    ...Object.fromEntries(FRAME_MAP_KEYS.map((key) => [
+      key,
+      key === "rotatingQueryParamsByFrame"
+        ? saved.rotatingQueryParamsByFrame instanceof Map
+          ? saved.rotatingQueryParamsByFrame
+          : new Map()
+        : restored[key],
+    ])),
     sniffSequence: restored.sniffSequence,
     title: typeof saved.title === "string" ? saved.title.slice(0, MAX_VIDEO_TITLE_LENGTH) : "",
   };
