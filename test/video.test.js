@@ -6139,10 +6139,11 @@ describe("warned tabs survive a worker restart", () => {
 });
 
 describe("caption sniffing", () => {
-  const sniff = (chrome, tabId, url, headers = [], frameId = 0, timeStamp = 1000) =>
-    chrome._listeners["webRequest.onResponseStarted"]({
-      tabId, frameId, url, timeStamp, responseHeaders: headers,
-    });
+  const sniff = (
+    chrome, tabId, url, headers = [], frameId = 0, timeStamp = 1000, statusCode = 200,
+  ) => chrome._listeners["webRequest.onResponseStarted"]({
+    tabId, frameId, url, timeStamp, statusCode, responseHeaders: headers,
+  });
   const header = (name, value) => ({ name, value });
 
   test("classifies caption responses without changing manifest or media behavior", () => {
@@ -6210,12 +6211,27 @@ describe("caption sniffing", () => {
     assert.deepEqual(bg.captionCandidatesForFrame(402, 0), []);
   });
 
+  test("non-success text/plain playlist responses are ignored", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    await sniff(
+      chrome,
+      408,
+      "https://cdn.example.com/hls/playlist.txt",
+      [header("content-type", "text/plain")],
+      0,
+      4321,
+      404,
+    );
+    assert.equal(bg._videoFinds.has(408), false);
+  });
+
   test("named text/plain HLS endpoint is queued as a manifest without fetching its body", async () => {
     const originalFetch = globalThis.fetch;
     let fetches = 0;
     globalThis.fetch = async () => {
       fetches += 1;
-      return { ok: true, text: async () => "#EXTM3U\\n" };
+      return { ok: true, text: async () => "#EXTM3U\n" };
     };
     try {
       const chrome = makeChrome();

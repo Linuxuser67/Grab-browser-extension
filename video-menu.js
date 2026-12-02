@@ -1641,6 +1641,8 @@ async function onSniffedResponse(details) {
   const contentType = sniffedHeader(details.responseHeaders, "content-type");
   const kind = classifyStream(details.url, contentType);
   if (kind === null) return;
+  // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
+  if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
   await restoreVideoFinds(details.tabId);
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   // Captions are stored as bounded candidates for the later handoff; they do
