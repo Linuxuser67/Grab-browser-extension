@@ -374,7 +374,11 @@ if (
     // source requests normally arrive. Pause/end remain debounced.
     if (timer) clearTimeout(timer);
     timer = null;
-    report({ lifecycleOverride: "reset", lifecycleSourceOverride: source, lifecycleAtOverride: Date.now() });
+    report({
+      lifecycleOverride: "reset",
+      lifecycleSourceOverride: source,
+      lifecycleAtOverride: Date.now(),
+    });
   }
 
   function onLoadedMetadata(e) {
