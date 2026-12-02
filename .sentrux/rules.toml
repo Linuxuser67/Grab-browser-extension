@@ -1,0 +1,8 @@
+# Architectural checks for JavaScript and CommonJS dependency edges.
+[constraints]
+# New module dependencies must remain acyclic.
+max_cycles = 0
+
+# Keep the existing cohesive classic-script worker layout. Do not turn the
+# optional fan-out heuristic into a requirement to split these worker files.
+no_god_files = false
