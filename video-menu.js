@@ -2036,8 +2036,11 @@ function requestRescan(tabId, requestedFrameId = 0) {
   rescanTimers.set(key, { retry, reset });
 }
 
-function rememberActiveVideoTab(tabId) {
+/// Track the current tab and refresh its menu as one state transition.
+/// Worker startup may defer the refresh until the restored content script reports.
+function activateVideoTab(tabId, { refreshMenu = true } = {}) {
   videoUi.activeTabId = tabId;
+  if (refreshMenu) refreshVideoMenu(tabId);
 }
 
 function onVideoEvent(tabId) {
@@ -2052,8 +2055,8 @@ function onVideoEvent(tabId) {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const liveActive = tabs && tabs[0] && tabs[0].id;
     if (liveActive == null) return;
-    rememberActiveVideoTab(liveActive); // heal the stale cache
-    if (tabId === liveActive) refreshVideoMenu(tabId);
+    // Refresh only when this report belongs to the live active tab.
+    activateVideoTab(liveActive, { refreshMenu: tabId === liveActive });
   });
 }
 
@@ -2396,8 +2399,7 @@ async function onVideoReport(msg, sender) {
 }
 
 chrome.tabs.onActivated.addListener((info) => {
-  rememberActiveVideoTab(info.tabId);
-  refreshVideoMenu(info.tabId);
+  activateVideoTab(info.tabId);
 });
 
 // Switching windows fires no tabs.onActivated: follow the focused window so
@@ -2407,8 +2409,7 @@ if (chrome.windows && chrome.windows.onFocusChanged) {
     if (windowId == null || windowId < 0) return; // WINDOW_ID_NONE
     chrome.tabs.query({ active: true, windowId }, (tabs) => {
       if (!tabs || !tabs[0] || tabs[0].id == null) return;
-      rememberActiveVideoTab(tabs[0].id);
-      refreshVideoMenu(videoUi.activeTabId);
+      activateVideoTab(tabs[0].id);
     });
   });
 }
@@ -2430,7 +2431,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 // scripts are still injected: ask the active tab to report again.
 chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   if (!tabs || !tabs[0] || tabs[0].id == null) return;
-  rememberActiveVideoTab(tabs[0].id);
+  activateVideoTab(tabs[0].id, { refreshMenu: false });
   const sent = chrome.tabs.sendMessage(tabs[0].id, { type: "grab-rescan" });
   ignoreRejection(sent);
 });
