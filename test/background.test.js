@@ -1940,6 +1940,30 @@ describe("HTTP handoff to Grab", () => {
     }
   });
 
+  test("explicit video send signs the typed text-HLS hint into the original URL handoff", async () => {
+    mockPairedGrab();
+    await pair();
+    const url = "https://cdn.example.com/hls/playlist.txt?token=1";
+
+    await bg.explicitSend(url, {
+      tabId: 71,
+      incognito: false,
+      referer: "https://player.example.com/watch",
+      manifestHint: "hls",
+    });
+
+    assert.equal(posts().length, 1);
+    const post = posts()[0];
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.url, url, "the original playlist URL is preserved");
+    assert.equal(body.manifest_hint, "hls");
+    assert.equal(
+      post.opts.headers["X-Grab-Token"],
+      hmac("grab-client\u0000", post.opts.body),
+      "the manifest hint is covered by the normal body MAC",
+    );
+  });
+
   test("caption metadata survives cookie trimming in the bounded handoff body", () => {
     const captions = [{
       url: "https://cdn.example.com/subtitles.en.vtt?sig=1",
