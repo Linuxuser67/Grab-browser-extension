@@ -85,22 +85,11 @@ function toGrabUrl(url) {
   if (delimiter < 0) return null;
   const scheme = url.slice(0, delimiter).toLowerCase();
   if (scheme !== "http" && scheme !== "https") return null;
-  // user:pass@host: Grab refuses credentials in links, and the grab:
-  // URL passes through argv (xdg-open), which other local users can read.
-  // Use the parsed URL for serialization too: raw input may contain tabs
-  // or other characters that WHATWG parsing strips or normalizes.
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (
-    parsed.protocol !== `${scheme}:` ||
-    !parsed.hostname ||
-    parsed.username ||
-    parsed.password
-  ) return null;
+  // Grab refuses credentials in links: the grab:// URL passes through
+  // argv (xdg-open), which other local users can read. Use the parsed URL for
+  // serialization too: WHATWG parsing normalizes tabs and other input.
+  const parsed = parseHttpUrl(url);
+  if (!parsed || parsed.protocol !== `${scheme}:`) return null;
   const destination = parsed.href.slice(parsed.protocol.length + 2);
   return `${GRAB_SCHEME}${scheme}/${destination}`;
 }
@@ -233,6 +222,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     toGrabUrl,
+    parseHttpUrl,
     tabScope,
     isSkipped,
     minSizeBytes,
