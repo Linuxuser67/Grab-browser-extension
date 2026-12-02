@@ -1850,128 +1850,125 @@ function clearUnwarnedVideoMenuBadge(tabId) {
 
 async function doRefreshVideoMenu(tabId) {
   await restoreVideoFinds(tabId);
-  const rebuild = async () => {
-    // Re-read after the awaits above: a refresh queued before the user
-    // disabled detection must not publish stale menu rows or a non-empty
-    // badge after the setting changes.
-    if (!videoUi.detectVideosOn) {
-      await removeContextMenu(VIDEO_PARENT_ID);
-      videoUi.menuUrls = [];
-      videoUi.menuFrames = [];
-      lastMenuSignature = null;
-      lastMenuSignatureTabId = null;
-      persistMenuSnapshot([], []);
-      clearUnwarnedVideoMenuBadge(tabId);
-      return;
-    }
-    // Combine active DOM video sources with network-observed manifests.
-    // Playlist candidates do not require a unique or even discoverable
-    // <video> element; individual element clicks remain frame-scoped below.
-    let candidates = tabId === videoUi.activeTabId ? await resolvedVideoCandidates(tabId) : [];
-    // The setting can change while the manifest checks above are awaiting.
-    if (!videoUi.detectVideosOn) candidates = [];
-    // One entry per video/stream; its rows go straight into the one submenu
-    // (see "Menu rows").
-    const finds = videoFinds.get(tabId);
-    const heights = new Map(
-      domVideosFor(tabId)
-        .filter((v) => v && v.src && v.height > 0)
-        .map((v) => [v.src, v.height]),
-    );
-    const entries = [];
-    for (const candidate of candidates) {
-      entries.push({
-        ...buildVideoEntry(candidate.url, {
-          height: heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url),
-          kind: detectedKindForUrl(finds, candidate.url, candidate.frameId),
-        }),
-        frameId: candidate.frameId,
-      });
-    }
-    const names = uniqueLabels(
-      entries.map((e, i) =>
-        videoName(e.url, i, finds && finds.title, e.kind, videoTitleForUrl(finds, e.url)),
-      ),
-    );
-    // Menu item IDs and labels depend on the visible shape, not URL query
-    // tokens. Live playlists often rotate those tokens on every request; keep
-    // the menu nodes and update only the index-to-URL map in that case.
-    const menuRows = entries.flatMap((entry) =>
-      entry.rows.map((row) => ({ url: row.url, frameId: entry.frameId })),
-    );
-    const menuUrls = menuRows.map((row) => row.url);
-    const menuFrames = menuRows.map((row) => row.frameId);
-    const signature = JSON.stringify([
-      tabId,
-      names,
-      entries.map((entry) => entry.rows.map((row) => row.quality)),
-    ]);
-    if (lastMenuSignatureTabId === tabId && lastMenuSignature === signature) {
-      const currentUrls = videoUi.menuUrls;
-      const currentFrames = videoUi.menuFrames;
-      const urlsChanged = !sameArray(currentUrls, menuUrls);
-      const framesChanged = !sameArray(currentFrames, menuFrames);
-      if (urlsChanged || framesChanged) {
-        videoUi.menuUrls = menuUrls;
-        videoUi.menuFrames = menuFrames;
-        // A worker restart restores both the target URL and its source frame.
-        persistMenuSnapshot(menuUrls, menuFrames);
-      }
-      return;
-    }
-    // Replace the menu only once the replacement is ready: candidate
-    // resolution can await a playlist check, and removing the old menu first
-    // would leave right-click with nothing while it runs.
+  // Re-read after the awaits above: a refresh queued before the user
+  // disabled detection must not publish stale menu rows or a non-empty
+  // badge after the setting changes.
+  if (!videoUi.detectVideosOn) {
     await removeContextMenu(VIDEO_PARENT_ID);
-    videoUi.menuUrls = menuUrls;
-    videoUi.menuFrames = menuFrames;
-    if (entries.length === 0) {
-      lastMenuSignatureTabId = tabId;
-      lastMenuSignature = signature;
-      persistMenuSnapshot([], []);
-      clearUnwarnedVideoMenuBadge(tabId);
-      return;
+    videoUi.menuUrls = [];
+    videoUi.menuFrames = [];
+    lastMenuSignature = null;
+    lastMenuSignatureTabId = null;
+    persistMenuSnapshot([], []);
+    clearUnwarnedVideoMenuBadge(tabId);
+    return;
+  }
+  // Combine active DOM video sources with network-observed manifests.
+  // Playlist candidates do not require a unique or even discoverable
+  // <video> element; individual element clicks remain frame-scoped below.
+  let candidates = tabId === videoUi.activeTabId ? await resolvedVideoCandidates(tabId) : [];
+  // The setting can change while the manifest checks above are awaiting.
+  if (!videoUi.detectVideosOn) candidates = [];
+  // One entry per video/stream; its rows go straight into the one submenu
+  // (see "Menu rows").
+  const finds = videoFinds.get(tabId);
+  const heights = new Map(
+    domVideosFor(tabId)
+      .filter((v) => v && v.src && v.height > 0)
+      .map((v) => [v.src, v.height]),
+  );
+  const entries = [];
+  for (const candidate of candidates) {
+    entries.push({
+      ...buildVideoEntry(candidate.url, {
+        height: heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url),
+        kind: detectedKindForUrl(finds, candidate.url, candidate.frameId),
+      }),
+      frameId: candidate.frameId,
+    });
+  }
+  const names = uniqueLabels(
+    entries.map((e, i) =>
+      videoName(e.url, i, finds && finds.title, e.kind, videoTitleForUrl(finds, e.url)),
+    ),
+  );
+  // Menu item IDs and labels depend on the visible shape, not URL query
+  // tokens. Live playlists often rotate those tokens on every request; keep
+  // the menu nodes and update only the index-to-URL map in that case.
+  const menuRows = entries.flatMap((entry) =>
+    entry.rows.map((row) => ({ url: row.url, frameId: entry.frameId })),
+  );
+  const menuUrls = menuRows.map((row) => row.url);
+  const menuFrames = menuRows.map((row) => row.frameId);
+  const signature = JSON.stringify([
+    tabId,
+    names,
+    entries.map((entry) => entry.rows.map((row) => row.quality)),
+  ]);
+  if (lastMenuSignatureTabId === tabId && lastMenuSignature === signature) {
+    const currentUrls = videoUi.menuUrls;
+    const currentFrames = videoUi.menuFrames;
+    const urlsChanged = !sameArray(currentUrls, menuUrls);
+    const framesChanged = !sameArray(currentFrames, menuFrames);
+    if (urlsChanged || framesChanged) {
+      videoUi.menuUrls = menuUrls;
+      videoUi.menuFrames = menuFrames;
+      // A worker restart restores both the target URL and its source frame.
+      persistMenuSnapshot(menuUrls, menuFrames);
     }
-    const contexts = ["page", "video", "link"];
-    safeMenuCreate({
-      id: VIDEO_PARENT_ID,
-      title: "Videos detected by Grab",
-      contexts,
-    });
-    let menuUrlIndex = 0;
-    entries.forEach((entry, ei) => {
-      if (ei > 0) {
-        safeMenuCreate({
-          id: `${VIDEO_ITEM_PREFIX}sep-${ei}`,
-          parentId: VIDEO_PARENT_ID,
-          type: "separator",
-          contexts,
-        });
-      }
-      for (const row of entry.rows) {
-        // The id is the index into videoUi.menuUrls, so a click resolves
-        // against the latest list even when only the source URL changed.
-        const idx = menuUrlIndex++;
-        safeMenuCreate({
-          id: `${VIDEO_ITEM_PREFIX}${idx}`,
-          parentId: VIDEO_PARENT_ID,
-          title: menuRowTitle(names[ei], row.quality),
-          contexts,
-        });
-      }
-    });
-    // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
-    // suspends the worker; a click after a restart must still resolve.
-    persistMenuSnapshot(videoUi.menuUrls, videoUi.menuFrames);
-    const badged = chrome.action.setBadgeText({
-      tabId,
-      text: String(entries.length),
-    });
-    ignoreRejection(badged);
+    return;
+  }
+  // Replace the menu only once the replacement is ready: candidate
+  // resolution can await a playlist check, and removing the old menu first
+  // would leave right-click with nothing while it runs.
+  await removeContextMenu(VIDEO_PARENT_ID);
+  videoUi.menuUrls = menuUrls;
+  videoUi.menuFrames = menuFrames;
+  if (entries.length === 0) {
     lastMenuSignatureTabId = tabId;
     lastMenuSignature = signature;
-  };
-  await rebuild();
+    persistMenuSnapshot([], []);
+    clearUnwarnedVideoMenuBadge(tabId);
+    return;
+  }
+  const contexts = ["page", "video", "link"];
+  safeMenuCreate({
+    id: VIDEO_PARENT_ID,
+    title: "Videos detected by Grab",
+    contexts,
+  });
+  let menuUrlIndex = 0;
+  entries.forEach((entry, ei) => {
+    if (ei > 0) {
+      safeMenuCreate({
+        id: `${VIDEO_ITEM_PREFIX}sep-${ei}`,
+        parentId: VIDEO_PARENT_ID,
+        type: "separator",
+        contexts,
+      });
+    }
+    for (const row of entry.rows) {
+      // The id is the index into videoUi.menuUrls, so a click resolves
+      // against the latest list even when only the source URL changed.
+      const idx = menuUrlIndex++;
+      safeMenuCreate({
+        id: `${VIDEO_ITEM_PREFIX}${idx}`,
+        parentId: VIDEO_PARENT_ID,
+        title: menuRowTitle(names[ei], row.quality),
+        contexts,
+      });
+    }
+  });
+  // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
+  // suspends the worker; a click after a restart must still resolve.
+  persistMenuSnapshot(videoUi.menuUrls, videoUi.menuFrames);
+  const badged = chrome.action.setBadgeText({
+    tabId,
+    text: String(entries.length),
+  });
+  ignoreRejection(badged);
+  lastMenuSignatureTabId = tabId;
+  lastMenuSignature = signature;
 }
 
 function clearVideoUi(tabId) {
