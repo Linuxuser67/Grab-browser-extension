@@ -1993,7 +1993,7 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(body.manifest_hint, "dash");
     assert.equal(
       post.opts.headers["X-Grab-Token"],
-      hmac("grab-client\\u0000", post.opts.body),
+      hmac("grab-client\u0000", post.opts.body),
       "the DASH protocol hint is included in the authenticated body MAC",
     );
   });
