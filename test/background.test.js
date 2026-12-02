@@ -2340,6 +2340,19 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(tabsCreated().length, 0);
   });
 
+  test("VTT content type takes precedence over an SRT filename extension", () => {
+    const bg = loadBackground(makeChrome());
+    for (const contentType of ["text/vtt", "text/webvtt"]) {
+      const captions = bg.normalizeCaptionCandidates([{
+        url: "https://subs.example.com/a.srt",
+        contentType,
+        language: "en",
+      }]);
+      assert.equal(captions.length, 1);
+      assert.equal(captions[0].format, "vtt", contentType);
+    }
+  });
+
   test("paired video sends forward only valid HTTPS caption candidates and sign them", async () => {
     mockPairedGrab();
     await pair();
