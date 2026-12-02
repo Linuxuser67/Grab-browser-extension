@@ -738,11 +738,7 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
   if (!tabScope(tabId)) return false;
   const entry = normalizeCaptionEntry({ url, contentType, observedAt, language });
   if (!entry) return false;
-  let f = videoFinds.get(tabId);
-  if (!f) {
-    f = createVideoFinds();
-    videoFinds.set(tabId, f);
-  }
+  const f = getOrCreateFinds(tabId);
   if (!(f.captionsByFrame instanceof Map)) f.captionsByFrame = new Map();
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
   let entries = f.captionsByFrame.get(sourceFrame);
