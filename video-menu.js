@@ -2235,7 +2235,7 @@ async function onVideoReport(msg, sender) {
     Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
   const f = getOrCreateFinds(tabId);
   let changed = pruneExpiredRetiredFrames(f);
-  const candidates = normalizeVideoReport(msg.videos, MAX_VIDEO_ITEMS);
+  const candidates = normalizeVideoReport(msg.videos);
   const previousVideos = f.frames.get(frameId) || [];
   const retiredBeforeReport = f.retiredFrames.get(frameId) || null;
   const lifecycle = msg.lifecycle;
