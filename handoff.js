@@ -386,7 +386,7 @@ function normalizeCaptionCandidates(raw) {
 /// Keep the optional manifest hint narrow and tied to its original URL. It is
 /// sent only in the paired, body-authenticated request below.
 function normalizeManifestHint(url, rawHint) {
-  if (rawHint !== "hls" && rawHint !== "dash") return "";
+  if (rawHint !== "auto" && rawHint !== "hls" && rawHint !== "dash") return "";
   const parsed = parseHttpUrl(url);
   if (
     !parsed ||
