@@ -2224,20 +2224,10 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
 });
 
 /// Content-script video reports. Dispatched from the single runtime listener below.
-async function onVideoReport(msg, sender) {
-  if (!msg || msg.type !== "grab-videos-detected") return;
-  if (!videoUi.detectVideosOn) return;
-  const tabId = sender && sender.tab && sender.tab.id;
-  if (tabId == null || tabId < 0) return;
-  await restoreVideoFinds(tabId);
-  const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
-  const frameId =
-    Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
-  const f = getOrCreateFinds(tabId);
-  let changed = pruneExpiredRetiredFrames(f);
+function classifyVideoReport(msg, finds, frameId) {
   const candidates = normalizeVideoReport(msg.videos);
-  const previousVideos = f.frames.get(frameId) || [];
-  const retiredBeforeReport = f.retiredFrames.get(frameId) || null;
+  const previousVideos = finds.frames.get(frameId) || [];
+  const retiredBeforeReport = finds.retiredFrames.get(frameId) || null;
   const lifecycle = msg.lifecycle;
   const lifecycleSource = validLifecycleSource(msg.lifecycleSource);
   const previousVideoSources = previousVideos.map((video) => {
@@ -2272,32 +2262,57 @@ async function onVideoReport(msg, sender) {
     candidates[0].blob === true &&
     validBlobUrl(candidates[0].blobUrl) === lifecycleSource;
 
+  return {
+    candidates,
+    previousVideos,
+    retiredBeforeReport,
+    lifecycle,
+    lifecycleSource,
+    replaceFrame,
+    previousSoleBlobSource,
+    coalescedSameBlobResume,
+  };
+}
+
+function applyVideoReportState(finds, frameId, msg, classified) {
+  const {
+    candidates,
+    previousVideos,
+    retiredBeforeReport,
+    lifecycle,
+    lifecycleSource,
+    replaceFrame,
+    previousSoleBlobSource,
+    coalescedSameBlobResume,
+  } = classified;
+  let changed = false;
+
   if (candidates.length > 0) {
     // Bound frame state before accepting reports. Preserve the top frame when
     // replacing an older entry because its title tracks SPA navigation.
-    const tracked = trackedFrameIds(f);
+    const tracked = trackedFrameIds(finds);
     if (!tracked.has(frameId) && tracked.size >= MAX_VIDEO_FRAMES) {
-      if (evictOldestFrame(f, frameId)) changed = true;
+      if (evictOldestFrame(finds, frameId)) changed = true;
     }
-    const otherVideoCount = countFrameVideos(f, frameId);
+    const otherVideoCount = countFrameVideos(finds, frameId);
     const overflow = otherVideoCount + candidates.length - MAX_VIDEO_ITEMS;
     if (overflow > 0) {
-      const freed = freeVideoSlots(f, frameId, overflow);
+      const freed = freeVideoSlots(finds, frameId, overflow);
       if (freed > 0) changed = true;
     }
-    const currentOtherVideoCount = countFrameVideos(f, frameId);
+    const currentOtherVideoCount = countFrameVideos(finds, frameId);
     const allowance = Math.max(0, MAX_VIDEO_ITEMS - currentOtherVideoCount);
     const videos = candidates.slice(0, allowance);
 
     if (videos.length > 0) {
       if (retiredBeforeReport && (!replaceFrame || coalescedSameBlobResume)) {
-        if (resumeRetiredFrame(f, frameId, videos)) changed = true;
+        if (resumeRetiredFrame(finds, frameId, videos)) changed = true;
       }
-      f.frames.set(frameId, videos);
+      finds.frames.set(frameId, videos);
       changed = true;
     }
   } else if (replaceFrame) {
-    f.frames.delete(frameId);
+    finds.frames.delete(frameId);
     changed = true;
   }
 
@@ -2308,7 +2323,7 @@ async function onVideoReport(msg, sender) {
       (retiredBeforeReport && retiredBeforeReport.source) ||
       null;
     const retiredChanged = recordRetiredFrame(
-      f,
+      finds,
       frameId,
       retirementSource,
       previousVideos,
@@ -2328,7 +2343,7 @@ async function onVideoReport(msg, sender) {
         validBlobUrl(video.blobUrl) === lifecycleSource
       )
     ) {
-      if (resumeRetiredFrame(f, frameId, candidates)) changed = true;
+      if (resumeRetiredFrame(finds, frameId, candidates)) changed = true;
     }
   }
 
@@ -2336,22 +2351,41 @@ async function onVideoReport(msg, sender) {
     candidates.length > 0 &&
     !replaceFrame &&
     retiredBeforeReport &&
-    resumeRetiredFrame(f, frameId, candidates)
+    resumeRetiredFrame(finds, frameId, candidates)
   ) {
     changed = true;
   }
+  return changed;
+}
 
-  // The video's own title for menu labels.
-  // The top frame's title follows the page (SPAs change it without a
-  // navigation); a subframe only fills a gap.
+function updateVideoReportTitle(finds, frameId, msg) {
+  // The video's own title for menu labels. The top frame tracks SPA title
+  // changes; a subframe only fills a gap.
   if (
-    typeof msg.title === "string" &&
-    msg.title &&
-    (frameId === 0 || !f.title)
-  ) {
-    f.title = msg.title.slice(0, MAX_VIDEO_TITLE_LENGTH);
-    changed = true;
-  }
+    typeof msg.title !== "string" ||
+    !msg.title ||
+    (frameId !== 0 && finds.title)
+  ) return false;
+  finds.title = msg.title.slice(0, MAX_VIDEO_TITLE_LENGTH);
+  return true;
+}
+
+/// Content-script video reports. Dispatched from the single runtime listener below.
+async function onVideoReport(msg, sender) {
+  if (!msg || msg.type !== "grab-videos-detected") return;
+  if (!videoUi.detectVideosOn) return;
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId == null || tabId < 0) return;
+  await restoreVideoFinds(tabId);
+  const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
+  const frameId =
+    Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
+  const finds = getOrCreateFinds(tabId);
+  let changed = pruneExpiredRetiredFrames(finds);
+  const classified = classifyVideoReport(msg, finds, frameId);
+  if (applyVideoReportState(finds, frameId, msg, classified)) changed = true;
+  if (updateVideoReportTitle(finds, frameId, msg)) changed = true;
+
   // Skip the menu rebuild when nothing changed: a page with many iframes
   // would otherwise rebuild the menu once per frame on every load.
   if (changed) {
