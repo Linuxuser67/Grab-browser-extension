@@ -2469,21 +2469,7 @@ describe("detection wiring", () => {
         blobUrl: "blob:https://example.com/player-identity",
       },
     ];
-    const frameMapKeys = [
-      "frames",
-      "sniffedByFrame",
-      "mediaByFrame",
-      "wholeMediaByFrame",
-      "mediaSizesByFrame",
-      "captionsByFrame",
-      "kindsByFrame",
-      "sniffSequencesByFrame",
-      "sniffTimesByFrame",
-      "sniffFirstSeenByFrame",
-      "rotatingQueryParamsByFrame",
-      "retiredFrames",
-    ];
-    const finds = Object.fromEntries(frameMapKeys.map((key) => [key, new Map()]));
+    const finds = Object.fromEntries(bg.FRAME_MAP_KEYS.map((key) => [key, new Map()]));
     finds.frames.set(0, entries);
     finds.sniffSequence = 0;
     finds.title = "source validation";
@@ -2517,7 +2503,11 @@ describe("detection wiring", () => {
       title: "restore validation",
     });
     await bg._restoreVideoFinds(tabId);
-    const restored = bg._videoFinds.get(tabId).frames.get(0);
+    const restoredFinds = bg._videoFinds.get(tabId);
+    for (const key of bg.FRAME_MAP_KEYS) {
+      assert.ok(restoredFinds[key] instanceof Map, `restored ${key} is a Map`);
+    }
+    const restored = restoredFinds.frames.get(0);
     assert.deepEqual(
       restored.map((video) => video.src),
       [
