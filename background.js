@@ -246,6 +246,8 @@ if (typeof module !== "undefined" && module.exports) {
     registerSniffer,
     syncVideoScript,
     hasVideoAccess,
+    hasCookiePermission,
+    cookiePermissionAllowsRead,
     VIDEO_SCRIPT_ID,
     warnedTabsReady,
     mergeVideoFinds,

@@ -98,24 +98,30 @@ async function hasVideoAccess() {
   }
 }
 
-/// Cookie permission has one compatibility exception: if the Permissions API
-/// is absent, let cookies.getAll decide. On API errors, callers choose whether
-/// an unknown state should be shown as false (handoff) or null (Options UI).
-async function hasCookiePermission(unknownResult = false) {
-  if (typeof chrome.permissions?.contains !== "function") {
-    return unknownResult === null ? null : true;
-  }
+/// Cookie access is a tri-state result. Older browsers without the
+/// Permissions API report unknown; handoff may still let cookies.getAll decide,
+/// while Options displays the permission state as unavailable.
+async function hasCookiePermission() {
+  if (typeof chrome.permissions?.contains !== "function") return "unknown";
   try {
-    return await chrome.permissions.contains({
+    const granted = await chrome.permissions.contains({
       permissions: ["cookies"],
       origins: SHARED_PAGE_ORIGINS,
     });
+    return granted ? "granted" : "denied";
   } catch {
-    return unknownResult;
+    return "unknown";
   }
+}
+
+/// Preserve the legacy-browser compatibility path: if the Permissions API
+/// does not exist, let cookies.getAll decide. An API error remains fail-closed.
+function cookiePermissionAllowsRead(status) {
+  return status === "granted" ||
+    (status === "unknown" && typeof chrome.permissions?.contains !== "function");
 }
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, utf8Bytes, parseHttpUrl };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl };
 }

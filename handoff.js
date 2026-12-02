@@ -457,7 +457,7 @@ async function resolveHandoffCookies(url, ctx, secret) {
     ctx.preparedCookies = undefined;
     return [];
   }
-  if (!(await hasCookiePermission())) {
+  if (!cookiePermissionAllowsRead(await hasCookiePermission())) {
     // Pairing alone is not enough: cookie forwarding also needs permission.
     ctx.cookieWarning = COOKIE_WARNINGS.permission;
     return [];
@@ -701,7 +701,7 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
     // Do not query the optional Cookies permission or resolve a cookie store
     // when forwarding is disabled. These checks are only needed for a cookie
     // snapshot; the URL-only wake still proceeds.
-    if (!(await hasCookiePermission())) {
+    if (!cookiePermissionAllowsRead(await hasCookiePermission())) {
       ctx.cookieWarning = COOKIE_WARNINGS.permission;
     } else {
       try {

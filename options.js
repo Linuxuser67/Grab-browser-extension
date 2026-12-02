@@ -11,10 +11,9 @@ const forwardCookiesEl = document.getElementById("forwardCookies");
 const forwardCookiesStatusEl = document.getElementById("forwardCookiesStatus");
 
 const COOKIE_ACCESS_STATUS_MESSAGES = new Map([
-  [true, "Cookie access is granted."],
-  [false, "Cookie access is not granted, so handoffs are URL-only."],
-  [null, "Cookie permission status is unavailable."],
-  [undefined, "Cookie permission status is unavailable."],
+  ["granted", "Cookie access is granted."],
+  ["denied", "Cookie access is not granted, so handoffs are URL-only."],
+  ["unknown", "Cookie permission status is unavailable."],
 ]);
 
 let pairingStatusRevision = 0;
@@ -40,7 +39,7 @@ function isCurrentPairingOperation(revision, code) {
 
 /// The background worker runs the same nonce/HMAC handshake used before a
 /// paired handoff. A saved or well-formed code alone is never "Verified".
-async function verifySavedPairing(code, cookieAccessGranted, revision) {
+async function verifySavedPairing(code, cookieAccessStatus, revision) {
   let reply;
   try {
     reply = await chrome.runtime.sendMessage({ type: "grab-status" });
@@ -74,7 +73,7 @@ async function verifySavedPairing(code, cookieAccessGranted, revision) {
     const forwardCookies = await loadForwardCookies();
     if (!isCurrentPairingOperation(revision, code)) return;
     const cookieStatus = forwardCookies
-      ? COOKIE_ACCESS_STATUS_MESSAGES.get(cookieAccessGranted)
+      ? COOKIE_ACCESS_STATUS_MESSAGES.get(cookieAccessStatus) ?? "Cookie permission status is unavailable."
       : "Cookie forwarding is off, so handoffs stay URL-only.";
     showPairingStatus(`Verified — Grab recognizes this code. ${cookieStatus}`);
   } else if (reply && reply.state === "unverified") {
@@ -116,9 +115,9 @@ async function loadPairing() {
   }
 
   showPairingStatus("Saved; verifying with Grab…");
-  const cookieAccessGranted = await hasCookiePermission(null);
+  const cookieAccessStatus = await hasCookiePermission();
   if (!isCurrentPairingOperation(revision, code)) return;
-  await verifySavedPairing(code, cookieAccessGranted, revision);
+  await verifySavedPairing(code, cookieAccessStatus, revision);
 }
 
 /// Save a code (or unpair when empty), request optional cookie access, then
@@ -167,8 +166,8 @@ async function savePairing() {
   }
   if (!isCurrentPairingOperation(revision, code)) return;
 
-  const cookieAccessGranted = await hasCookiePermission(null);
-  await verifySavedPairing(code, cookieAccessGranted, revision);
+  const cookieAccessStatus = await hasCookiePermission();
+  await verifySavedPairing(code, cookieAccessStatus, revision);
 }
 
 pairingEl.addEventListener("input", () => {
