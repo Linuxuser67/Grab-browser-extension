@@ -74,7 +74,11 @@ function isAudioOnlyPlaylistUrl(url, contentType = "") {
 function isTextHlsManifestCandidate(url) {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== "https:") return false;
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password
+    ) return false;
     const basename = parsed.pathname.split("/").filter(Boolean).pop() || "";
     return /^(?:master|playlist|manifest)\.txt$/i.test(basename);
   } catch {

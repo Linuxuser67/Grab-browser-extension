@@ -6157,6 +6157,7 @@ describe("caption sniffing", () => {
       ["https://cdn.example.com/hls/playlist.txt", "text/plain", "manifest"],
       ["https://cdn.example.com/hls/Master.txt?token=1", "text/plain; charset=utf-8", "manifest"],
       ["http://cdn.example.com/hls/playlist.txt", "text/plain", null],
+      ["https://user:pass@cdn.example.com/hls/playlist.txt", "text/plain", null],
       ["https://cdn.example.com/hls/stream.txt", "text/plain", null],
       ["https://cdn.example.com/notes", "text/plain", null],
       ["https://cdn.example.com/page?file=captions.vtt", "", null],
