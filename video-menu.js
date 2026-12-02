@@ -544,9 +544,9 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
       const dash = [...bucket.dash];
       const paired = hls.length === 1 && dash.length === 1;
       const familyIds = new Set();
-      const familyKey = folder + "\\u0000" + queryIdentity;
+      const familyKey = folder + "\u0000" + queryIdentity;
       const familyOf = (key, family) => {
-        familyFor.set(familyKey + "\\u0000" + key, family);
+        familyFor.set(familyKey + "\u0000" + key, family);
         familyIds.add(family);
       };
       for (const key of hls) familyOf(key, paired ? hls[0] : key);
@@ -565,9 +565,9 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     if (isManifestKind(kind)) {
       const folder = manifestFolderKey(item.url, kind);
       const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
-      const familyKey = folder ? folder + "\\u0000" + queryIdentity : null;
+      const familyKey = folder ? folder + "\u0000" + queryIdentity : null;
       key =
-        (familyKey && familyFor.get(familyKey + "\\u0000" + videoUrlIdentityKey(item.url, finds, frameId))) ||
+        (familyKey && familyFor.get(familyKey + "\u0000" + videoUrlIdentityKey(item.url, finds, frameId))) ||
         videoUrlIdentityKey(item.url, finds, frameId);
     } else {
       try {
