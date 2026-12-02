@@ -130,6 +130,7 @@ if (typeof module !== "undefined" && module.exports) {
     captionCandidatesForStream,
     nearestCaptionAnchor,
     normalizeCaptionCandidates,
+    normalizeManifestHint,
     MAX_CAPTIONS_PER_FRAME,
     MAX_CAPTIONS_PER_TAB,
     videoName,

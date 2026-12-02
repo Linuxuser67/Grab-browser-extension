@@ -383,6 +383,21 @@ function normalizeCaptionCandidates(raw) {
   return captions;
 }
 
+/// Keep the optional manifest hint narrow and tied to its original URL. It is
+/// sent only in the paired, body-authenticated request below.
+function normalizeManifestHint(url, rawHint) {
+  if (rawHint !== "hls") return "";
+  const parsed = parseHttpUrl(url);
+  if (
+    !parsed ||
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password
+  ) return "";
+  const basename = parsed.pathname.split("/").filter(Boolean).pop() || "";
+  return /^(?:master|playlist|manifest)\.txt$/i.test(basename) ? "hls" : "";
+}
+
 function serializeHandoffBody(url, cookies, userAgent, requestMetadata, captions = []) {
   return JSON.stringify({
     url,
@@ -626,9 +641,11 @@ async function postToGrab(url, ctx = {}) {
     // Source-page context is sent only over the paired, authenticated handoff.
     // Unpaired explicit sends intentionally remain URL-only.
     const referer = secret ? normalizeReferer(ctx.referer) : undefined;
+    const manifestHint = secret ? normalizeManifestHint(url, ctx.manifestHint) : "";
     // Retrying postToGrab creates a new timestamp/nonce pair for each POST.
     const requestMetadata = {
       ...(referer ? { referer } : {}),
+      ...(manifestHint ? { manifest_hint: manifestHint } : {}),
       ...(secret
         ? {
             timestamp_ms: Date.now(),
@@ -964,6 +981,7 @@ async function explicitSend(url, {
   incognito,
   referer: sourceReferer,
   captions: captionCandidates = [],
+  manifestHint,
   cookieStoreId,
 } = {}) {
   if (!toGrabUrl(url)) return;
@@ -979,6 +997,7 @@ async function explicitSend(url, {
       : {}),
     ...(referer && referer !== url ? { referer } : {}),
     ...(captions.length > 0 ? { captions } : {}),
+    ...(typeof manifestHint === "string" ? { manifestHint } : {}),
   };
   let status = await postToGrabWithRetry(url, ctx);
   if (status === 0 && (await wakeGrabAndWait(url, tabId, incognito, ctx))) {

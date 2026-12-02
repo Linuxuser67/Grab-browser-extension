@@ -1919,6 +1919,51 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(accepted.count, 0);
   });
 
+  test("text HLS manifest hints are restricted to secure named playlist endpoints", () => {
+    const bg = loadBackground(makeChrome());
+    assert.equal(
+      bg.normalizeManifestHint("https://cdn.example.com/hls/playlist.txt?token=1", "hls"),
+      "hls",
+    );
+    assert.equal(
+      bg.normalizeManifestHint("https://cdn.example.com/master.txt", "hls"),
+      "hls",
+    );
+    for (const [url, hint] of [
+      ["https://cdn.example.com/notes.txt", "hls"],
+      ["https://cdn.example.com/hls/playlist.m3u8", "hls"],
+      ["http://cdn.example.com/hls/playlist.txt", "hls"],
+      ["https://cdn.example.com/hls/playlist.txt", "dash"],
+      ["https://user:pass@cdn.example.com/hls/playlist.txt", "hls"],
+    ]) {
+      assert.equal(bg.normalizeManifestHint(url, hint), "");
+    }
+  });
+
+  test("explicit video send signs the typed text-HLS hint into the original URL handoff", async () => {
+    mockPairedGrab();
+    await pair();
+    const url = "https://cdn.example.com/hls/playlist.txt?token=1";
+
+    await bg.explicitSend(url, {
+      tabId: 71,
+      incognito: false,
+      referer: "https://player.example.com/watch",
+      manifestHint: "hls",
+    });
+
+    assert.equal(posts().length, 1);
+    const post = posts()[0];
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.url, url, "the original playlist URL is preserved");
+    assert.equal(body.manifest_hint, "hls");
+    assert.equal(
+      post.opts.headers["X-Grab-Token"],
+      hmac("grab-client\u0000", post.opts.body),
+      "the manifest hint is covered by the normal body MAC",
+    );
+  });
+
   test("caption metadata survives cookie trimming in the bounded handoff body", () => {
     const captions = [{
       url: "https://cdn.example.com/subtitles.en.vtt?sig=1",
@@ -1935,12 +1980,13 @@ describe("HTTP handoff to Grab", () => {
       "https://cdn.example.com/video.m3u8",
       cookies,
       navigator.userAgent,
-      { timestamp_ms: 1, nonce: "a".repeat(32) },
+      { timestamp_ms: 1, nonce: "a".repeat(32), manifest_hint: "hls" },
       captions,
     );
     assert.ok(fitted, "cookie trimming should make room without dropping captions");
     assert.ok(Buffer.byteLength(fitted.body) <= 32 * 1024);
     assert.deepEqual(JSON.parse(fitted.body).captions, captions);
+    assert.equal(JSON.parse(fitted.body).manifest_hint, "hls");
     assert.ok(fitted.count < cookies.length, "lower-priority cookies are trimmed first");
   });
 

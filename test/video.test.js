@@ -6139,10 +6139,11 @@ describe("warned tabs survive a worker restart", () => {
 });
 
 describe("caption sniffing", () => {
-  const sniff = (chrome, tabId, url, headers = [], frameId = 0, timeStamp = 1000) =>
-    chrome._listeners["webRequest.onResponseStarted"]({
-      tabId, frameId, url, timeStamp, responseHeaders: headers,
-    });
+  const sniff = (
+    chrome, tabId, url, headers = [], frameId = 0, timeStamp = 1000, statusCode = 200,
+  ) => chrome._listeners["webRequest.onResponseStarted"]({
+    tabId, frameId, url, timeStamp, statusCode, responseHeaders: headers,
+  });
   const header = (name, value) => ({ name, value });
 
   test("classifies caption responses without changing manifest or media behavior", () => {
@@ -6154,6 +6155,11 @@ describe("caption sniffing", () => {
       ["https://cdn.example.com/captions.en.vtt?token=1", "text/plain", "caption"],
       ["https://cdn.example.com/captions.en.vtt", "", "caption"],
       ["https://cdn.example.com/notes.txt", "text/plain", null],
+      ["https://cdn.example.com/hls/playlist.txt", "text/plain", "manifest"],
+      ["https://cdn.example.com/hls/Master.txt?token=1", "text/plain; charset=utf-8", "manifest"],
+      ["http://cdn.example.com/hls/playlist.txt", "text/plain", null],
+      ["https://user:pass@cdn.example.com/hls/playlist.txt", "text/plain", null],
+      ["https://cdn.example.com/hls/stream.txt", "text/plain", null],
       ["https://cdn.example.com/notes", "text/plain", null],
       ["https://cdn.example.com/page?file=captions.vtt", "", null],
       ["https://cdn.example.com/live/master.m3u8", "text/plain", "manifest"],
@@ -6203,6 +6209,47 @@ describe("caption sniffing", () => {
     ]);
     assert.equal(bg._videoFinds.has(402), false);
     assert.deepEqual(bg.captionCandidatesForFrame(402, 0), []);
+  });
+
+  test("non-success text/plain playlist responses are ignored", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    await sniff(
+      chrome,
+      408,
+      "https://cdn.example.com/hls/playlist.txt",
+      [header("content-type", "text/plain")],
+      0,
+      4321,
+      404,
+    );
+    assert.equal(bg._videoFinds.has(408), false);
+  });
+
+  test("named text/plain HLS endpoint is queued as a manifest without fetching its body", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetches = 0;
+    globalThis.fetch = async () => {
+      fetches += 1;
+      return { ok: true, text: async () => "#EXTM3U\n" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 407;
+      const url = "https://cdn.example.com/hls/playlist.txt?token=1";
+      await sniff(chrome, tabId, url, [header("content-type", "text/plain")], 0, 4321);
+      const finds = bg._videoFinds.get(tabId);
+      assert.ok(finds, "candidate is retained as a detected stream");
+      assert.ok(finds.sniffedByFrame.get(0).includes(url));
+      assert.equal(
+        finds.kindsByFrame.get(0).get(bg.videoUrlIdentityKey(url, finds, 0)),
+        "manifest",
+      );
+      assert.equal(fetches, 0, "the extension only classifies response metadata");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test("per-frame and per-tab caps evict the oldest candidates", async () => {
