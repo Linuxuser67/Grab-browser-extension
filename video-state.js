@@ -144,6 +144,28 @@ function isManifestKind(kind) {
   return kind === "hls" || kind === "dash" || kind === "manifest";
 }
 
+/// Protocol evidence retained from a successful manifest response. URL
+/// suffixes take precedence; MIME-only evidence is kept as a typed kind so
+/// the paired app handoff can request the matching native parser.
+function manifestProtocolHint(url, contentType) {
+  const fromUrl = manifestKind(url);
+  if (fromUrl) return fromUrl;
+  const contentTypeValue = String(contentType || "")
+    .toLowerCase()
+    .split(";")[0]
+    .trim();
+  if (contentTypeValue === "application/dash+xml") return "dash";
+  if (
+    contentTypeValue === "application/vnd.apple.mpegurl" ||
+    contentTypeValue === "application/x-mpegurl" ||
+    contentTypeValue === "application/mpegurl" ||
+    contentTypeValue === "audio/x-mpegurl" ||
+    contentTypeValue === "audio/mpegurl"
+  ) return "hls";
+  if (contentTypeValue === "text/plain" && isTextHlsManifestCandidate(url)) return "hls";
+  return null;
+}
+
 function sniffedUrlsForFrame(finds, frameId) {
   if (finds.sniffedByFrame instanceof Map) return finds.sniffedByFrame.get(frameId) || [];
   return frameId === 0 && Array.isArray(finds.sniffed) ? finds.sniffed : [];
@@ -1327,7 +1349,7 @@ function snapshotKindEntries(_frameId, kinds, remaining) {
     if (
       out.length >= remaining ||
       typeof key !== "string" ||
-      (kind !== "manifest" && kind !== "media")
+      (!isManifestKind(kind) && kind !== "media")
     ) continue;
     out.push([key, kind]);
   }
@@ -1890,7 +1912,7 @@ function expandCompactVideoSnapshot(saved) {
           frameWhole += 1;
         }
       }
-      if (kind === "manifest" || kind === "media") {
+      if (isManifestKind(kind) || kind === "media") {
         if (remainingKinds > 0) {
           setFrame(kinds, frameId).push([key, kind]);
           remainingKinds -= 1;
