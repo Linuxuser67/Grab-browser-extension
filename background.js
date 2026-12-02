@@ -131,12 +131,11 @@ function updateTab(tabId, url) {
 
 /// Keep URL and body limits aligned with Grab's server-side validation.
 /// The body limit is measured as UTF-8 bytes over the exact JSON string sent.
-const MAX_GRAB_URL_BYTES = 2048;
 // Bound menu creation and per-tab DOM snapshots while retaining many videos.
 const MAX_VIDEO_ITEMS = 50;
 /// Grab rejects longer URLs (HTTP 414), so they are never worth tracking.
 const fitsGrabUrl = (u) =>
-  typeof u === "string" && new TextEncoder().encode(u).length <= MAX_GRAB_URL_BYTES;
+  typeof u === "string" && utf8Bytes(u) <= MAX_GRAB_URL_BYTES;
 
 /// Tabs showing the "unverified Grab" warning badge. Warned tabs keep their
 /// "!" until Grab verifies successfully. The badge outlives the worker, so the

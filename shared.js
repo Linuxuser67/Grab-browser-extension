@@ -2,6 +2,9 @@
 /// Loaded via importScripts in background.js, and via <script> in
 /// popup.html / options.html before their own scripts.
 
+/// Grab rejects longer URLs (HTTP 414); all background modules share this bound.
+const MAX_GRAB_URL_BYTES = 2048;
+
 const SHARED_DEFAULTS = {
   interceptDownloads: false,
   // Comma-separated file extensions the browser keeps handling itself.
@@ -19,6 +22,13 @@ const SHARED_DEFAULTS = {
 /// Together with the optional "webRequest" (video detection) and "cookies"
 /// (pairing) permissions it is the only broad access the extension asks for.
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
+
+/// Count the UTF-8 bytes that are sent or persisted for a string.
+let utf8Encoder = null;
+function utf8Bytes(value) {
+  if (!utf8Encoder) utf8Encoder = new TextEncoder();
+  return utf8Encoder.encode(value).byteLength;
+}
 
 /// Attach a rejection sink to optional browser API promises without
 /// assuming every supported browser version returns a Promise.
@@ -89,5 +99,5 @@ async function hasCookiePermission(unknownResult = false) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, utf8Bytes };
 }

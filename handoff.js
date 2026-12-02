@@ -251,7 +251,7 @@ function cookieRetentionPriority(cookie) {
 function normalizeReferer(value) {
   if (typeof value !== "string" || value.trim() === "") return undefined;
   const raw = value.trim();
-  if (new TextEncoder().encode(raw).length > 2048) return undefined;
+  if (utf8Bytes(raw) > MAX_GRAB_URL_BYTES) return undefined;
   try {
     const url = new URL(raw);
     if (
@@ -293,7 +293,7 @@ function normalizeCaptionCandidates(raw) {
   const seen = new Set();
   for (const candidate of raw.slice(0, 4)) {
     if (!candidate || typeof candidate !== "object" || typeof candidate.url !== "string") continue;
-    if (new TextEncoder().encode(candidate.url).length > MAX_GRAB_URL_BYTES) continue;
+    if (!fitsGrabUrl(candidate.url)) continue;
     let parsed;
     try {
       parsed = new URL(candidate.url);
@@ -348,7 +348,7 @@ function serializeHandoffBody(url, cookies, userAgent, requestMetadata, captions
 /// valuable cookies first. Returns { body, count } (count = cookies actually
 /// serialized) or null when even the URL alone is too large.
 function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = []) {
-  const byteLength = (value) => new TextEncoder().encode(value).length;
+  const byteLength = utf8Bytes;
   const fit = (body, count) =>
     byteLength(body) <= MAX_HANDOFF_BODY_BYTES ? { body, count } : null;
   let body = serializeHandoffBody(url, cookies, userAgent, requestMetadata, captions);
@@ -532,7 +532,7 @@ async function postToGrab(url, ctx = {}) {
   }
   // Match Grab's Rust String::len() check (UTF-8 bytes), avoiding a network
   // round trip for URLs that Grab will reject with HTTP 414.
-  if (typeof url !== "string" || new TextEncoder().encode(url).length > MAX_GRAB_URL_BYTES) {
+  if (typeof url !== "string" || utf8Bytes(url) > MAX_GRAB_URL_BYTES) {
     return 414;
   }
   let secret;
@@ -995,7 +995,7 @@ const PAIRING_OUTCOME_MESSAGES = Object.freeze({
 const HANDOFF_HTTP_STATUS_MESSAGES = Object.freeze({
   408: "Grab did not respond in time (HTTP 408). Check Grab before retrying.",
   409: "Grab did not queue this URL (HTTP 409). Check the Grab dialog.",
-  414: "URL exceeds Grab's 2048-byte handoff limit; the original download was not handed off.",
+  414: `URL exceeds Grab's ${MAX_GRAB_URL_BYTES}-byte handoff limit; the original download was not handed off.`,
   429: "Grab's queue is full after retries (HTTP 429). Try again after a download finishes.",
 });
 
