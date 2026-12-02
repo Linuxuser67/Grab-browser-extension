@@ -104,7 +104,7 @@ const PROGRESSIVE_VIDEO_MIME_TYPES = new Set([
 function isExtensionlessMediaSegmentUrl(url) {
   try {
     const basename = new URL(url).pathname.split("/").filter(Boolean).pop() || "";
-    return /^(?:seg(?:ment)?|chunk(?:list)?|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\\d+)?$/i.test(basename);
+    return /^(?:seg(?:ment)?|chunk(?:list)?|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\d+)?$/i.test(basename);
   } catch {
     return true;
   }
