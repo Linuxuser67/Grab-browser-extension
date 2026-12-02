@@ -1235,16 +1235,19 @@ function captionCandidatesForStream(tabId, frameId, url, peerUrls = []) {
 /// Return Content-Length only for a whole-object response suitable for a
 /// conservative blob-player fallback. Partial responses are never candidates.
 function wholeVideoMediaSize(details) {
+  if (!details || details.statusCode !== 200) return null;
+  const contentType = sniffedHeader(details.responseHeaders, "content-type")
+    .toLowerCase()
+    .split(";")[0]
+    .trim();
+  const mediaByUrl = classifyStream(details.url, contentType) === "media";
+  const mediaByMime = PROGRESSIVE_VIDEO_MIME_TYPES.has(contentType);
   if (
-    !details ||
-    details.statusCode !== 200 ||
-    classifyStream(
-      details.url,
-      sniffedHeader(details.responseHeaders, "content-type"),
-    ) !== "media" ||
+    (!mediaByUrl && !mediaByMime) ||
     sniffedHeader(details.responseHeaders, "content-range") ||
     isSegmentLikeVideoUrl(details.url) ||
-    isByteRangeSliceUrl(details.url)
+    isByteRangeSliceUrl(details.url) ||
+    (!mediaByUrl && isExtensionlessMediaSegmentUrl(details.url))
   ) return null;
   const rawLength = sniffedHeader(details.responseHeaders, "content-length");
   if (!/^\d+$/.test(rawLength)) return null;
@@ -1639,7 +1642,7 @@ async function onSniffedResponse(details) {
   // Classify first: it is synchronous and rejects nearly every response,
   // so unrelated traffic is discarded before touching detection state.
   const contentType = sniffedHeader(details.responseHeaders, "content-type");
-  const kind = classifyStream(details.url, contentType);
+  const kind = classifyStream(details.url, contentType, details);
   if (kind === null) return;
   // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
   if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
