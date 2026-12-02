@@ -5271,7 +5271,7 @@ describe("HLS master playlist filtering", () => {
     const restoredFinds = restarted._videoFinds.get(tabId);
     for (const url of observed) {
       const key = restarted.videoUrlIdentityKey(url, restoredFinds, 0);
-      assert.equal(restoredFinds.kindsByFrame.get(0).get(key), "manifest");
+      assert.equal(restoredFinds.kindsByFrame.get(0).get(key), "hls");
       assert.ok(restoredFinds.sniffTimesByFrame.get(0).has(key));
       assert.ok(restoredFinds.sniffFirstSeenByFrame.get(0).has(key));
     }
