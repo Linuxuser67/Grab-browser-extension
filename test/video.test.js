@@ -53,7 +53,19 @@ function makeChrome(shared) {
 
   const capture = (name) => ({
     addListener: (fn) => {
-      listeners[name] = fn;
+      if (name !== "menus.onClicked") {
+        listeners[name] = fn;
+        return;
+      }
+      const existing = listeners[name];
+      const handlers = existing && existing._handlers
+        ? existing._handlers
+        : (existing ? [existing] : []);
+      handlers.push(fn);
+      const dispatch = (...args) =>
+        Promise.all(handlers.map((handler) => handler(...args)));
+      dispatch._handlers = handlers;
+      listeners[name] = dispatch;
     },
   });
 
