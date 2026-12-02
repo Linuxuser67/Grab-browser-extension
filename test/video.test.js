@@ -438,8 +438,55 @@ describe("classifyStream", () => {
     );
   });
 
-  test("extensionless video content types are not guessed (DASH segments look like this)", () => {
-    assert.equal(bg.classifyStream("https://cdn.example.com/s/seg", "video/mp4"), null);
+  test("extensionless video content types need a complete large-object response", () => {
+    const url = "https://cdn.example.com/play?id=42";
+    const headers = [
+      { name: "content-type", value: "video/mp4" },
+      { name: "content-length", value: String(2 * 1024 * 1024) },
+    ];
+    const complete = { url, statusCode: 200, responseHeaders: headers };
+    assert.equal(bg.classifyStream(url, "video/mp4"), null, "MIME alone is not enough");
+    assert.equal(bg.classifyStream(url, "video/mp4", complete), "media");
+    assert.equal(bg.wholeVideoMediaSize(complete), 2 * 1024 * 1024);
+
+    assert.equal(
+      bg.classifyStream(url, "video/mp4", { ...complete, statusCode: 206 }),
+      null,
+      "partial responses are not whole files",
+    );
+    assert.equal(
+      bg.classifyStream(url, "video/mp4", {
+        ...complete,
+        responseHeaders: [...headers, { name: "content-range", value: "bytes 0-999/2097152" }],
+      }),
+      null,
+      "Content-Range responses are not whole files",
+    );
+    assert.equal(
+      bg.classifyStream(url, "video/mp4", {
+        ...complete,
+        responseHeaders: [headers[0], { name: "content-length", value: "65536" }],
+      }),
+      null,
+      "small media responses remain below the existing 1 MiB threshold",
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/s/segment", "video/mp4", {
+        ...complete,
+        url: "https://cdn.example.com/s/segment",
+      }),
+      null,
+      "generic segment endpoint names are excluded",
+    );
+
+    for (const basename of ["init123", "part-17"]) {
+      const segmentUrl = `https://cdn.example.com/s/${basename}`;
+      assert.equal(
+        bg.classifyStream(segmentUrl, "video/mp4", { ...complete, url: segmentUrl }),
+        null,
+        `${basename} is a segment resource, not a complete video`,
+      );
+    }
   });
 
   test("garbage URLs classify as null", () => {

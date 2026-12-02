@@ -86,7 +86,31 @@ function isTextHlsManifestCandidate(url) {
   }
 }
 
-function classifyStream(url, contentType) {
+const PROGRESSIVE_VIDEO_MIME_TYPES = new Set([
+  "video/mp4",
+  "video/webm",
+  "video/ogg",
+  "video/quicktime",
+  "video/x-matroska",
+  "video/mpeg",
+  "video/x-msvideo",
+  "video/x-ms-wmv",
+  "video/3gpp",
+]);
+
+/// Extensionless progressive resources are accepted only when the response
+/// proves it is a complete, sufficiently large video object. Fragment-like
+/// endpoint names stay excluded even when a CDN labels them video/mp4.
+function isExtensionlessMediaSegmentUrl(url) {
+  try {
+    const basename = new URL(url).pathname.split("/").filter(Boolean).pop() || "";
+    return /^(?:seg(?:ment)?|chunk(?:list)?|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\d+)?$/i.test(basename);
+  } catch {
+    return true;
+  }
+}
+
+function classifyStream(url, contentType, responseDetails = null) {
   const u = String(url || "").toLowerCase();
   if (!/^https?:\/\//i.test(u)) return null;
   const ct = String(contentType || "").toLowerCase().split(";")[0].trim();
@@ -119,6 +143,14 @@ function classifyStream(url, contentType) {
     return "manifest";
   }
   if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(path)) return "media";
+  // MIME alone is insufficient: DASH/fMP4 fragments often use video/mp4.
+  // Require a proven full-object response before treating an opaque URL as
+  // a progressive video candidate.
+  if (
+    PROGRESSIVE_VIDEO_MIME_TYPES.has(ct) &&
+    responseDetails &&
+    wholeVideoMediaSize(responseDetails) !== null
+  ) return "media";
   // Captions are fetched as separate .vtt/.srt responses. text/plain alone is
   // never enough: ordinary text files must stay unclassified.
   if (/\.(vtt|srt)$/.test(path)) return "caption";
@@ -513,6 +545,39 @@ function isSegmentLikeVideoUrl(url) {
     return true;
   }
 }
+
+function sniffedHeader(headers, name) {
+  for (const h of headers || []) {
+    if (h.name && h.name.toLowerCase() === name) return h.value || "";
+  }
+  return "";
+}
+
+/// Return Content-Length only for a whole-object response suitable for a
+/// conservative blob-player fallback. Partial responses are never candidates.
+function wholeVideoMediaSize(details) {
+  if (!details || details.statusCode !== 200) return null;
+  const contentType = sniffedHeader(details.responseHeaders, "content-type")
+    .toLowerCase()
+    .split(";")[0]
+    .trim();
+  const mediaByUrl = classifyStream(details.url, contentType) === "media";
+  const mediaByMime = PROGRESSIVE_VIDEO_MIME_TYPES.has(contentType);
+  if (
+    (!mediaByUrl && !mediaByMime) ||
+    sniffedHeader(details.responseHeaders, "content-range") ||
+    isSegmentLikeVideoUrl(details.url) ||
+    isByteRangeSliceUrl(details.url) ||
+    (!mediaByUrl && isExtensionlessMediaSegmentUrl(details.url))
+  ) return null;
+  const rawLength = sniffedHeader(details.responseHeaders, "content-length");
+  if (!/^\d+$/.test(rawLength)) return null;
+  const length = Number(rawLength);
+  return Number.isSafeInteger(length) && length >= MIN_WHOLE_VIDEO_MEDIA_BYTES
+    ? length
+    : null;
+}
+
 
 
 function boundedVideoTitle(value) {

@@ -1075,12 +1075,7 @@ function videoTitleForUrl(finds, url) {
   return labels.size === 1 ? labels.values().next().value : "";
 }
 
-function sniffedHeader(headers, name) {
-  for (const h of headers || []) {
-    if (h.name && h.name.toLowerCase() === name) return h.value || "";
-  }
-  return "";
-}
+
 
 /// Accept only language tags at the end of the filename. Page titles commonly
 /// contain short words ("The.Last.of.Us") that resemble language codes; taking
@@ -1231,28 +1226,6 @@ function captionCandidatesForStream(tabId, frameId, url, peerUrls = []) {
 /// "range=0-999" (googlevideo). Such a URL is a slice, not the video. Applied
 /// to whole-media candidates only, never to manifests.
 
-
-/// Return Content-Length only for a whole-object response suitable for a
-/// conservative blob-player fallback. Partial responses are never candidates.
-function wholeVideoMediaSize(details) {
-  if (
-    !details ||
-    details.statusCode !== 200 ||
-    classifyStream(
-      details.url,
-      sniffedHeader(details.responseHeaders, "content-type"),
-    ) !== "media" ||
-    sniffedHeader(details.responseHeaders, "content-range") ||
-    isSegmentLikeVideoUrl(details.url) ||
-    isByteRangeSliceUrl(details.url)
-  ) return null;
-  const rawLength = sniffedHeader(details.responseHeaders, "content-length");
-  if (!/^\d+$/.test(rawLength)) return null;
-  const length = Number(rawLength);
-  return Number.isSafeInteger(length) && length >= MIN_WHOLE_VIDEO_MEDIA_BYTES
-    ? length
-    : null;
-}
 
 function wholeMediaUrlsForFrame(finds, frameId) {
   const urls = finds.wholeMediaByFrame instanceof Map
@@ -1639,7 +1612,7 @@ async function onSniffedResponse(details) {
   // Classify first: it is synchronous and rejects nearly every response,
   // so unrelated traffic is discarded before touching detection state.
   const contentType = sniffedHeader(details.responseHeaders, "content-type");
-  const kind = classifyStream(details.url, contentType);
+  const kind = classifyStream(details.url, contentType, details);
   if (kind === null) return;
   // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
   if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
