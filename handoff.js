@@ -295,10 +295,10 @@ function normalizeCaptionCandidates(raw) {
     const contentType = typeof candidate.contentType === "string"
       ? candidate.contentType.toLowerCase().split(";")[0].trim()
       : "";
+    const typedFormat = CAPTION_FORMAT_BY_CONTENT_TYPE.get(contentType);
     let format = "";
-    if (path.endsWith(".vtt")) format = "vtt";
-    else if (path.endsWith(".srt")) format = "srt";
-    else format = CAPTION_FORMAT_BY_CONTENT_TYPE.get(contentType) || "";
+    if (path.endsWith(".vtt") || typedFormat === "vtt") format = "vtt";
+    else if (path.endsWith(".srt") || typedFormat === "srt") format = "srt";
     if (!format) continue;
     const language = typeof candidate.language === "string" &&
       candidate.language.length <= 35 &&
