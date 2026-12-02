@@ -202,12 +202,16 @@ async function fetchGrabHello() {
 /// With a pairing secret, only a valid HMAC proves the listener is Grab.
 /// Without one, any HTTP response is only a liveness signal; it deliberately
 /// grants no identity guarantee and never authorizes cookie forwarding.
-async function probeGrab(secret = "") {
-  const hello = await fetchGrabHello();
-  if (!secret) return true;
+async function proofMatches(hello, secret) {
   if (!hello.hasValidProof) return false;
   const expected = await hmacHex(secret, SERVER_CONTEXT, hello.nonce);
   return constantTimeEqual(hello.proof, expected);
+}
+
+async function probeGrab(secret = "") {
+  const hello = await fetchGrabHello();
+  if (!secret) return true;
+  return proofMatches(hello, secret);
 }
 
 /// Paired identity verification retained as the explicit handoff predicate.
@@ -1142,8 +1146,7 @@ async function grabStatus() {
   if (!secret) return { state: "running-unpaired" };
 
   try {
-    const expected = await hmacHex(secret, SERVER_CONTEXT, hello.nonce);
-    const verified = constantTimeEqual(hello.proof, expected);
+    const verified = await proofMatches(hello, secret);
     // Status polling is observational. A verified pairing does not resolve
     // cookie-permission or other handoff warnings, so it must not clear them.
     return { state: verified ? "verified" : "unverified" };
