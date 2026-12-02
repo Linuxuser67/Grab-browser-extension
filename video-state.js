@@ -105,6 +105,17 @@ function createVideoFinds() {
   };
 }
 
+/// Return the existing per-tab video-find record or create its empty form.
+function getOrCreateFinds(tabId) {
+  let finds = videoFinds.get(tabId);
+  if (!finds) {
+    finds = createVideoFinds();
+    videoFinds.set(tabId, finds);
+  }
+  return finds;
+}
+
+
 /// Frame IDs tracked for a tab, across the DOM, network, kind, and pause maps.
 /// One budget covers all sources: a frame never occupies two slots.
 function trackedFrameIds(f) {
