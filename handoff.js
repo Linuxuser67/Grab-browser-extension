@@ -388,7 +388,12 @@ function normalizeCaptionCandidates(raw) {
 function normalizeManifestHint(url, rawHint) {
   if (rawHint !== "hls") return "";
   const parsed = parseHttpUrl(url);
-  if (!parsed || parsed.protocol !== "https:") return "";
+  if (
+    !parsed ||
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password
+  ) return "";
   const basename = parsed.pathname.split("/").filter(Boolean).pop() || "";
   return /^(?:master|playlist|manifest)\.txt$/i.test(basename) ? "hls" : "";
 }
