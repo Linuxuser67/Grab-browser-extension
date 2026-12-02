@@ -478,6 +478,15 @@ describe("classifyStream", () => {
       null,
       "generic segment endpoint names are excluded",
     );
+
+    for (const basename of ["init123", "part-17"]) {
+      const segmentUrl = `https://cdn.example.com/s/${basename}`;
+      assert.equal(
+        bg.classifyStream(segmentUrl, "video/mp4", { ...complete, url: segmentUrl }),
+        null,
+        `${basename} is a segment resource, not a complete video`,
+      );
+    }
   });
 
   test("garbage URLs classify as null", () => {
