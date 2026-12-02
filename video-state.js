@@ -785,159 +785,143 @@ function snapshotFrameMap(map, mapEntry, budget = Infinity) {
   return { frames, remaining };
 }
 
-function snapshotVideoFindsV2(finds) {
-  const videoSnapshot = snapshotFrameMap(
-    finds.frames,
-    (_frameId, videos, remaining) => {
-      const out = [];
-      const seen = new Set();
-      for (const video of videos) {
-        if (remaining <= out.length) break;
-        if (!video || typeof video !== "object") continue;
-        const src = validVideoSourceUrl(video.src) ? video.src : null;
-        const blobUrl = validBlobUrl(video.blobUrl);
-        if (!src && video.blob !== true) continue;
-        const identity = src || blobUrl;
-        if (identity && seen.has(identity)) continue;
-        if (identity) seen.add(identity);
-        const saved = { src, blob: video.blob === true };
-        const title = boundedVideoTitle(video.title);
-        if (title) saved.title = title;
-        if (blobUrl) saved.blobUrl = blobUrl;
-        if (Number.isFinite(video.height) && video.height > 0) saved.height = video.height;
-        if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
-          saved.elementId = video.elementId;
-        }
-        if (
-          Number.isFinite(video.loadStartedAt) &&
-          video.loadStartedAt >= 0 &&
-          video.loadStartedAt <= Date.now() + 60_000
-        ) saved.loadStartedAt = video.loadStartedAt;
-        out.push(saved);
-      }
-      return out;
-    },
-    MAX_VIDEO_ITEMS,
-  );
-
-  const sniffedSnapshot = snapshotFrameMap(
-    finds.sniffedByFrame,
-    (frameId, urls, remaining) => {
-      const out = [];
-      const seen = new Set();
-      for (const url of urls) {
-        if (out.length >= remaining) break;
-        if (typeof url !== "string" || !fitsGrabUrl(url)) continue;
-        const key = videoUrlIdentityKey(url, finds, frameId);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(url);
-      }
-      return out;
-    },
-    MAX_VIDEO_ITEMS,
-  );
-
-  const kindsSnapshot = snapshotFrameMap(
-    finds.kindsByFrame,
-    (_frameId, kinds, remaining) => {
-      const out = [];
-      for (const [key, kind] of kinds) {
-        if (
-          out.length >= remaining ||
-          typeof key !== "string" ||
-          (kind !== "manifest" && kind !== "media")
-        ) continue;
-        out.push([key, kind]);
-      }
-      return out;
-    },
-    MAX_VIDEO_KIND_ENTRIES,
-  );
-
-  const mediaSnapshot = snapshotFrameMap(finds.mediaByFrame, (_frameId, urls) => {
-    const out = [];
-    for (const url of urls) {
-      if (out.length >= MAX_MEDIA_SNIFFS_PER_FRAME) break;
-      if (typeof url === "string" && fitsGrabUrl(url)) out.push(url);
+function snapshotVideoEntries(_frameId, videos, remaining) {
+  const out = [];
+  const seen = new Set();
+  for (const video of videos) {
+    if (remaining <= out.length) break;
+    if (!video || typeof video !== "object") continue;
+    const src = validVideoSourceUrl(video.src) ? video.src : null;
+    const blobUrl = validBlobUrl(video.blobUrl);
+    if (!src && video.blob !== true) continue;
+    const identity = src || blobUrl;
+    if (identity && seen.has(identity)) continue;
+    if (identity) seen.add(identity);
+    const saved = { src, blob: video.blob === true };
+    const title = boundedVideoTitle(video.title);
+    if (title) saved.title = title;
+    if (blobUrl) saved.blobUrl = blobUrl;
+    if (Number.isFinite(video.height) && video.height > 0) saved.height = video.height;
+    if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
+      saved.elementId = video.elementId;
     }
-    return out;
-  });
+    if (
+      Number.isFinite(video.loadStartedAt) &&
+      video.loadStartedAt >= 0 &&
+      video.loadStartedAt <= Date.now() + 60_000
+    ) saved.loadStartedAt = video.loadStartedAt;
+    out.push(saved);
+  }
+  return out;
+}
 
-  const wholeMediaSnapshot = snapshotFrameMap(finds.wholeMediaByFrame, (frameId, urls) => {
-    const available = finds.mediaByFrame instanceof Map
-      ? finds.mediaByFrame.get(frameId) || []
-      : [];
-    const out = [];
-    for (const url of urls) {
-      if (out.length >= MAX_MEDIA_SNIFFS_PER_FRAME) break;
-      if (
-        typeof url === "string" &&
-        fitsGrabUrl(url) &&
-        available.includes(url) &&
-        classifyStream(url, "") === "media" &&
-        !isSegmentLikeVideoUrl(url)
-      ) out.push(url);
-    }
-    return out;
-  });
+function snapshotSniffedUrls(finds, frameId, urls, remaining) {
+  const out = [];
+  const seen = new Set();
+  for (const url of urls) {
+    if (out.length >= remaining) break;
+    if (typeof url !== "string" || !fitsGrabUrl(url)) continue;
+    const key = videoUrlIdentityKey(url, finds, frameId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(url);
+  }
+  return out;
+}
 
-  const mediaSizesSnapshot = snapshotFrameMap(finds.mediaSizesByFrame, (frameId, sizes) => {
-    const wholeUrls = finds.wholeMediaByFrame instanceof Map
-      ? finds.wholeMediaByFrame.get(frameId) || []
-      : [];
-    const out = [];
-    for (const [key, size] of sizes) {
-      if (
-        out.length >= MAX_MEDIA_SNIFFS_PER_FRAME ||
-        typeof key !== "string" ||
-        key.length > MAX_GRAB_URL_BYTES ||
-        !Number.isSafeInteger(size) ||
-        size < MIN_WHOLE_VIDEO_MEDIA_BYTES ||
-        !wholeUrls.some((url) => videoUrlIdentityKey(url, finds, frameId) === key)
-      ) continue;
-      out.push([key, size]);
-    }
-    return out;
-  });
+function snapshotKindEntries(_frameId, kinds, remaining) {
+  const out = [];
+  for (const [key, kind] of kinds) {
+    if (
+      out.length >= remaining ||
+      typeof key !== "string" ||
+      (kind !== "manifest" && kind !== "media")
+    ) continue;
+    out.push([key, kind]);
+  }
+  return out;
+}
 
-  const sniffSequencesSnapshot = snapshotFrameMap(finds.sniffSequencesByFrame, (_frameId, sequences) => {
-    const out = [];
-    for (const [key, sequence] of sequences) {
-      if (
-        out.length >= MAX_SNIFFS_PER_FRAME ||
-        typeof key !== "string" ||
-        key.length > MAX_GRAB_URL_BYTES ||
-        !Number.isSafeInteger(sequence) ||
-        sequence < 0
-      ) continue;
-      out.push([key, sequence]);
-    }
-    return out;
-  });
+function snapshotMediaUrls(_frameId, urls) {
+  const out = [];
+  for (const url of urls) {
+    if (out.length >= MAX_MEDIA_SNIFFS_PER_FRAME) break;
+    if (typeof url === "string" && fitsGrabUrl(url)) out.push(url);
+  }
+  return out;
+}
 
-  const snapshotSniffTimes = (times) => {
-    const out = [];
-    for (const [key, observedAt] of times) {
-      if (
-        out.length >= MAX_SNIFFS_PER_FRAME ||
-        typeof key !== "string" ||
-        key.length > MAX_GRAB_URL_BYTES ||
-        !Number.isFinite(observedAt) ||
-        observedAt < 0
-      ) continue;
-      out.push([key, observedAt]);
-    }
-    return out;
-  };
-  const sniffTimesSnapshot = snapshotFrameMap(finds.sniffTimesByFrame, (_frameId, times) =>
-    snapshotSniffTimes(times));
-  const sniffFirstSeenSnapshot = snapshotFrameMap(finds.sniffFirstSeenByFrame, (_frameId, times) =>
-    snapshotSniffTimes(times));
+function snapshotWholeMediaUrls(finds, frameId, urls) {
+  const available = finds.mediaByFrame instanceof Map
+    ? finds.mediaByFrame.get(frameId) || []
+    : [];
+  const out = [];
+  for (const url of urls) {
+    if (out.length >= MAX_MEDIA_SNIFFS_PER_FRAME) break;
+    if (
+      typeof url === "string" &&
+      fitsGrabUrl(url) &&
+      available.includes(url) &&
+      classifyStream(url, "") === "media" &&
+      !isSegmentLikeVideoUrl(url)
+    ) out.push(url);
+  }
+  return out;
+}
 
-  const retiredFrames = [];
+function snapshotMediaSizes(finds, frameId, sizes) {
+  const wholeUrls = finds.wholeMediaByFrame instanceof Map
+    ? finds.wholeMediaByFrame.get(frameId) || []
+    : [];
+  const out = [];
+  for (const [key, size] of sizes) {
+    if (
+      out.length >= MAX_MEDIA_SNIFFS_PER_FRAME ||
+      typeof key !== "string" ||
+      key.length > MAX_GRAB_URL_BYTES ||
+      !Number.isSafeInteger(size) ||
+      size < MIN_WHOLE_VIDEO_MEDIA_BYTES ||
+      !wholeUrls.some((url) => videoUrlIdentityKey(url, finds, frameId) === key)
+    ) continue;
+    out.push([key, size]);
+  }
+  return out;
+}
+
+function snapshotSniffSequences(_frameId, sequences) {
+  const out = [];
+  for (const [key, sequence] of sequences) {
+    if (
+      out.length >= MAX_SNIFFS_PER_FRAME ||
+      typeof key !== "string" ||
+      key.length > MAX_GRAB_URL_BYTES ||
+      !Number.isSafeInteger(sequence) ||
+      sequence < 0
+    ) continue;
+    out.push([key, sequence]);
+  }
+  return out;
+}
+
+function snapshotSniffTimes(_frameId, times) {
+  const out = [];
+  for (const [key, observedAt] of times) {
+    if (
+      out.length >= MAX_SNIFFS_PER_FRAME ||
+      typeof key !== "string" ||
+      key.length > MAX_GRAB_URL_BYTES ||
+      !Number.isFinite(observedAt) ||
+      observedAt < 0
+    ) continue;
+    out.push([key, observedAt]);
+  }
+  return out;
+}
+
+function snapshotRetiredFrames(finds) {
+  const out = [];
   for (const [frameId, retired] of finds.retiredFrames || []) {
-    if (retiredFrames.length >= MAX_VIDEO_FRAMES) break;
+    if (out.length >= MAX_VIDEO_FRAMES) break;
     if (
       !Number.isInteger(frameId) ||
       frameId < 0 ||
@@ -946,7 +930,7 @@ function snapshotVideoFindsV2(finds) {
       retired.retiredAtSeq < 0 ||
       !Number.isFinite(retired.retiredAt)
     ) continue;
-    retiredFrames.push([frameId, {
+    out.push([frameId, {
       source: validLifecycleSource(retired.source),
       retiredAtSeq: retired.retiredAtSeq,
       retiredAt: retired.retiredAt,
@@ -957,18 +941,43 @@ function snapshotVideoFindsV2(finds) {
       expired: retired.expired === true,
     }]);
   }
+  return out;
+}
 
+function snapshotCaptionEntries(_frameId, entries) {
+  const out = [];
+  for (const entry of entries) {
+    const valid = normalizeCaptionEntry(entry);
+    if (valid && !out.some((item) => item.url === valid.url)) out.push(valid);
+    if (out.length >= MAX_CAPTIONS_PER_FRAME) break;
+  }
+  return out;
+}
+
+function snapshotVideoFindsV2(finds) {
+  const videoSnapshot = snapshotFrameMap(finds.frames, snapshotVideoEntries, MAX_VIDEO_ITEMS);
+  const sniffedSnapshot = snapshotFrameMap(
+    finds.sniffedByFrame,
+    (frameId, urls, remaining) => snapshotSniffedUrls(finds, frameId, urls, remaining),
+    MAX_VIDEO_ITEMS,
+  );
+  const kindsSnapshot = snapshotFrameMap(finds.kindsByFrame, snapshotKindEntries, MAX_VIDEO_KIND_ENTRIES);
+  const mediaSnapshot = snapshotFrameMap(finds.mediaByFrame, snapshotMediaUrls);
+  const wholeMediaSnapshot = snapshotFrameMap(
+    finds.wholeMediaByFrame,
+    (frameId, urls) => snapshotWholeMediaUrls(finds, frameId, urls),
+  );
+  const mediaSizesSnapshot = snapshotFrameMap(
+    finds.mediaSizesByFrame,
+    (frameId, sizes) => snapshotMediaSizes(finds, frameId, sizes),
+  );
+  const sniffSequencesSnapshot = snapshotFrameMap(finds.sniffSequencesByFrame, snapshotSniffSequences);
+  const sniffTimesSnapshot = snapshotFrameMap(finds.sniffTimesByFrame, snapshotSniffTimes);
+  const sniffFirstSeenSnapshot = snapshotFrameMap(finds.sniffFirstSeenByFrame, snapshotSniffTimes);
+  const retiredFrames = snapshotRetiredFrames(finds);
   const captionsSnapshot = snapshotFrameMap(
     finds.captionsByFrame instanceof Map ? finds.captionsByFrame : [],
-    (_frameId, entries) => {
-      const out = [];
-      for (const entry of entries) {
-        const valid = normalizeCaptionEntry(entry);
-        if (valid && !out.some((item) => item.url === valid.url)) out.push(valid);
-        if (out.length >= MAX_CAPTIONS_PER_FRAME) break;
-      }
-      return out;
-    },
+    snapshotCaptionEntries,
   );
 
   return {
