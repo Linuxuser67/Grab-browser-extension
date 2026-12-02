@@ -60,7 +60,7 @@ jobs:
           tar -xzf "${grammars}" -C "${HOME}/.sentrux/plugins"
 
           echo "${install_dir}" >> "${GITHUB_PATH}"
-          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 sentrux --version | grep -F "0.5.7"
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 "${binary}" --version | grep -F "0.5.7"
 
       - name: Sentrux architecture rules
         run: sentrux check .
