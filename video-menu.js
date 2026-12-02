@@ -227,7 +227,7 @@ function menuRowTitle(name, quality) {
 /// Menu model for one detected URL: {url, kind, rows}. `ctx.height` is
 /// the height the player reported for a direct file.
 function buildVideoEntry(url, ctx = {}) {
-  const kind = manifestKind(url) || (ctx.kind === "manifest" ? "manifest" : null);
+  const kind = manifestKind(url) || (isManifestKind(ctx.kind) ? ctx.kind : null);
   const rows = kind
     ? manifestMenuRows(url, ctx.height)
     : [directMenuRow(url, ctx.height)];
@@ -258,7 +258,7 @@ function manifestFolderKey(url, kind) {
     const namedManifest =
       /^(?:hlsplaylist|dashplaylist|master|index|playlist|manifest|stream|dash|chunklist(?:[_-].*)?|prog_index(?:[_-].*)?)(?:[_-][a-z0-9]+)?\.(?:m3u8|m3u|mpd)$/i.test(basename);
     const extensionlessManifest =
-      kind === "manifest" &&
+      isManifestKind(kind) &&
       !/\.[a-z0-9]{2,8}$/i.test(basename);
     if (!namedManifest && !extensionlessManifest) return null;
     const slash = p.pathname.lastIndexOf("/");
@@ -984,6 +984,17 @@ async function resolvedVideoUrls(tabId) {
   return (await resolvedVideoCandidates(tabId)).map((candidate) => candidate.url);
 }
 
+/// Return a typed manifest hint only when the URL itself does not identify
+/// HLS/DASH. The app verifies the downloaded body against this authenticated
+/// hint, so the extension never treats MIME metadata as proof of a manifest.
+function manifestHintForHandoff(finds, url, frameId = null) {
+  if (manifestKind(url)) return undefined;
+  const storedKind = detectedKindForUrl(finds, url, frameId);
+  if (storedKind === "hls" || storedKind === "dash") return storedKind;
+  // Compatibility with session snapshots created before typed protocol kinds.
+  return isTextHlsManifestCandidate(url) ? "hls" : undefined;
+}
+
 function detectedKindForUrl(finds, url, frameId = null) {
   if (finds && finds.kindsByFrame instanceof Map) {
     const entries = Number.isInteger(frameId)
@@ -1274,7 +1285,7 @@ function wholeMediaUrlsForFrame(finds, frameId) {
 }
 
 function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMediaSize = null) {
-  if (!fitsGrabUrl(url) || (kind !== "manifest" && kind !== "media")) return false;
+  if (!fitsGrabUrl(url) || (!isManifestKind(kind) && kind !== "media")) return false;
   const f = getOrCreateFinds(tabId);
   pruneExpiredRetiredFrames(f);
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
@@ -1304,7 +1315,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     hasFrameUrlIdentity(f.sniffedByFrame.get(sourceFrame), key, identityForUrl) ||
     hasFrameUrlIdentity(f.mediaByFrame.get(sourceFrame), key, identityForUrl);
 
-  const listMap = kind === "manifest" ? f.sniffedByFrame : f.mediaByFrame;
+  const listMap = isManifestKind(kind) ? f.sniffedByFrame : f.mediaByFrame;
   const urls = setFrame(listMap, sourceFrame);
   changed = upsertFrameUrl(urls, url, key, identityForUrl) || changed;
 
@@ -1345,7 +1356,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     firstSeen.set(key, validLifecycleTime(observedAt));
   }
 
-  const limit = kind === "manifest"
+  const limit = isManifestKind(kind)
     ? MAX_MANIFESTS_PER_FRAME
     : MAX_MEDIA_SNIFFS_PER_FRAME;
   while (urls.length > limit) {
@@ -1362,7 +1373,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
       }
       if (wholeUrls.length === 0) f.wholeMediaByFrame.delete(sourceFrame);
     }
-    const otherList = kind === "manifest" ? f.mediaByFrame.get(sourceFrame) : f.sniffedByFrame.get(sourceFrame);
+    const otherList = isManifestKind(kind) ? f.mediaByFrame.get(sourceFrame) : f.sniffedByFrame.get(sourceFrame);
     const stillPresent = hasFrameUrlIdentity(otherList, removedKey, identityForUrl);
     if (!stillPresent) {
       sequences.delete(removedKey);
@@ -1662,11 +1673,14 @@ async function onSniffedResponse(details) {
     if (added) await persistVideoFinds(details.tabId);
     return;
   }
+  const storedKind = kind === "manifest"
+    ? manifestProtocolHint(details.url, contentType) || "manifest"
+    : kind;
   const changed = noteSniffed(
     details.tabId,
     details.frameId,
     details.url,
-    kind,
+    storedKind,
     observedAt,
     kind === "media" ? wholeVideoMediaSize(details) : null,
   );
@@ -1753,7 +1767,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         incognito: tab && tab.incognito === true,
         referer: tab && tab.url,
         captions,
-        manifestHint: isTextHlsManifestCandidate(url) ? "hls" : undefined,
+        manifestHint: manifestHintForHandoff(
+          tab && tab.id != null ? videoFinds.get(tab.id) : null,
+          url,
+          frameId,
+        ),
         cookieStoreId: tab && tab.cookieStoreId,
       });
     }
