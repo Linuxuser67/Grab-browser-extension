@@ -148,8 +148,33 @@ function isManifestKind(kind) {
 /// suffixes take precedence; MIME-only evidence is kept as a typed kind so
 /// the paired app handoff can request the matching native parser.
 function manifestProtocolHint(url, contentType) {
-  const fromUrl = manifestKind(url);
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const fromUrl = manifestKind(parsed.toString());
   if (fromUrl) return fromUrl;
+
+  // Match the same explicit URL hints accepted by the app before relying on
+  // response MIME. This avoids a MIME header contradicting a durable format
+  // query (for example, ?format=m3u8 paired with a generic CDN response type).
+  for (const [rawKey, rawValue] of parsed.searchParams) {
+    const key = rawKey.toLowerCase();
+    if (!["format", "type", "ext", "manifest"].includes(key)) continue;
+    const value = rawValue.toLowerCase();
+    if (
+      value === "m3u8" ||
+      value === "hls" ||
+      value === "application/vnd.apple.mpegurl" ||
+      value === "application/x-mpegurl"
+    ) return "hls";
+    if (value === "mpd" || value === "dash" || value === "application/dash+xml") {
+      return "dash";
+    }
+  }
+
   const contentTypeValue = String(contentType || "")
     .toLowerCase()
     .split(";")[0]
