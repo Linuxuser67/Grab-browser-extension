@@ -238,15 +238,6 @@ const HLS_PUBLIC_INSPECTION_CACHE_MAX_ENTRIES = 128;
 const hlsPublicInspectionCache = new Map();
 const hlsPublicInspectionPending = new Map();
 
-function isHlsPlaylistUrl(value) {
-  try {
-    const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") &&
-      /\.(?:m3u8|m3u)$/i.test(url.pathname);
-  } catch {
-    return false;
-  }
-}
 
 /// Normalize URL.hostname for IP and local-host checks. URL parses IPv6
 /// literals with brackets, unlike ordinary DNS names.

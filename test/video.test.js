@@ -5885,7 +5885,7 @@ describe("opt-in video access", () => {
     const [script] = state.registered;
     assert.equal(script.id, bg.VIDEO_SCRIPT_ID);
     assert.deepEqual(script.matches, ["http://*/*", "https://*/*"]);
-    assert.deepEqual(script.js, ["shared.js", "content.js"]);
+    assert.deepEqual(script.js, ["content.js"]);
     assert.equal(script.allFrames, true);
 
     shared.syncSettings.detectVideos = false;
@@ -5917,6 +5917,27 @@ describe("opt-in video access", () => {
     state.webRequest = false;
     await bg.syncVideoScript();
     assert.equal(state.registered.length, 0, "revoking webRequest unregisters the detector");
+  });
+
+  test("a registered content-script definition is reconciled when its files drift", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    state.registered.push({
+      id: bg.VIDEO_SCRIPT_ID,
+      matches: ["http://*/*", "https://*/*"],
+      js: ["shared.js", "content.js"],
+      allFrames: true,
+      runAt: "document_idle",
+      persistAcrossSessions: true,
+    });
+
+    await bg.syncVideoScript();
+
+    assert.equal(state.unregisterCalls, 1);
+    assert.equal(state.registerCalls, 1);
+    assert.equal(state.registered.length, 1);
+    assert.deepEqual(state.registered[0].js, ["content.js"]);
   });
 
   test("concurrent triggers register the script once", async () => {
@@ -6305,4 +6326,14 @@ describe("caption sniffing", () => {
       url, contentType: "text/vtt", observedAt: 1500, language: "de",
     }]);
   });
+});
+
+test("video lifecycle values are allowlisted", () => {
+  const bg = loadBackground(makeChrome());
+  assert.equal(bg.normalizeVideoLifecycle("pause"), "pause");
+  assert.equal(bg.normalizeVideoLifecycle("ended"), "ended");
+  assert.equal(bg.normalizeVideoLifecycle("reset"), "reset");
+  for (const invalid of ["", "playing", "seeked", "unknown", null, undefined, 7]) {
+    assert.equal(bg.normalizeVideoLifecycle(invalid), null);
+  }
 });
