@@ -991,8 +991,10 @@ function manifestHintForHandoff(finds, url, frameId = null) {
   if (manifestKind(url)) return undefined;
   const storedKind = detectedKindForUrl(finds, url, frameId);
   if (storedKind === "hls" || storedKind === "dash") return storedKind;
-  // Compatibility with session snapshots created before typed protocol kinds.
-  return isTextHlsManifestCandidate(url) ? "hls" : undefined;
+  // Older session snapshots stored response-MIME manifests as an untyped
+  // "manifest"; let the app identify HLS vs DASH from the bounded response.
+  if (isTextHlsManifestCandidate(url)) return "hls";
+  return storedKind === "manifest" ? "auto" : undefined;
 }
 
 function detectedKindForUrl(finds, url, frameId = null) {
