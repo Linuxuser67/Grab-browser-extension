@@ -1596,7 +1596,7 @@ function compactVideoObservations(snapshot, finds) {
     }
   };
   attach(snapshot.kindsFrames, 2, (value) =>
-    value === "manifest" || value === "media");
+    isManifestKind(value) || value === "media");
   attach(snapshot.sniffSequences, 3, (value) =>
     Number.isSafeInteger(value) && value >= 0);
   attach(snapshot.sniffTimes, 4, (value) =>
