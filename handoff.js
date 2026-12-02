@@ -31,6 +31,70 @@ function _setWakeTimeout(ms) {
   wakeTimeoutMs = ms;
 }
 
+/// Tabs showing the "unverified Grab" warning badge. Warned tabs keep their
+/// "!" until Grab verifies successfully. The badge outlives the worker, so the
+/// set is written through to session storage and rebuilt on startup; without
+/// that, a restarted worker forgets which tabs are warned and the next
+/// handoff overwrites the warning. Session storage clears with the browser,
+/// matching tab-id lifetime.
+///
+/// Other in-memory coordination (wakeInFlight, deciding, rescanTimers) is
+/// intentionally not persisted: it only guards work inside one worker
+/// lifetime, and a restart abandons that work anyway.
+const WARNED_TABS_KEY = "warnedTabs";
+class PersistedTabSet extends Set {
+  add(tabId) {
+    const had = this.has(tabId);
+    super.add(tabId);
+    if (!had) this._save();
+    return this;
+  }
+  delete(tabId) {
+    const removed = super.delete(tabId);
+    if (removed) this._save();
+    return removed;
+  }
+  _save() {
+    try {
+      const saved = chrome.storage.session.set({ [WARNED_TABS_KEY]: [...this] });
+      ignoreRejection(saved);
+    } catch {
+      // Storage unavailable: the in-memory set still works for this lifetime.
+    }
+  }
+  async restore() {
+    try {
+      const stored = await chrome.storage.session.get(WARNED_TABS_KEY);
+      const ids = stored && stored[WARNED_TABS_KEY];
+      if (Array.isArray(ids)) {
+        // Union, not replace: a warning added while this read was in flight
+        // must survive it. Calls super.add: hydration needs no write-back.
+        for (const id of ids) if (tabScope(id)) super.add(id);
+      }
+    } catch {
+      // Nothing to restore.
+    }
+  }
+}
+const warnedTabs = new PersistedTabSet();
+const warnedTabsReady = warnedTabs.restore();
+
+function sendToGrab(url, tabId) {
+  const grabUrl = toGrabUrl(url);
+  if (!grabUrl) return;
+  // Name the tab the user acted on; without an id the browser picks the
+  // "current window", which is the wrong one when several are open.
+  updateTab(tabId, grabUrl);
+}
+
+function updateTab(tabId, url) {
+  const r =
+    tabId != null && tabId >= 0
+      ? chrome.tabs.update(tabId, { url })
+      : chrome.tabs.update({ url });
+  ignoreRejection(r);
+}
+
 const MAX_HANDOFF_COOKIES = 100;
 const MAX_HANDOFF_BODY_BYTES = 32 * 1024;
 
@@ -1005,53 +1069,6 @@ async function showCookieWarning(ctx) {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = info.menuItemId;
-  if (typeof id === "string" && id.startsWith(VIDEO_ITEM_PREFIX)) {
-    // A detected video: same explicit-send channel as the main item (the
-    // user picked this tab), not the background-tab interception channel.
-    // Resolve against the list the menu was built from: it was filtered
-    // (master playlists) and may belong to another window's tab.
-    // videoUi.menuUrls is in-memory; after a worker restart, read the persisted copy.
-    let urls = videoUi.menuUrls;
-    let frames = videoUi.menuFrames;
-    if (urls.length === 0 || frames.length !== urls.length) {
-      try {
-        const stored = await chrome.storage.session.get(["menuUrls", "menuFrames"]);
-        if (urls.length === 0 && Array.isArray(stored.menuUrls)) urls = stored.menuUrls;
-        if (frames.length !== urls.length && Array.isArray(stored.menuFrames)) {
-          frames = stored.menuFrames;
-        }
-      } catch {
-        // Fall through without attaching captions to an unknown frame.
-      }
-    }
-    const index = Number(id.slice(VIDEO_ITEM_PREFIX.length));
-    const url = urls[index];
-    const frameId = frames[index];
-    // A detected stream is paired only with captions from the same frame and
-    // playback session. Restore session state before reading those candidates.
-    let captions = [];
-    if (url && tab && tabScope(tab.id) && Number.isInteger(frameId)) {
-      await restoreVideoFinds(tab.id);
-      captions = captionCandidatesForStream(
-        tab.id,
-        frameId,
-        url,
-        urls.filter((_, candidateIndex) => frames[candidateIndex] === frameId),
-      );
-    }
-    // Try the paired HTTP handoff first; fall back to grab:// only if Grab is
-    // unreachable. Unpaired requests remain URL-only inside postToGrab().
-    if (url) {
-      await explicitSend(url, {
-        tabId: tab && tab.id,
-        incognito: tab && tab.incognito === true,
-        referer: tab && tab.url,
-        captions,
-        cookieStoreId: tab && tab.cookieStoreId,
-      });
-    }
-    return;
-  }
   if (id !== "sendToGrab") return;
   // Prefer the top-level tab URL: some context-menu invocations report only
   // a frame/origin URL in info.pageUrl, which is not enough for site extractors.

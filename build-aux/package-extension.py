@@ -1,29 +1,37 @@
 #!/usr/bin/env python3
-"""Assemble the exact runtime tree used by Firefox lint and release archives."""
+"""Assemble the explicit runtime file set used by Firefox lint and release archives."""
 
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-EXCLUDED_ROOT_DIRECTORIES = {
-    ".git",
-    ".github",
-    "assets",
-    "amo-assets",
-    "build-aux",
-    "node_modules",
-    "test",
-}
-EXCLUDED_ROOT_FILES = {
-    "README.md",
-    "package.json",
-    "package-lock.json",
-}
+# New repository files are not extension runtime files by default. Update this
+# list deliberately when a new script, page, icon or license must ship.
+RUNTIME_FILES = (
+    "LICENSE",
+    "LICENSES/LUCIDE-SETTINGS-ICON.txt",
+    "background.js",
+    "content.js",
+    "handoff.js",
+    "hls.js",
+    "intercept.js",
+    "options.html",
+    "options.js",
+    "popup.html",
+    "popup.js",
+    "settings.js",
+    "shared.js",
+    "video-menu.js",
+    "video-state.js",
+    "icons/icon128.png",
+    "icons/icon16.png",
+    "icons/icon32.png",
+    "icons/icon48.png",
+)
 
 
 def assemble(target: str, output: Path, force: bool = False) -> None:
@@ -58,40 +66,25 @@ def assemble(target: str, output: Path, force: bool = False) -> None:
             destination.unlink()
     destination.mkdir(parents=True, exist_ok=True)
 
-    for current, directories, filenames in os.walk(ROOT):
-        current_path = Path(current)
-        relative_directory = current_path.relative_to(ROOT)
-        at_root = relative_directory == Path(".")
-        directories[:] = sorted(
-            directory
-            for directory in directories
-            if not (at_root and directory in EXCLUDED_ROOT_DIRECTORIES)
-        )
+    for relative in RUNTIME_FILES:
+        source = ROOT / relative
+        resolved = source.resolve()
+        if source.is_symlink() or not source.is_file() or ROOT not in resolved.parents:
+            raise FileNotFoundError(f"required runtime file is missing or unsafe: {relative}")
+        target_path = destination / relative
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target_path)
 
-        for filename in sorted(filenames):
-            relative_path = relative_directory / filename
-            if relative_path.as_posix() in EXCLUDED_ROOT_FILES:
-                continue
-            if (
-                relative_path.parent == Path(".") and
-                filename.startswith("grab-extension-") and
-                filename.endswith(".zip")
-            ):
-                continue
-            if relative_path == Path("manifest.firefox.json"):
-                continue
-            if target == "firefox" and relative_path == Path("manifest.json"):
-                continue
-
-            source = current_path / filename
-            if source.is_symlink() or not source.is_file():
-                continue
-            target_path = destination / relative_path
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target_path)
-
-    if target == "firefox":
-        shutil.copy2(ROOT / "manifest.firefox.json", destination / "manifest.json")
+    manifest_name = "manifest.json" if target == "chrome" else "manifest.firefox.json"
+    manifest_source = ROOT / manifest_name
+    resolved_manifest = manifest_source.resolve()
+    if (
+        manifest_source.is_symlink()
+        or not manifest_source.is_file()
+        or ROOT not in resolved_manifest.parents
+    ):
+        raise FileNotFoundError(f"required package manifest is missing or unsafe: {manifest_name}")
+    shutil.copy2(manifest_source, destination / "manifest.json")
 
 
 def main() -> None:
@@ -101,7 +94,7 @@ def main() -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="replace an existing non-empty output directory or file",
+        help="replace an existing non-empty output directory or file"
     )
     arguments = parser.parse_args()
     assemble(arguments.target, arguments.output, force=arguments.force)

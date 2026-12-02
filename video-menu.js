@@ -82,62 +82,7 @@ async function tabOriginForHlsFetch(tabId) {
 /// null for everything else (segments, audio, images, pages). Manifests win on
 /// content type alone because some are served extensionless; extensionless
 /// media is NOT guessed because DASH segments look exactly like that.
-function isAudioOnlyPlaylistUrl(url, contentType = "") {
-  try {
-    const pathname = new URL(url).pathname.toLowerCase();
-    const segments = pathname.split("/").filter(Boolean);
-    const filename = segments.pop() || "";
-    const basename = filename.replace(/\.(?:m3u8|m3u|mpd)$/i, "");
-    const contentTypeIsAudioPlaylist =
-      contentType === "audio/x-mpegurl" || contentType === "audio/mpegurl";
-    return (
-      segments.some((part) => /^(?:audioonly|audio[-_]only|audio[-_]track)$/.test(part)) ||
-      (segments.includes("audio") && contentTypeIsAudioPlaylist) ||
-      /^(?:audio|audioonly|audio[-_]only|audio[-_]playlist|audioplaylist)(?:[._-].*)?$/.test(basename)
-    );
-  } catch {
-    return false;
-  }
-}
 
-function classifyStream(url, contentType) {
-  const u = String(url || "").toLowerCase();
-  if (!/^https?:\/\//i.test(u)) return null;
-  const ct = String(contentType || "").toLowerCase().split(";")[0].trim();
-  // Match the extension on the path only: "?file=a.mp4" is not a media file.
-  let path;
-  try {
-    path = new URL(u).pathname;
-  } catch {
-    return null;
-  }
-  // Some HLS servers use audio/x-mpegurl for audio-only playlists. Reject
-  // explicit audio responses and audio-named playlists before extension
-  // detection, including playlists served with application/* MIME types.
-  if (
-    isAudioOnlyPlaylistUrl(url, ct) ||
-    (/^audio\//.test(ct) && ct !== "audio/x-mpegurl" && ct !== "audio/mpegurl")
-  ) return null;
-  if (/\.(m3u8|m3u|mpd)$/.test(path)) return "manifest";
-  if (
-    ct === "application/vnd.apple.mpegurl" ||
-    ct === "application/x-mpegurl" ||
-    ct === "application/mpegurl" ||
-    ct === "audio/x-mpegurl" ||
-    ct === "audio/mpegurl" ||
-    ct === "application/dash+xml"
-  ) {
-    return "manifest";
-  }
-  if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(path)) return "media";
-  // Captions are fetched as separate .vtt/.srt responses. text/plain alone is
-  // never enough: ordinary text files must stay unclassified.
-  if (/\.(vtt|srt)$/.test(path)) return "caption";
-  if (ct === "text/vtt" || ct === "text/webvtt" || ct === "application/x-subrip") {
-    return "caption";
-  }
-  return null;
-}
 
 // Keep the complete context-menu name, including a truncation ellipsis,
 // within 32 grapheme clusters. File/folder names and page titles share the cap.
@@ -278,17 +223,6 @@ function menuRowTitle(name, quality) {
 }
 
 /// "hls", "dash" or null (a direct file), by URL extension only.
-function manifestKind(url) {
-  let path;
-  try {
-    path = new URL(url).pathname;
-  } catch {
-    return null;
-  }
-  if (/\.(m3u8|m3u)$/i.test(path)) return "hls";
-  if (/\.mpd$/i.test(path)) return "dash";
-  return null;
-}
 
 /// Menu model for one detected URL: {url, kind, rows}. `ctx.height` is
 /// the height the player reported for a direct file.
@@ -336,9 +270,6 @@ function manifestFolderKey(url, kind) {
 }
 
 /// A sniffed/DOM kind that denotes a playlist rather than a direct file.
-function isManifestKind(kind) {
-  return kind === "hls" || kind === "dash" || kind === "manifest";
-}
 
 
 /// Prefer confirmed HLS masters over only the child playlists they explicitly
@@ -666,9 +597,6 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
 
 // A manifest must precede an element's resource start and be close enough to
 // that event to be a plausible request for the same playback session.
-const VIDEO_MANIFEST_ATTRIBUTION_WINDOW_MS = 30_000;
-const VIDEO_MANIFEST_POST_LOAD_WINDOW_MS = 5_000;
-const VIDEO_MANIFEST_ATTRIBUTION_TIE_MS = 250;
 
 function domVideosFor(tabId) {
   const f = videoFinds.get(tabId);
@@ -678,19 +606,11 @@ function domVideosFor(tabId) {
   return out;
 }
 
-function sniffedUrlsForFrame(finds, frameId) {
-  if (finds.sniffedByFrame instanceof Map) return finds.sniffedByFrame.get(frameId) || [];
-  return frameId === 0 && Array.isArray(finds.sniffed) ? finds.sniffed : [];
-}
 
 function mediaUrlsForFrame(finds, frameId) {
   return finds.mediaByFrame instanceof Map ? finds.mediaByFrame.get(frameId) || [] : [];
 }
 
-function kindsForFrame(finds, frameId) {
-  if (finds.kindsByFrame instanceof Map) return finds.kindsByFrame.get(frameId) || new Map();
-  return frameId === 0 && finds.kinds instanceof Map ? finds.kinds : new Map();
-}
 
 function findVideoForSource(tabId, srcUrl, frameId) {
   if (typeof srcUrl !== "string" || !srcUrl) return null;
@@ -724,25 +644,8 @@ function findVideoForSource(tabId, srcUrl, frameId) {
   return null;
 }
 
-function sniffTimesForFrame(finds, frameId) {
-  return finds.sniffTimesByFrame instanceof Map
-    ? finds.sniffTimesByFrame.get(frameId) || new Map()
-    : new Map();
-}
 
-function sniffFirstSeenTimesForFrame(finds, frameId) {
-  return finds.sniffFirstSeenByFrame instanceof Map
-    ? finds.sniffFirstSeenByFrame.get(frameId) || new Map()
-    : sniffTimesForFrame(finds, frameId);
-}
 
-function sniffedManifestsForFrame(finds, frameId) {
-  const kinds = kindsForFrame(finds, frameId);
-  return sniffedUrlsForFrame(finds, frameId).filter((url) => {
-    const kind = manifestKind(url) || kinds.get(videoUrlIdentityKey(url, finds, frameId));
-    return isManifestKind(kind) && !isSegmentLikeVideoUrl(url);
-  });
-}
 
 function videoManifestPriority(url, kinds, finds = null, frameId = null) {
   const kind = manifestKind(url) || (kinds && kinds.get(videoUrlIdentityKey(url, finds, frameId)));
@@ -751,57 +654,6 @@ function videoManifestPriority(url, kinds, finds = null, frameId = null) {
 
 /// A lone active player owns every manifest observed in its frame. With
 /// concurrent players, use each stream's first request time to disambiguate.
-function attributedManifestUrlsForVideo(
-  videos,
-  targetVideo,
-  manifests,
-  sniffTimes,
-  firstSeenTimes = sniffTimes,
-  finds = null,
-  frameId = null,
-) {
-  if (!Array.isArray(videos) || !videos.includes(targetVideo)) return [];
-  if (videos.length === 1) return Array.isArray(manifests) ? manifests : [];
-
-  const elementIds = new Set();
-  for (const video of videos) {
-    if (
-      !video ||
-      !Number.isSafeInteger(video.elementId) ||
-      video.elementId <= 0 ||
-      !Number.isFinite(video.loadStartedAt) ||
-      video.loadStartedAt < 0 ||
-      elementIds.has(video.elementId)
-    ) return [];
-    elementIds.add(video.elementId);
-  }
-
-  const attributed = [];
-  for (const url of manifests || []) {
-    const observedAt = firstSeenTimes instanceof Map
-      ? firstSeenTimes.get(videoUrlIdentityKey(url, finds, frameId))
-      : null;
-    if (!Number.isFinite(observedAt) || observedAt < 0) continue;
-    const possibleOwners = videos
-      .map((video) => {
-        const gap = video.loadStartedAt - observedAt;
-        return { video, gap, distance: Math.abs(gap) };
-      })
-      .filter(({ gap }) =>
-        Number.isFinite(gap) &&
-        gap >= -VIDEO_MANIFEST_POST_LOAD_WINDOW_MS &&
-        gap <= VIDEO_MANIFEST_ATTRIBUTION_WINDOW_MS
-      )
-      .sort((a, b) => a.distance - b.distance);
-    if (possibleOwners.length === 0) continue;
-    if (
-      possibleOwners.length > 1 &&
-      possibleOwners[1].distance - possibleOwners[0].distance <= VIDEO_MANIFEST_ATTRIBUTION_TIE_MS
-    ) continue;
-    if (possibleOwners[0].video === targetVideo) attributed.push(url);
-  }
-  return attributed;
-}
 
 async function bestManifestForVideo(tabId, finds, frameId, candidates, targetVideo = null) {
   if (!candidates || candidates.length === 0) return null;
@@ -962,272 +814,28 @@ function videoUrlCandidatePriority(finds, url, frameId = null) {
     : 10;
 }
 
-const AUTH_QUERY_PARAMETER_NAME =
-  /^(?:access[-_]?token|api[-_]?token|auth|auth[-_]?key|auth[-_]?token|authorization|bearer|_hls_msn|_hls_part|exp|expires|expiry|hdnea|hdnts|hmac|jwt|policy|session[-_]?token|sig|signature|token|x-amz-(?:credential|date|expires|security-token|signature)|x-goog-(?:algorithm|credential|date|expires|signature))$/i;
 
 /// Query parameter values used for adaptive HLS identity.
-function queryParameterSignatures(url) {
-  const signatures = new Map();
-  try {
-    const parsed = new URL(url);
-    for (const parameter of parsed.search.slice(1).split("&")) {
-      if (!parameter) continue;
-      const separator = parameter.indexOf("=");
-      const rawName = separator < 0 ? parameter : parameter.slice(0, separator);
-      let name;
-      try { name = decodeURIComponent(rawName.replace(/\+/g, " ")); }
-      catch { continue; }
-      if (!name || name.length > 128 || AUTH_QUERY_PARAMETER_NAME.test(name)) continue;
-      const rawValue = separator < 0 ? "" : parameter.slice(separator + 1);
-      let values = signatures.get(name);
-      if (!values) signatures.set(name, values = []);
-      values.push(rawValue);
-    }
-  } catch {
-    // Invalid URLs cannot establish a rotating-parameter pattern.
-  }
-  for (const [name, values] of signatures) signatures.set(name, values.join("\u001f"));
-  return signatures;
-}
 
 /// Promote a name only after four distinct values for one HLS path/frame in 30s.
 /// The bounded manifest list and last-seen map provide the rolling history.
-function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
-  if (!isHlsPlaylistUrl(url)) return [];
-  let parsed;
-  try { parsed = new URL(url); } catch { return []; }
-  const pathKey = parsed.origin + parsed.pathname;
-  const signatures = queryParameterSignatures(url);
-  if (signatures.size === 0) return [];
-  const now = Date.now();
-  const eventTime = Number.isFinite(observedAt) && observedAt >= 0
-    ? Math.min(observedAt, now + 60_000)
-    : now;
-
-  if (!(finds.rotatingQueryParamsByFrame instanceof Map)) finds.rotatingQueryParamsByFrame = new Map();
-  let paths = finds.rotatingQueryParamsByFrame.get(frameId);
-  if (!paths) finds.rotatingQueryParamsByFrame.set(frameId, paths = new Map());
-  let rotating = paths.get(pathKey);
-  if (!rotating) paths.set(pathKey, rotating = new Map());
-
-  const existingUrls = finds.sniffedByFrame instanceof Map
-    ? finds.sniffedByFrame.get(frameId) || []
-    : [];
-  const times = finds.sniffTimesByFrame instanceof Map
-    ? finds.sniffTimesByFrame.get(frameId)
-    : null;
-  const promotedNames = [];
-
-  for (const [name, signature] of signatures) {
-    const activeUntil = rotating.get(name) || 0;
-    if (activeUntil > now) {
-      rotating.set(name, Math.max(activeUntil, now + ADAPTIVE_QUERY_VARIANT_WINDOW_MS));
-      continue;
-    }
-    if (activeUntil) rotating.delete(name);
-    const variants = new Set([signature]);
-    for (const candidate of existingUrls) {
-      let other;
-      try { other = new URL(candidate); } catch { continue; }
-      if (other.origin + other.pathname !== pathKey) continue;
-      const candidateSignature = queryParameterSignatures(candidate).get(name);
-      if (candidateSignature === undefined) continue;
-      const seenAt = times instanceof Map
-        ? times.get(videoUrlIdentityKey(candidate)) ??
-          times.get(videoUrlIdentityKey(candidate, finds, frameId)) ??
-          times.get(videoUrlIdentityKey(candidate, null, null, name))
-        : null;
-      if (
-        !Number.isFinite(seenAt) ||
-        seenAt < eventTime - ADAPTIVE_QUERY_VARIANT_WINDOW_MS ||
-        seenAt > eventTime + 60_000
-      ) continue;
-      variants.add(candidateSignature);
-    }
-    if (variants.size > ADAPTIVE_QUERY_VARIANT_LIMIT) {
-      rotating.set(name, now + ADAPTIVE_QUERY_VARIANT_WINDOW_MS);
-      promotedNames.push(name);
-    }
-  }
-
-  for (const [name, expiresAt] of rotating) {
-    if (!Number.isFinite(expiresAt) || expiresAt <= now) rotating.delete(name);
-  }
-  while (rotating.size > ADAPTIVE_QUERY_PARAMETER_LIMIT) {
-    const earliest = [...rotating].sort((a, b) => a[1] - b[1])[0];
-    if (!earliest) break;
-    rotating.delete(earliest[0]);
-  }
-  while (paths.size > MAX_MANIFESTS_PER_FRAME) {
-    const earliest = [...paths].sort((a, b) =>
-      Math.max(0, ...a[1].values()) - Math.max(0, ...b[1].values()))[0];
-    if (!earliest) break;
-    paths.delete(earliest[0]);
-  }
-  if (rotating.size === 0) paths.delete(pathKey);
-  if (paths.size === 0) finds.rotatingQueryParamsByFrame.delete(frameId);
-  return promotedNames;
-}
 
 /// Re-key one frame's URL lists and metadata from a supplied previous identity
 /// to the identity currently selected by videoUrlIdentityKey.
-function rekeyAdaptiveQueryPath(finds, frameId, pathKey, oldIdentityForUrl) {
-  const listMaps = [finds.sniffedByFrame, finds.mediaByFrame, finds.wholeMediaByFrame];
-  const urls = [];
-  for (const listMap of listMaps) {
-    for (const url of (listMap instanceof Map ? listMap.get(frameId) || [] : [])) {
-      if (urlPathKey(url) === pathKey) urls.push(url);
-    }
-  }
-  if (urls.length === 0) return false;
-  const keyChanges = new Map(urls.map((url) => [
-    oldIdentityForUrl(url),
-    videoUrlIdentityKey(url, finds, frameId),
-  ]));
-  if (![...keyChanges].some(([oldKey, newKey]) => oldKey !== newKey)) return false;
-
-  const oldTimes = finds.sniffTimesByFrame.get(frameId) || new Map();
-  const rekeyMap = (map, combine) => {
-    if (!(map instanceof Map)) return;
-    const values = map.get(frameId);
-    if (!(values instanceof Map)) return;
-    const next = new Map();
-    for (const [oldKey, value] of values) {
-      const key = keyChanges.get(oldKey) || oldKey;
-      next.set(key, next.has(key) ? combine(next.get(key), value) : value);
-    }
-    map.set(frameId, next);
-  };
-  rekeyMap(finds.kindsByFrame, (_old, value) => value);
-  rekeyMap(finds.sniffSequencesByFrame, Math.min);
-  rekeyMap(finds.sniffTimesByFrame, Math.max);
-  rekeyMap(finds.sniffFirstSeenByFrame, Math.min);
-  rekeyMap(finds.mediaSizesByFrame, Math.max);
-
-  for (const listMap of listMaps) {
-    if (!(listMap instanceof Map)) continue;
-    const frameUrls = listMap.get(frameId);
-    if (!Array.isArray(frameUrls)) continue;
-    const selected = new Map();
-    for (const url of frameUrls) {
-      const oldKey = oldIdentityForUrl(url);
-      const key = keyChanges.get(oldKey) || oldKey;
-      const observedAt = oldTimes.get(oldKey) || 0;
-      const previous = selected.get(key);
-      if (!previous || observedAt >= previous.observedAt) selected.set(key, {url, observedAt});
-    }
-    const nextUrls = [...selected.values()].map((entry) => entry.url);
-    if (nextUrls.length) listMap.set(frameId, nextUrls);
-    else listMap.delete(frameId);
-  }
-  return true;
-}
 
 /// Expired adaptive names must be removed from identity *and* metadata keys.
 /// Otherwise the URL helper would restore the query while the maps still use the
 /// collapsed key, breaking timing and attribution after an idle period.
-function pruneExpiredAdaptiveQueryMarkers(finds, frameId, now = Date.now()) {
-  const paths = finds && finds.rotatingQueryParamsByFrame instanceof Map
-    ? finds.rotatingQueryParamsByFrame.get(frameId)
-    : null;
-  if (!(paths instanceof Map)) return false;
-
-  let changed = false;
-  for (const [pathKey, parameters] of paths) {
-    if (!(parameters instanceof Map)) {
-      paths.delete(pathKey);
-      changed = true;
-      continue;
-    }
-    const previouslyRotatingNames = new Set(parameters.keys());
-    const expiredNames = [...parameters]
-      .filter(([, expiresAt]) => !Number.isFinite(expiresAt) || expiresAt <= now)
-      .map(([name]) => name);
-    if (expiredNames.length === 0) continue;
-
-    for (const name of expiredNames) parameters.delete(name);
-    rekeyAdaptiveQueryPath(
-      finds,
-      frameId,
-      pathKey,
-      (url) => videoUrlIdentityKey(url, null, null, null, previouslyRotatingNames),
-    );
-    changed = true;
-    if (parameters.size === 0) paths.delete(pathKey);
-  }
-  if (paths.size === 0) finds.rotatingQueryParamsByFrame.delete(frameId);
-  return changed;
-}
 
 /// Re-key state for one path when one or more new parameters become volatile.
 /// Previously rotating names stay excluded; newly promoted names are restored
 /// in the old key so metadata moves cleanly to the new, more compact identity.
-function collapseAdaptiveQueryPath(finds, frameId, pathKey, newlyRotatingNames) {
-  const paths = finds.rotatingQueryParamsByFrame.get(frameId);
-  const rotating = paths instanceof Map ? paths.get(pathKey) : null;
-  const previousNames = new Set(
-    rotating instanceof Map
-      ? [...rotating.keys()].filter((name) => !newlyRotatingNames.has(name))
-      : [],
-  );
-  return rekeyAdaptiveQueryPath(
-    finds,
-    frameId,
-    pathKey,
-    (url) => videoUrlIdentityKey(url, null, null, null, previousNames),
-  );
-}
 
 /// Build a stable request identity while ignoring recognized auth parameters
 /// and parameters observed rotating for this frame/path.
-function videoUrlIdentityKey(url, finds = null, frameId = null, ignoredParameterName = null, additionallyIgnoredNames = null) {
-  try {
-    const parsed = new URL(url);
-    const pathKey = parsed.origin + parsed.pathname;
-    const paths = finds && finds.rotatingQueryParamsByFrame instanceof Map ? finds.rotatingQueryParamsByFrame.get(frameId) : null;
-    const markers = paths instanceof Map ? paths.get(pathKey) : null;
-    const rotatingNames = new Set();
-    if (markers instanceof Map) {
-      const now = Date.now();
-      for (const [name, expiresAt] of markers) if (Number.isFinite(expiresAt) && expiresAt > now) rotatingNames.add(name);
-    }
-    const retainedParameters = parsed.search
-      .slice(1)
-      .split("&")
-      .filter((parameter) => {
-        if (!parameter) return true;
-        const separator = parameter.indexOf("=");
-        const rawName = separator < 0 ? parameter : parameter.slice(0, separator);
-        let name;
-        try {
-          name = decodeURIComponent(rawName.replace(/\+/g, " "));
-        } catch {
-          return true;
-        }
-        return name !== ignoredParameterName &&
-          !(additionallyIgnoredNames instanceof Set && additionallyIgnoredNames.has(name)) &&
-          !AUTH_QUERY_PARAMETER_NAME.test(name) &&
-          !rotatingNames.has(name);
-      })
-      .join("&");
-    return pathKey +
-      (retainedParameters ? `?${retainedParameters}` : "");
-  } catch {
-    return url;
-  }
-}
 
 /// Retained non-auth query parameters identify a stream variant. Used when
 /// matching path-only child keys returned by the paired HLS inspection API.
-function videoUrlQueryIdentityKey(url, finds = null, frameId = null) {
-  try {
-    const parsed = new URL(url);
-    const pathPrefix = parsed.origin + parsed.pathname;
-    return videoUrlIdentityKey(url, finds, frameId).slice(pathPrefix.length);
-  } catch {
-    return "";
-  }
-}
 
 /// Deduplicate URL/frame candidates while retaining non-auth query parameters.
 /// Identity may span frames, but ranking always uses the frame that observed
@@ -1617,48 +1225,12 @@ function captionCandidatesForStream(tabId, frameId, url, peerUrls = []) {
 /// Used to dedupe and match playlists whose auth tokens rotate.
 /// (Path-key technique ported from jvillegasd/media-bridge, MIT,
 /// Copyright (c) 2026 Johnny Villegas.)
-function urlPathKey(u) {
-  try {
-    const p = new URL(u);
-    return p.origin + p.pathname;
-  } catch {
-    return String(u);
-  }
-}
 
 /// True for a URL that asks the server for part of a file: "bytestart" /
 /// "byteend" / "byte_range" parameters (Facebook-style CDNs) or a numeric
 /// "range=0-999" (googlevideo). Such a URL is a slice, not the video. Applied
 /// to whole-media candidates only, never to manifests.
-function isByteRangeSliceUrl(url) {
-  try {
-    const { searchParams } = new URL(url);
-    for (const [key, value] of searchParams) {
-      const name = key.toLowerCase();
-      if (name === "bytestart" || name === "byteend" || /^byte_?range$/.test(name)) return true;
-      if (name === "range" && /^\d+-\d*$/.test(value)) return true;
-    }
-    return false;
-  } catch {
-    return true;
-  }
-}
 
-function isSegmentLikeVideoUrl(url) {
-  try {
-    const path = new URL(url).pathname.toLowerCase();
-    const basename = path.split("/").filter(Boolean).pop() || "";
-    if (/(?:^|\/)(?:segments?|chunks?|fragments?|previews?|pre[-_]rolls?|prerolls?|mid[-_]rolls?|midrolls?|post[-_]rolls?|postrolls?|thumbnails?|storyboards?|sprites?|subtitles?|captions?|audio[-_]only|audioonly|prefetch(?:es)?)(?:\/|$)/.test(path)) {
-      return true;
-    }
-    if (/^(?:ad|advert|advertisement|promo|thumbnail|thumb|storyboard|sprite|preroll|midroll|postroll|prefetch)(?:[._-]|$)/.test(basename)) {
-      return true;
-    }
-    return /^(?:seg(?:ment)?[._-]?\d+|(?:chunk|frag(?:ment)?)[._-]+\d+)(?:[._-]|$)/.test(basename);
-  } catch {
-    return true;
-  }
-}
 
 /// Return Content-Length only for a whole-object response suitable for a
 /// conservative blob-player fallback. Partial responses are never candidates.
@@ -2134,6 +1706,59 @@ function registerSniffer() {
 
 registerSniffer();
 
+// The video submenu owns its click path; handoff.js handles generic menu items.
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  const id = info.menuItemId;
+  if (typeof id === "string" && id.startsWith(VIDEO_ITEM_PREFIX)) {
+    // A detected video: same explicit-send channel as the main item (the
+    // user picked this tab), not the background-tab interception channel.
+    // Resolve against the list the menu was built from: it was filtered
+    // (master playlists) and may belong to another window's tab.
+    // videoUi.menuUrls is in-memory; after a worker restart, read the persisted copy.
+    let urls = videoUi.menuUrls;
+    let frames = videoUi.menuFrames;
+    if (urls.length === 0 || frames.length !== urls.length) {
+      try {
+        const stored = await chrome.storage.session.get(["menuUrls", "menuFrames"]);
+        if (urls.length === 0 && Array.isArray(stored.menuUrls)) urls = stored.menuUrls;
+        if (frames.length !== urls.length && Array.isArray(stored.menuFrames)) {
+          frames = stored.menuFrames;
+        }
+      } catch {
+        // Fall through without attaching captions to an unknown frame.
+      }
+    }
+    const index = Number(id.slice(VIDEO_ITEM_PREFIX.length));
+    const url = urls[index];
+    const frameId = frames[index];
+    // A detected stream is paired only with captions from the same frame and
+    // playback session. Restore session state before reading those candidates.
+    let captions = [];
+    if (url && tab && tabScope(tab.id) && Number.isInteger(frameId)) {
+      await restoreVideoFinds(tab.id);
+      captions = captionCandidatesForStream(
+        tab.id,
+        frameId,
+        url,
+        urls.filter((_, candidateIndex) => frames[candidateIndex] === frameId),
+      );
+    }
+    // Try the paired HTTP handoff first; fall back to grab:// only if Grab is
+    // unreachable. Unpaired requests remain URL-only inside postToGrab().
+    if (url) {
+      await explicitSend(url, {
+        tabId: tab && tab.id,
+        incognito: tab && tab.incognito === true,
+        referer: tab && tab.url,
+        captions,
+        cookieStoreId: tab && tab.cookieStoreId,
+      });
+    }
+    return;
+  }
+});
+
+
 // --- Video detector content script ------------------------------------------
 //
 // Not declared in the manifest: a static content_scripts entry for every site
@@ -2143,34 +1768,60 @@ registerSniffer();
 // triggers cannot both see "not registered" and double-register.
 
 const VIDEO_SCRIPT_ID = "grab-video-detector";
+const VIDEO_SCRIPT_DEFINITION = Object.freeze({
+  id: VIDEO_SCRIPT_ID,
+  matches: SHARED_PAGE_ORIGINS,
+  js: Object.freeze(["content.js"]),
+  allFrames: true,
+  runAt: "document_idle",
+  persistAcrossSessions: true,
+});
 let videoScriptSync = Promise.resolve();
+
+function videoScriptDefinitionMatches(script) {
+  return Boolean(
+    script &&
+    script.id === VIDEO_SCRIPT_ID &&
+    Array.isArray(script.matches) &&
+    script.matches.length === VIDEO_SCRIPT_DEFINITION.matches.length &&
+    VIDEO_SCRIPT_DEFINITION.matches.every((match) => script.matches.includes(match)) &&
+    Array.isArray(script.js) &&
+    script.js.length === VIDEO_SCRIPT_DEFINITION.js.length &&
+    VIDEO_SCRIPT_DEFINITION.js.every((file, index) => script.js[index] === file) &&
+    script.allFrames === VIDEO_SCRIPT_DEFINITION.allFrames &&
+    (script.runAt ?? "document_idle") === VIDEO_SCRIPT_DEFINITION.runAt &&
+    (script.persistAcrossSessions ?? true) === VIDEO_SCRIPT_DEFINITION.persistAcrossSessions &&
+    (script.world ?? "ISOLATED") === "ISOLATED" &&
+    (!script.excludeMatches || script.excludeMatches.length === 0) &&
+    script.matchOriginAsFallback !== true &&
+    (!script.css || script.css.length === 0)
+  );
+}
 
 async function syncVideoScriptNow() {
   const scripting = chrome.scripting;
   if (!scripting || typeof scripting.registerContentScripts !== "function") return;
   const settings = await getSettings();
   const wanted = settings.detectVideos !== false && (await hasVideoAccess());
-  let registered = false;
+  let found = null;
   try {
-    const found = await scripting.getRegisteredContentScripts({ ids: [VIDEO_SCRIPT_ID] });
-    registered = Array.isArray(found) && found.length > 0;
+    found = await scripting.getRegisteredContentScripts({ ids: [VIDEO_SCRIPT_ID] });
   } catch {
-    // Treat an unreadable registry as "not registered"; a duplicate-id error
-    // below is caught as well.
+    // Retry when the next permission/settings event triggers synchronization.
   }
+  if (!Array.isArray(found)) return;
+  const definitionMatches = found.length === 1 && videoScriptDefinitionMatches(found[0]);
   try {
-    if (wanted && !registered) {
-      await scripting.registerContentScripts([
-        {
-          id: VIDEO_SCRIPT_ID,
-          matches: SHARED_PAGE_ORIGINS,
-          js: ["shared.js", "content.js"],
-          allFrames: true,
-          runAt: "document_idle",
-          persistAcrossSessions: true,
-        },
-      ]);
-    } else if (!wanted && registered) {
+    if (wanted && !definitionMatches) {
+      if (found.length > 0) {
+        await scripting.unregisterContentScripts({ ids: [VIDEO_SCRIPT_ID] });
+      }
+      await scripting.registerContentScripts([{
+        ...VIDEO_SCRIPT_DEFINITION,
+        matches: [...VIDEO_SCRIPT_DEFINITION.matches],
+        js: [...VIDEO_SCRIPT_DEFINITION.js],
+      }]);
+    } else if (!wanted && found.length > 0) {
       await scripting.unregisterContentScripts({ ids: [VIDEO_SCRIPT_ID] });
     }
   } catch {
@@ -2232,7 +1883,7 @@ function classifyVideoReport(msg, finds, frameId) {
   const candidates = normalizeVideoReport(msg.videos);
   const previousVideos = finds.frames.get(frameId) || [];
   const retiredBeforeReport = finds.retiredFrames.get(frameId) || null;
-  const lifecycle = msg.lifecycle;
+  const lifecycle = normalizeVideoLifecycle(msg.lifecycle);
   const lifecycleSource = validLifecycleSource(msg.lifecycleSource);
   const previousVideoSources = previousVideos.map((video) => {
     if (!video || typeof video !== "object") return null;

@@ -5,7 +5,7 @@
 //   - intercept.js: automatic download interception.
 //   - video-state.js: per-tab video detections and their session persistence.
 //   - video-menu.js: video detection and the right-click menu.
-// This file holds the shared helpers and the runtime message dispatcher.
+// This file wires worker startup and runtime message dispatch.
 //
 // Three jobs:
 //   1. Automatic interception: browser downloads are cancelled and POSTed to
@@ -57,7 +57,6 @@ function restrictContentScriptStorage(area) {
 restrictContentScriptStorage(chrome.storage.local);
 restrictContentScriptStorage(chrome.storage.sync);
 
-const GRAB_SCHEME = "grab://";
 
 // Browser startup time (Varia pattern): chrome.downloads.onCreated can re-fire
 // on startup for downloads from a previous session. Anything with a startTime
@@ -79,140 +78,32 @@ chrome.runtime.onStartup.addListener(() => {
 /// file:, …) cannot be handed off and returns null. The original scheme is
 /// carried as the first path segment (grab://https/host/...) so Grab can
 /// restore http vs https; needs Grab 4.7.1+.
-function toGrabUrl(url) {
-  if (typeof url !== "string") return null;
-  const delimiter = url.indexOf("://");
-  if (delimiter < 0) return null;
-  const scheme = url.slice(0, delimiter).toLowerCase();
-  if (scheme !== "http" && scheme !== "https") return null;
-  // Grab refuses credentials in links: the grab:// URL passes through
-  // argv (xdg-open), which other local users can read. Use the parsed URL for
-  // serialization too: WHATWG parsing normalizes tabs and other input.
-  const parsed = parseHttpUrl(url);
-  if (!parsed || parsed.protocol !== `${scheme}:`) return null;
-  const destination = parsed.href.slice(parsed.protocol.length + 2);
-  return `${GRAB_SCHEME}${scheme}/${destination}`;
-}
 
 /// Explicit user action (keyboard shortcut, context menu):
 /// navigate the active tab to the grab: URL. The user acted on this tab, and
 /// external-protocol navigations are handed to the OS without replacing the
 /// page (the mailto: mechanism), so the tab is left alone. Never use this for
 /// automatic interception: the download can come from any tab, or none.
-function sendToGrab(url, tabId) {
-  const grabUrl = toGrabUrl(url);
-  if (!grabUrl) return;
-  // Name the tab the user acted on; without an id the browser picks the
-  // "current window", which is the wrong one when several are open.
-  updateTab(tabId, grabUrl);
-}
 
 /// Navigate `tabId` to `url`, falling back to the current window's active tab
 /// when there is no real tab (TAB_ID_NONE is -1: devtools and similar). A tab
 /// that closed in the meantime rejects the promise; nothing to recover.
-function updateTab(tabId, url) {
-  const r =
-    tabId != null && tabId >= 0
-      ? chrome.tabs.update(tabId, { url })
-      : chrome.tabs.update({ url });
-  ignoreRejection(r);
-}
-
-/// Keep URL and body limits aligned with Grab's server-side validation.
-/// The body limit is measured as UTF-8 bytes over the exact JSON string sent.
-// Bound menu creation and per-tab DOM snapshots while retaining many videos.
-const MAX_VIDEO_ITEMS = 50;
-/// Grab rejects longer URLs (HTTP 414), so they are never worth tracking.
-const fitsGrabUrl = (u) =>
-  typeof u === "string" && utf8Bytes(u) <= MAX_GRAB_URL_BYTES;
-
-/// Tabs showing the "unverified Grab" warning badge. Warned tabs keep their
-/// "!" until Grab verifies successfully. The badge outlives the worker, so the
-/// set is written through to session storage and rebuilt on startup; without
-/// that, a restarted worker forgets which tabs are warned and the next
-/// handoff overwrites the warning. Session storage clears with the browser,
-/// matching tab-id lifetime.
-///
-/// Other in-memory coordination (wakeInFlight, deciding, rescanTimers) is
-/// intentionally not persisted: it only guards work inside one worker
-/// lifetime, and a restart abandons that work anyway.
-const WARNED_TABS_KEY = "warnedTabs";
-class PersistedTabSet extends Set {
-  add(tabId) {
-    const had = this.has(tabId);
-    super.add(tabId);
-    if (!had) this._save();
-    return this;
-  }
-  delete(tabId) {
-    const removed = super.delete(tabId);
-    if (removed) this._save();
-    return removed;
-  }
-  _save() {
-    try {
-      const saved = chrome.storage.session.set({ [WARNED_TABS_KEY]: [...this] });
-      ignoreRejection(saved);
-    } catch {
-      // Storage unavailable: the in-memory set still works for this lifetime.
-    }
-  }
-  async restore() {
-    try {
-      const stored = await chrome.storage.session.get(WARNED_TABS_KEY);
-      const ids = stored && stored[WARNED_TABS_KEY];
-      if (Array.isArray(ids)) {
-        // Union, not replace: a warning added while this read was in flight
-        // must survive it. Calls super.add: hydration needs no write-back.
-        for (const id of ids) if (tabScope(id)) super.add(id);
-      }
-    } catch {
-      // Nothing to restore.
-    }
-  }
-}
-const warnedTabs = new PersistedTabSet();
-const warnedTabsReady = warnedTabs.restore();
-
-/// True when the URL path or the server-provided filename ends in a skipped
-/// extension. Download endpoints often name the file only in the latter
-/// (`/download?id=5` -> `report.pdf`), so both decide.
-function isSkipped(url, skipTypes, filename = "") {
-  if (!skipTypes) return false;
-  const extensionOf = (value) => {
-    const base = String(value).split(/[\\/]/).pop();
-    const dot = base.lastIndexOf(".");
-    return dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
-  };
-  const extensions = [];
-  try {
-    extensions.push(extensionOf(new URL(url).pathname));
-  } catch {
-    // An unparseable URL can still be identified by its filename.
-  }
-  if (typeof filename === "string" && filename) {
-    extensions.push(extensionOf(filename));
-  }
-  return skipTypes
-    .split(",")
-    .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
-    .some((s) => s !== "" && extensions.includes(s));
-}
-
-async function getSettings() {
-  return chrome.storage.sync.get(SHARED_DEFAULTS);
-}
 
 getSettings().then((s) => {
   videoUi.detectVideosOn = s.detectVideos !== false;
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  // Messages are internal to this extension. Page content scripts may report
-  // detections, but the popup-only status request must never be answered to a tab.
+  // Options may be open in a tab. Authorize extension pages by URL; content
+  // scripts have sender.tab too, but their sender URL belongs to the web page.
   if (!sender || sender.id !== chrome.runtime.id) return false;
   if (msg && msg.type === "grab-status") {
-    if (sender.tab) return false;
+    const extensionRoot = chrome.runtime.getURL("");
+    if (
+      typeof sender.url !== "string" ||
+      typeof extensionRoot !== "string" ||
+      !sender.url.startsWith(extensionRoot)
+    ) return false;
     grabStatus().then(sendResponse);
     return true; // Keep the channel open for the async answer.
   }
@@ -225,6 +116,7 @@ if (typeof module !== "undefined" && module.exports) {
     parseHttpUrl,
     tabScope,
     isSkipped,
+    normalizeVideoLifecycle,
     minSizeBytes,
     decidePendingAction,
     decidePending,

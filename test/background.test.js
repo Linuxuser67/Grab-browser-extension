@@ -133,7 +133,11 @@ function makeChrome(shared) {
 
   const capture = (name) => ({
     addListener: (fn) => {
-      if (name !== "storage.onChanged" && name !== "permissions.onAdded") {
+      if (
+        name !== "storage.onChanged" &&
+        name !== "permissions.onAdded" &&
+        name !== "menus.onClicked"
+      ) {
         listeners[name] = fn;
         return;
       }
@@ -144,6 +148,9 @@ function makeChrome(shared) {
         : (existing ? [existing] : []);
       handlers.push(fn);
       const dispatch = (...args) => {
+        if (name === "menus.onClicked") {
+          return Promise.all(handlers.map((handler) => handler(...args)));
+        }
         let result;
         for (const handler of handlers) {
           const value = handler(...args);
@@ -254,6 +261,7 @@ function makeChrome(shared) {
     runtime: {
       onInstalled: capture("runtime.onInstalled"),
       id: "grab-extension-test",
+      getURL: (path = "") => "chrome-extension://grab-extension-test/" + String(path),
       onMessage: capture("runtime.onMessage"),
       onStartup: capture("runtime.onStartup"),
       openOptionsPage: async () => calls.push(["runtime.openOptionsPage"]),
@@ -4177,11 +4185,16 @@ describe("review hardening (1.5.8)", () => {
       return { status: 200, ok: true, json: async () => ({ proof }) };
     };
     globalThis.fetch = runningFetch;
-    const ask = () =>
+    const optionsSender = {
+      id: chrome.runtime.id,
+      tab: { id: 7 },
+      url: chrome.runtime.getURL("options.html"),
+    };
+    const ask = (sender = optionsSender) =>
       new Promise((resolve) => {
         const kept = chrome._listeners["runtime.onMessage"](
           { type: "grab-status" },
-          { id: chrome.runtime.id },
+          sender,
           resolve,
         );
         assert.equal(kept, true, "channel stays open for the async answer");
@@ -4194,7 +4207,11 @@ describe("review hardening (1.5.8)", () => {
       "messages from a different extension are ignored",
     );
     assert.equal(
-      listener({ type: "grab-status" }, { id: chrome.runtime.id, tab: { id: 7 } }, () => {}),
+      listener(
+        { type: "grab-status" },
+        { id: chrome.runtime.id, tab: { id: 7 }, url: "https://example.com/" },
+        () => {},
+      ),
       false,
       "content-script senders cannot read popup runtime status",
     );

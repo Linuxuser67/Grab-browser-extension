@@ -54,6 +54,52 @@ function parseHttpUrl(value) {
   }
 }
 
+function toGrabUrl(url) {
+  if (typeof url !== "string") return null;
+  const delimiter = url.indexOf("://");
+  if (delimiter < 0) return null;
+  const scheme = url.slice(0, delimiter).toLowerCase();
+  if (scheme !== "http" && scheme !== "https") return null;
+  // Grab refuses credentials in links: the grab:// URL passes through
+  // argv (xdg-open), which other local users can read. Use the parsed URL for
+  // serialization too: WHATWG parsing normalizes tabs and other input.
+  const parsed = parseHttpUrl(url);
+  if (!parsed || parsed.protocol !== `${scheme}:`) return null;
+  const destination = parsed.href.slice(parsed.protocol.length + 2);
+  return `${GRAB_SCHEME}${scheme}/${destination}`;
+}
+
+const fitsGrabUrl = (u) =>
+  typeof u === "string" && utf8Bytes(u) <= MAX_GRAB_URL_BYTES;
+
+function isSkipped(url, skipTypes, filename = "") {
+  if (!skipTypes) return false;
+  const extensionOf = (value) => {
+    const base = String(value).split(/[\\/]/).pop();
+    const dot = base.lastIndexOf(".");
+    return dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
+  };
+  const extensions = [];
+  try {
+    extensions.push(extensionOf(new URL(url).pathname));
+  } catch {
+    // An unparseable URL can still be identified by its filename.
+  }
+  if (typeof filename === "string" && filename) {
+    extensions.push(extensionOf(filename));
+  }
+  return skipTypes
+    .split(",")
+    .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
+    .some((s) => s !== "" && extensions.includes(s));
+}
+
+async function getSettings() {
+  return chrome.storage.sync.get(SHARED_DEFAULTS);
+}
+
+const GRAB_SCHEME = "grab://";
+
 /// Scope an action API call to a real tab; null means use the global default.
 function tabScope(tabId) {
   return Number.isInteger(tabId) && tabId >= 0 ? { tabId } : null;
@@ -123,5 +169,5 @@ function cookiePermissionAllowsRead(status) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
 }

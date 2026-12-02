@@ -8,6 +8,28 @@ const { test } = require("node:test");
 const ROOT = path.resolve(__dirname, "..");
 const PACKAGER = path.join(ROOT, "build-aux", "package-extension.py");
 
+const EXPECTED_RUNTIME_FILES = [
+  "LICENSE",
+  "LICENSES/LUCIDE-SETTINGS-ICON.txt",
+  "background.js",
+  "content.js",
+  "handoff.js",
+  "hls.js",
+  "icons/icon128.png",
+  "icons/icon16.png",
+  "icons/icon32.png",
+  "icons/icon48.png",
+  "intercept.js",
+  "options.html",
+  "options.js",
+  "popup.html",
+  "popup.js",
+  "settings.js",
+  "shared.js",
+  "video-menu.js",
+  "video-state.js"
+];
+
 function filesUnder(directory, relative = "") {
   const absolute = path.join(directory, relative);
   return fs.readdirSync(absolute, { withFileTypes: true }).flatMap((entry) => {
@@ -32,24 +54,8 @@ test("Firefox lint and Chrome/Firefox release staging use the same runtime file 
       "only the root manifest contents differ between browser packages",
     );
 
-    for (const forbidden of [
-      "README.md",
-      "package.json",
-      "package-lock.json",
-      "manifest.firefox.json",
-    ]) {
-      assert.equal(chromeFiles.includes(forbidden), false, forbidden);
-    }
-    assert.ok(chromeFiles.includes("manifest.json"));
-    for (const runtimeFile of [
-      "background.js",
-      "handoff.js",
-      "intercept.js",
-      "video-state.js",
-      "video-menu.js",
-    ]) {
-      assert.ok(chromeFiles.includes(runtimeFile), runtimeFile);
-    }
+    assert.deepEqual(chromeFiles, [...EXPECTED_RUNTIME_FILES, "manifest.json"].sort());
+    assert.deepEqual(firefoxFiles, [...EXPECTED_RUNTIME_FILES, "manifest.json"].sort());
 
     assert.deepEqual(
       JSON.parse(fs.readFileSync(path.join(chrome, "manifest.json"), "utf8")),
@@ -95,8 +101,8 @@ test("packager preserves existing output unless --force is explicit", () => {
   }
 });
 
-test("packager excludes names only at the repository root", () => {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-roots-"));
+test("packager ignores files outside the explicit runtime allow-list", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-allowlist-"));
   try {
     const source = path.join(temporary, "source");
     const output = path.join(temporary, "output");
@@ -106,22 +112,14 @@ test("packager excludes names only at the repository root", () => {
       fs.writeFileSync(absolute, contents);
     };
 
+    for (const relative of EXPECTED_RUNTIME_FILES) write(relative, relative);
     write("manifest.json", "{}");
     write("manifest.firefox.json", "{}");
-    write("README.md", "root readme");
-    write("package.json", "{}");
-    write("package-lock.json", "{}");
-    write("grab-extension-dev.zip", "root archive");
-    write("test/root-only.js");
-    write("assets/root-only.svg");
-    write("build-aux/root-only.py");
-    write("vendor/test/keep.js");
-    write("vendor/assets/keep.svg");
-    write("vendor/build-aux/keep.py");
-    write("vendor/README.md", "nested readme");
-    write("vendor/package.json", "{}");
-    write("vendor/grab-extension-nested.zip", "nested archive");
-    write("vendor/manifest.firefox.json", "{}");
+    write(".gitignore", "unrelated root file");
+    write("new-feature.js", "not part of the allow-list");
+    write("nested/README.md", "unrelated nested file");
+    write("assets/extra.svg", "unrelated asset");
+    write("test/extra.test.js", "unrelated test");
 
     const python = [
       "import importlib.util, sys",
@@ -135,30 +133,7 @@ test("packager excludes names only at the repository root", () => {
     ].join("\n");
     execFileSync("python3", ["-c", python, PACKAGER, source, output]);
 
-    for (const excluded of [
-      "README.md",
-      "package.json",
-      "package-lock.json",
-      "manifest.firefox.json",
-      "grab-extension-dev.zip",
-      "test/root-only.js",
-      "assets/root-only.svg",
-      "build-aux/root-only.py",
-    ]) {
-      assert.equal(fs.existsSync(path.join(output, excluded)), false, excluded);
-    }
-    for (const retained of [
-      "manifest.json",
-      "vendor/test/keep.js",
-      "vendor/assets/keep.svg",
-      "vendor/build-aux/keep.py",
-      "vendor/README.md",
-      "vendor/package.json",
-      "vendor/grab-extension-nested.zip",
-      "vendor/manifest.firefox.json",
-    ]) {
-      assert.equal(fs.existsSync(path.join(output, retained)), true, retained);
-    }
+    assert.deepEqual(filesUnder(output), [...EXPECTED_RUNTIME_FILES, "manifest.json"].sort());
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
