@@ -28,6 +28,58 @@ function boundedVideoTitle(value) {
   return value.replace(/\s+/g, " ").trim().slice(0, MAX_VIDEO_TITLE_LENGTH);
 }
 
+/// Get a value stored for one frame, creating it exactly once when absent.
+function getOrCreateFrameValue(map, frameId, createValue) {
+  let value = map.get(frameId);
+  if (!value) {
+    value = createValue();
+    map.set(frameId, value);
+  }
+  return value;
+}
+
+/// Get or create the array bucket used by compact snapshot frame maps.
+function setFrame(map, frameId) {
+  return getOrCreateFrameValue(map, frameId, () => []);
+}
+
+/// Get or create a nested Map for a named frame map on a video-find record.
+function getOrCreateFrameMap(finds, key, frameId) {
+  if (!(finds[key] instanceof Map)) finds[key] = new Map();
+  return getOrCreateFrameValue(finds[key], frameId, () => new Map());
+}
+
+/// Upsert a URL by its caller-supplied identity. A refresh replaces the value
+/// in place, preserving its list position and the one-entry-per-identity rule.
+function upsertFrameUrl(urls, url, identityKey, identityForUrl) {
+  const index = urls.findIndex((candidate) => identityForUrl(candidate) === identityKey);
+  if (index < 0) {
+    urls.push(url);
+    return true;
+  }
+  if (urls[index] === url) return false;
+  urls[index] = url;
+  return true;
+}
+
+/// Remove every URL matching an identity, iterating backwards so duplicates
+/// can be removed without skipping entries.
+function removeFrameUrlsByIdentity(urls, identityKey, identityForUrl) {
+  let removed = false;
+  for (let index = urls.length - 1; index >= 0; index -= 1) {
+    if (identityForUrl(urls[index]) === identityKey) {
+      urls.splice(index, 1);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+/// Whether any URL in a frame list has the supplied identity.
+function hasFrameUrlIdentity(urls, identityKey, identityForUrl) {
+  return Array.isArray(urls) && urls.some((url) => identityForUrl(url) === identityKey);
+}
+
 /// Every per-frame map in a video-find record. Keep creation, frame listing,
 /// and frame removal in sync through this one ordered registry.
 const FRAME_MAP_KEYS = Object.freeze([
@@ -1289,12 +1341,6 @@ function expandCompactVideoSnapshot(saved) {
   let remainingMedia = MAX_VIDEO_FRAMES * MAX_MEDIA_SNIFFS_PER_FRAME;
   let remainingWhole = MAX_VIDEO_FRAMES * MAX_MEDIA_SNIFFS_PER_FRAME;
   let remainingKinds = MAX_VIDEO_KIND_ENTRIES;
-  const setFrame = (map, frameId) => {
-    let value = map.get(frameId);
-    if (!value) map.set(frameId, value = []);
-    return value;
-  };
-
   for (const pair of Array.isArray(saved.observations) ? saved.observations : []) {
     if (
       !Array.isArray(pair) || pair.length !== 2 ||
@@ -1343,36 +1389,26 @@ function expandCompactVideoSnapshot(saved) {
           Number.isSafeInteger(size) && size >= MIN_WHOLE_VIDEO_MEDIA_BYTES
         ) {
           setFrame(whole, frameId).push(url);
-          let frameSizes = sizes.get(frameId);
-          if (!frameSizes) sizes.set(frameId, frameSizes = []);
-          frameSizes.push([key, size]);
+          setFrame(sizes, frameId).push([key, size]);
           remainingWhole -= 1;
           frameWhole += 1;
         }
       }
       if (kind === "manifest" || kind === "media") {
         if (remainingKinds > 0) {
-          let frameKinds = kinds.get(frameId);
-          if (!frameKinds) kinds.set(frameId, frameKinds = []);
-          frameKinds.push([key, kind]);
+          setFrame(kinds, frameId).push([key, kind]);
           remainingKinds -= 1;
         }
       }
       if (Number.isSafeInteger(sequence) && sequence >= 0) {
-        let frameSequences = sequences.get(frameId);
-        if (!frameSequences) sequences.set(frameId, frameSequences = []);
-        frameSequences.push([key, sequence]);
+        setFrame(sequences, frameId).push([key, sequence]);
         expanded.sniffSequence = Math.max(expanded.sniffSequence || 0, sequence);
       }
       if (Number.isFinite(observedAt) && observedAt >= 0) {
-        let frameTimes = times.get(frameId);
-        if (!frameTimes) times.set(frameId, frameTimes = []);
-        frameTimes.push([key, observedAt]);
+        setFrame(times, frameId).push([key, observedAt]);
       }
       if (Number.isFinite(firstSeenAt) && firstSeenAt >= 0) {
-        let frameFirstSeen = firstSeen.get(frameId);
-        if (!frameFirstSeen) firstSeen.set(frameId, frameFirstSeen = []);
-        frameFirstSeen.push([key, firstSeenAt]);
+        setFrame(firstSeen, frameId).push([key, firstSeenAt]);
       }
     }
   }
