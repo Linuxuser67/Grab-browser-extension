@@ -1880,6 +1880,24 @@ function safeMenuCreate(props) {
   }
 }
 
+/// Persist the latest menu URL/frame index so a worker restart can resolve clicks.
+function persistMenuSnapshot(menuUrls, menuFrames) {
+  chrome.storage.session.set({ menuUrls, menuFrames }).catch(() => {});
+}
+
+/// Compare the ordered menu lookup arrays without allocating intermediate copies.
+function sameArray(left, right) {
+  return left.length === right.length &&
+    left.every((value, index) => value === right[index]);
+}
+
+/// Clear only a valid tab's badge, and never erase a handoff warning.
+function clearUnwarnedVideoMenuBadge(tabId) {
+  if (isTabWarned(tabId) !== false) return;
+  const result = chrome.action.setBadgeText({ tabId, text: "" });
+  ignoreRejection(result);
+}
+
 async function doRefreshVideoMenu(tabId) {
   await restoreVideoFinds(tabId);
   const rebuild = async () => {
@@ -1892,11 +1910,8 @@ async function doRefreshVideoMenu(tabId) {
       videoUi.menuFrames = [];
       lastMenuSignature = null;
       lastMenuSignatureTabId = null;
-      chrome.storage.session.set({ menuUrls: [], menuFrames: [] }).catch(() => {});
-      if (isTabWarned(tabId) === false) {
-        const cleared = chrome.action.setBadgeText({ tabId, text: "" });
-        ignoreRejection(cleared);
-      }
+      persistMenuSnapshot([], []);
+      clearUnwarnedVideoMenuBadge(tabId);
       return;
     }
     // Combine active DOM video sources with network-observed manifests.
@@ -1944,17 +1959,13 @@ async function doRefreshVideoMenu(tabId) {
     if (lastMenuSignatureTabId === tabId && lastMenuSignature === signature) {
       const currentUrls = videoUi.menuUrls;
       const currentFrames = videoUi.menuFrames;
-      const urlsChanged =
-        currentUrls.length !== menuUrls.length ||
-        menuUrls.some((url, index) => url !== currentUrls[index]);
-      const framesChanged =
-        currentFrames.length !== menuFrames.length ||
-        menuFrames.some((frameId, index) => frameId !== currentFrames[index]);
+      const urlsChanged = !sameArray(currentUrls, menuUrls);
+      const framesChanged = !sameArray(currentFrames, menuFrames);
       if (urlsChanged || framesChanged) {
         videoUi.menuUrls = menuUrls;
         videoUi.menuFrames = menuFrames;
         // A worker restart restores both the target URL and its source frame.
-        chrome.storage.session.set({ menuUrls, menuFrames }).catch(() => {});
+        persistMenuSnapshot(menuUrls, menuFrames);
       }
       return;
     }
@@ -1967,11 +1978,8 @@ async function doRefreshVideoMenu(tabId) {
     if (entries.length === 0) {
       lastMenuSignatureTabId = tabId;
       lastMenuSignature = signature;
-      chrome.storage.session.set({ menuUrls: [], menuFrames: [] }).catch(() => {});
-      if (isTabWarned(tabId) === false) {
-        const result = chrome.action.setBadgeText({ tabId, text: "" });
-        ignoreRejection(result);
-      }
+      persistMenuSnapshot([], []);
+      clearUnwarnedVideoMenuBadge(tabId);
       return;
     }
     const contexts = ["page", "video", "link"];
@@ -2004,10 +2012,7 @@ async function doRefreshVideoMenu(tabId) {
     });
     // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
     // suspends the worker; a click after a restart must still resolve.
-    chrome.storage.session.set({
-      menuUrls: videoUi.menuUrls,
-      menuFrames: videoUi.menuFrames,
-    }).catch(() => {});
+    persistMenuSnapshot(videoUi.menuUrls, videoUi.menuFrames);
     const badged = chrome.action.setBadgeText({
       tabId,
       text: String(entries.length),
