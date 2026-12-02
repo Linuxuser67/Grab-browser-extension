@@ -130,7 +130,7 @@ test("packager ignores files outside the explicit runtime allow-list", () => {
       "spec.loader.exec_module(module)",
       "module.ROOT = Path(source).resolve()",
       "module.assemble('chrome', Path(output))",
-    ].join("\\n");
+    ].join("\n");
     execFileSync("python3", ["-c", python, PACKAGER, source, output]);
 
     assert.deepEqual(filesUnder(output), [...EXPECTED_RUNTIME_FILES, "manifest.json"].sort());
