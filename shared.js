@@ -36,6 +36,24 @@ function ignoreRejection(result) {
   if (result && typeof result.catch === "function") result.catch(() => {});
 }
 
+/// Parse an absolute HTTP(S) URL without credentials. Callers retain their
+/// own trimming, byte limits, and URL serialization rules.
+function parseHttpUrl(value) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      !url.hostname ||
+      url.username ||
+      url.password
+    ) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 /// Scope an action API call to a real tab; null means use the global default.
 function tabScope(tabId) {
   return Number.isInteger(tabId) && tabId >= 0 ? { tabId } : null;
@@ -99,5 +117,5 @@ async function hasCookiePermission(unknownResult = false) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, utf8Bytes };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, utf8Bytes, parseHttpUrl };
 }
