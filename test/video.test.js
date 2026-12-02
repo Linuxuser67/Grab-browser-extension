@@ -2322,6 +2322,40 @@ describe("detection wiring", () => {
     assert.equal(saved.frames[0][1].length, 10, "all active videos survive worker persistence");
   });
 
+  test("legacy sniffed and media URLs receive sequences in the original order", async () => {
+    const chrome = makeChrome();
+    const tabId = 1220;
+    const manifest = "https://legacy.example.com/live/master.m3u8";
+    const media = "https://legacy.example.com/video/full.mp4";
+    chrome._session.set("videoFinds:v2:" + tabId, {
+      version: 2,
+      frames: [],
+      sniffedFrames: [[0, [manifest]]],
+      mediaFrames: [[0, [media]]],
+      wholeMediaFrames: [],
+      mediaSizesFrames: [],
+      kindsFrames: [],
+      captions: [],
+      sniffSequences: [],
+      sniffTimes: [],
+      sniffFirstSeen: [],
+      sniffSequence: 0,
+      retiredFrames: [],
+      title: "legacy sequence restore",
+    });
+
+    const bg = loadBackground(chrome);
+    await bg._restoreVideoFinds(tabId);
+    const finds = bg._videoFinds.get(tabId);
+    const sequences = finds.sniffSequencesByFrame.get(0);
+    const manifestKey = bg.videoUrlIdentityKey(manifest, finds, 0);
+    const mediaKey = bg.videoUrlIdentityKey(media, finds, 0);
+
+    assert.equal(sequences.get(manifestKey), 1);
+    assert.equal(sequences.get(mediaKey), 2);
+    assert.equal(finds.sniffSequence, 2);
+  });
+
   test("restoring oversized legacy video state caps frames and entries", async () => {
     const chrome = makeChrome();
     const tabId = 122;

@@ -1664,29 +1664,19 @@ function restoreSniffMetadata(saved, sniffedByFrame, mediaByFrame) {
 
   // Older v2 snapshots only stored URL arrays. Give those observations
   // stable sequence numbers so subsequent sniffs always compare newer.
-  for (const [frameId, urls] of sniffedByFrame) {
-    let sequences = sniffSequencesByFrame.get(frameId);
-    if (!sequences) {
-      sequences = new Map();
-      sniffSequencesByFrame.set(frameId, sequences);
-    }
-    for (const url of urls) {
-      const key = videoUrlIdentityKey(url, saved, frameId);
-      if (!sequences.has(key) && !sequences.has(urlPathKey(url))) {
-        sequences.set(key, ++sniffSequence);
+  // Process manifests first, then media, preserving the legacy sequence order.
+  for (const frames of [sniffedByFrame, mediaByFrame]) {
+    for (const [frameId, urls] of frames) {
+      let sequences = sniffSequencesByFrame.get(frameId);
+      if (!sequences) {
+        sequences = new Map();
+        sniffSequencesByFrame.set(frameId, sequences);
       }
-    }
-  }
-  for (const [frameId, urls] of mediaByFrame) {
-    let sequences = sniffSequencesByFrame.get(frameId);
-    if (!sequences) {
-      sequences = new Map();
-      sniffSequencesByFrame.set(frameId, sequences);
-    }
-    for (const url of urls) {
-      const key = videoUrlIdentityKey(url, saved, frameId);
-      if (!sequences.has(key) && !sequences.has(urlPathKey(url))) {
-        sequences.set(key, ++sniffSequence);
+      for (const url of urls) {
+        const key = videoUrlIdentityKey(url, saved, frameId);
+        if (!sequences.has(key) && !sequences.has(urlPathKey(url))) {
+          sequences.set(key, ++sniffSequence);
+        }
       }
     }
   }
