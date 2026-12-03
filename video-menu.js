@@ -1017,10 +1017,8 @@ function manifestHintForHandoff(finds, url, frameId = null) {
   if (manifestKind(url)) return undefined;
   const storedKind = detectedKindForUrl(finds, url, frameId);
   if (storedKind === "hls" || storedKind === "dash") return storedKind;
-  // Older session snapshots stored response-MIME manifests as an untyped
-  // "manifest"; let the app identify HLS vs DASH from the bounded response.
   if (isTextHlsManifestCandidate(url)) return "hls";
-  return storedKind === "manifest" ? "auto" : undefined;
+  return undefined;
 }
 
 function detectedKindForUrl(finds, url, frameId = null) {
@@ -2107,7 +2105,7 @@ async function onManifestBodyDetection(msg, sender) {
   if (!videoUi.detectVideosOn) return;
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
-  if (!["hls", "dash", "auto"].includes(msg.kind)) return;
+  if (msg.kind !== "hls" && msg.kind !== "dash") return;
   if (typeof msg.url !== "string" || !fitsGrabUrl(msg.url)) return;
 
   let parsed;
@@ -2126,10 +2124,7 @@ async function onManifestBodyDetection(msg, sender) {
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
   const frameId =
     Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
-  // "auto" is intentionally untyped. Grab verifies HLS/DASH signatures first,
-  // then uses its existing yt-dlp-only fallback for other manifest formats.
-  const storedKind = msg.kind === "auto" ? "manifest" : msg.kind;
-  if (!noteSniffed(tabId, frameId, parsed.href, storedKind, Date.now())) return;
+  if (!noteSniffed(tabId, frameId, parsed.href, msg.kind, Date.now())) return;
   await persistVideoFinds(tabId);
   onVideoEvent(tabId);
   requestRescan(tabId, frameId);

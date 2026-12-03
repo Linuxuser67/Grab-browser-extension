@@ -297,18 +297,18 @@ describe("body-inspected manifest handoff hints", () => {
     assert.equal(bg.manifestHintForHandoff(finds, dashUrl, 4), "dash");
   });
 
-  test("legacy XML signatures remain untyped for Grab's yt-dlp fallback", async () => {
+  test("rejects generic manifest hints for unsupported streaming formats", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const tabId = 929;
-    const url = "https://cdn.example.com/api/manifest?id=ism";
+    const url = "https://cdn.example.com/api/manifest?id=legacy";
 
     await chrome._listeners["runtime.onMessage"](
       { type: "grab-manifest-body-detected", url, kind: "auto" },
       { tab: { id: tabId }, frameId: 0 },
     );
 
-    assert.equal(bg.manifestHintForHandoff(bg._videoFinds.get(tabId), url, 0), "auto");
+    assert.equal(bg._videoFinds.has(tabId), false);
   });
 
   test("untrusted URLs, URL credentials and unsupported kinds are rejected", async () => {
@@ -397,11 +397,11 @@ describe("classifyStream", () => {
     assert.equal(findings.kindsByFrame.get(0).get(dashKey), "dash");
     assert.equal(current.manifestHintForHandoff(findings, hls, 0), "hls");
     assert.equal(current.manifestHintForHandoff(findings, dash, 0), "dash");
-    const legacy = "https://cdn.example.com/legacy/opaque?id=3";
-    const legacyFindings = {
-      kindsByFrame: new Map([[0, new Map([[current.videoUrlIdentityKey(legacy), "manifest"]])]]),
+    const untypedLegacy = "https://cdn.example.com/legacy/opaque?id=3";
+    const untypedLegacyFindings = {
+      kindsByFrame: new Map([[0, new Map([[current.videoUrlIdentityKey(untypedLegacy), "manifest"]])]]),
     };
-    assert.equal(current.manifestHintForHandoff(legacyFindings, legacy, 0), "auto");
+    assert.equal(current.manifestHintForHandoff(untypedLegacyFindings, untypedLegacy, 0), undefined);
     assert.deepEqual(
       await current.menuVideoCandidatesForFrame(findings, 0),
       [hls, dash],
