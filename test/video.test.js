@@ -6672,14 +6672,14 @@ describe("caption sniffing", () => {
       ["https://cdn.example.com/captions.en.vtt?token=1", "text/plain", "caption"],
       ["https://cdn.example.com/captions.en.vtt", "", "caption"],
       ["https://cdn.example.com/notes.txt", "text/plain", null],
-      ["https://cdn.example.com/hls/playlist.txt", "text/plain", "manifest"],
-      ["https://cdn.example.com/hls/Master.txt?token=1", "text/plain; charset=utf-8", "manifest"],
+      ["https://cdn.example.com/hls/playlist.txt", "text/plain", "hls"],
+      ["https://cdn.example.com/hls/Master.txt?token=1", "text/plain; charset=utf-8", "hls"],
       ["http://cdn.example.com/hls/playlist.txt", "text/plain", null],
       ["https://user:pass@cdn.example.com/hls/playlist.txt", "text/plain", null],
       ["https://cdn.example.com/hls/stream.txt", "text/plain", null],
       ["https://cdn.example.com/notes", "text/plain", null],
       ["https://cdn.example.com/page?file=captions.vtt", "", null],
-      ["https://cdn.example.com/live/master.m3u8", "text/plain", "manifest"],
+      ["https://cdn.example.com/live/master.m3u8", "text/plain", "hls"],
       ["https://cdn.example.com/v/clip.mp4", "video/mp4", "media"],
     ]) assert.equal(bg.classifyStream(url, contentType), expected, `${url} (${contentType})`);
   });
