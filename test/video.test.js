@@ -276,6 +276,62 @@ describe("coalesced video-state persistence", () => {
 });
 
 describe("body-inspected manifest handoff hints", () => {
+  test("page-originated manifest candidates are rate limited per tab and frame", () => {
+    const bg = loadBackground(makeChrome());
+    const tabId = 940;
+    const start = 10_000;
+
+    for (let index = 0; index < bg.MANIFEST_CANDIDATE_FRAME_BURST; index += 1) {
+      assert.equal(bg.allowManifestBodyCandidate(tabId, 4, start), true);
+    }
+    assert.equal(bg.allowManifestBodyCandidate(tabId, 4, start), false);
+
+    // A second frame has its own bucket but shares the tab-wide burst.
+    for (let index = 0; index < bg.MANIFEST_CANDIDATE_FRAME_BURST; index += 1) {
+      assert.equal(bg.allowManifestBodyCandidate(tabId, 5, start), true);
+    }
+    assert.equal(bg.allowManifestBodyCandidate(tabId, 5, start), false);
+    assert.equal(bg.allowManifestBodyCandidate(tabId, 6, start), false);
+
+    // At one second, the frame bucket refills three tokens and the tab bucket
+    // refills six. The frame-local limit therefore remains the tighter bound.
+    for (let index = 0; index < 3; index += 1) {
+      assert.equal(bg.allowManifestBodyCandidate(tabId, 4, start + 1000), true);
+    }
+    assert.equal(bg.allowManifestBodyCandidate(tabId, 4, start + 1000), false);
+  });
+
+  test("manifest message bursts are rejected before adding unbounded candidates", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 941;
+    const originalNow = Date.now;
+    Date.now = () => 20_000;
+    try {
+      for (let index = 0; index < 20; index += 1) {
+        await chrome._listeners["runtime.onMessage"](
+          {
+            type: "grab-manifest-body-detected",
+            url: `https://cdn.example.com/api/stream-${index}.m3u8`,
+            kind: "hls",
+          },
+          { tab: { id: tabId }, frameId: 3 },
+        );
+      }
+    } finally {
+      Date.now = originalNow;
+    }
+
+    const finds = bg._videoFinds.get(tabId);
+    assert.ok(finds);
+    assert.equal(
+      finds.sniffedByFrame.get(3).length,
+      bg.MANIFEST_CANDIDATE_FRAME_BURST,
+      "only the initial frame burst is accepted",
+    );
+    await bg._flushVideoFindsPersistence(tabId);
+  });
+
   test("HLS and DASH body signatures are retained as typed native hints", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
