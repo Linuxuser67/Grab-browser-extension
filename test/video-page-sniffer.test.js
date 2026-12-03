@@ -2,7 +2,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, describe } = require("node:test");
-const { detectManifestKind, installPageSniffer } = require("../video-page-sniffer.js");
+const { detectManifestKind, normalizeHttpUrl, installPageSniffer } = require("../video-page-sniffer.js");
+const URL_CASES = JSON.parse(fs.readFileSync(
+  path.join(__dirname, "fixtures", "manifest-url-candidates.json"),
+  "utf8",
+));
 
 const BRIDGE_SOURCE = fs.readFileSync(
   path.join(__dirname, "..", "video-sniffer-bridge.js"),
@@ -38,6 +42,19 @@ async function flushTasks() {
 }
 
 describe("opaque manifest body signatures", () => {
+  test("matches the shared extension/Grab URL candidate fixture", () => {
+    for (const entry of URL_CASES.cases) {
+      const candidate = normalizeHttpUrl(entry.url, {
+        location: { href: "https://player.example/watch" },
+      });
+      assert.equal(
+        candidate !== null,
+        entry.extension_page_candidate,
+        `${entry.name}: ${entry.url}`,
+      );
+    }
+  });
+
   test("identifies HLS independently of the URL suffix and MIME", () => {
     assert.equal(detectManifestKind("\uFEFF  \n#EXTM3U\n#EXT-X-TARGETDURATION:6"), "hls");
   });
