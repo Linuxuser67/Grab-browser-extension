@@ -277,6 +277,8 @@
         prototype.open = wrappedOpen;
         prototype.send = wrappedSend;
       } catch {
+        if (wrappedOpen && prototype.open === wrappedOpen) prototype.open = originalOpen;
+        if (wrappedSend && prototype.send === wrappedSend) prototype.send = originalSend;
         wrappedOpen = null;
         wrappedSend = null;
         // XHR may be non-writable in hardened page environments.

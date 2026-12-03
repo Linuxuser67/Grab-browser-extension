@@ -6154,8 +6154,14 @@ describe("opt-in video access", () => {
     assert.equal(script.allFrames, true);
 
     shared.syncSettings.detectVideos = false;
+    chrome.tabs.query = (_query, callback) => callback([{ id: 41 }, { id: 42 }]);
     await bg.syncVideoScript();
     assert.equal(state.registered.length, 0, "detection off: unregistered");
+    assert.deepEqual(
+      chrome._calls.filter((call) => call[0] === "tabs.sendMessage").map((call) => call[1]),
+      [41, 42],
+      "existing frames are told to restore their page hooks immediately",
+    );
 
     shared.syncSettings.detectVideos = true;
     state.granted = false;
