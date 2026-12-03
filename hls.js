@@ -202,7 +202,13 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
         }) ||
         (!result.is_master && result.child_keys.length !== 0)
       ) return null;
-      return { is_master: result.is_master, child_keys: result.child_keys };
+      return {
+        is_master: result.is_master,
+        child_keys: result.child_keys,
+        ...(Number.isSafeInteger(result.max_variant_height)
+          ? { max_variant_height: result.max_variant_height }
+          : {}),
+      };
     } catch {
       return null;
     } finally {
@@ -431,16 +437,21 @@ function hlsMaxVariantHeight(text) {
   return max;
 }
 
-/// Read a manifest's declared resolutions with the same bounded, credential-
-/// free fetch used for playlist inspection. A failed read is "unknown" (0).
+/// Read declared HLS resolution through the same inspection path used to
+/// classify playlist relationships. Public URLs go through Grab's guarded DNS
+/// resolver; direct extension fetches are limited to same-origin private hosts.
 async function hlsManifestMaxHeight(url, tabOrigin = null) {
-  return hlsMaxVariantHeight(await fetchHlsPlaylistText(url, tabOrigin));
+  const inspection = await inspectHlsPlaylist(url, tabOrigin);
+  return inspection?.max_variant_height || 0;
 }
 
 function copyHlsInspection(result) {
-  return result === null
-    ? null
-    : { is_master: result.is_master, child_keys: [...result.child_keys] };
+  if (result === null) return null;
+  const copy = { is_master: result.is_master, child_keys: [...result.child_keys] };
+  if (Number.isSafeInteger(result.max_variant_height)) {
+    copy.max_variant_height = result.max_variant_height;
+  }
+  return copy;
 }
 
 function normalizeHlsInspection(result) {
@@ -451,7 +462,15 @@ function normalizeHlsInspection(result) {
     result.child_keys.length > 256 ||
     !result.child_keys.every((key) => fitsGrabUrl(key))
   ) return null;
-  return { is_master: result.is_master, child_keys: [...result.child_keys] };
+  const height = result.max_variant_height;
+  if (
+    height !== undefined &&
+    height !== null &&
+    (!Number.isSafeInteger(height) || height < 0 || height > 8640)
+  ) return null;
+  const normalized = { is_master: result.is_master, child_keys: [...result.child_keys] };
+  if (Number.isSafeInteger(height)) normalized.max_variant_height = height;
+  return normalized;
 }
 
 /// Cache public inspections by the complete URL, including signed query
@@ -518,6 +537,7 @@ async function inspectHlsPlaylist(value, tabOrigin = null, inspectPublic = inspe
     return {
       is_master: text.slice(0, 4096).includes("#EXT-X-STREAM-INF:"),
       child_keys: [...hlsChildPlaylistKeys(text, value)],
+      max_variant_height: hlsMaxVariantHeight(text),
     };
   }
   return inspectPublicHlsPlaylistCached(value, inspectPublic);
