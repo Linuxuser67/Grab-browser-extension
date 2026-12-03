@@ -202,6 +202,7 @@ if (typeof module !== "undefined" && module.exports) {
     inspectHlsPlaylistWithGrab,
     isHlsPlaylistFetchAllowed,
     hlsMaxVariantHeight,
+    _fetchHlsPlaylistText: fetchHlsPlaylistText,
     // Test hooks: verify the public-inspection token bucket and bounded queue.
     _takeHlsInspectionToken: takeHlsInspectionToken,
     _withHlsInspectionSlot: withHlsInspectionSlot,
