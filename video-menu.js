@@ -1848,17 +1848,16 @@ function videoScriptDefinitionMatches(script, definition = VIDEO_SCRIPT_DEFINITI
   );
 }
 
-function disableVideoSniffersInOpenTabs() {
+function notifyVideoSniffersInOpenTabs(enabled) {
   if (!chrome.tabs || typeof chrome.tabs.query !== "function" ||
       typeof chrome.tabs.sendMessage !== "function") return;
+  const type = enabled ? "grab-enable-video-sniffer" : "grab-disable-video-sniffer";
   try {
     const result = chrome.tabs.query({}, (tabs) => {
       for (const tab of tabs || []) {
         if (!tab || !Number.isInteger(tab.id) || tab.id < 0) continue;
         try {
-          const sent = chrome.tabs.sendMessage(tab.id, {
-            type: "grab-disable-video-sniffer",
-          });
+          const sent = chrome.tabs.sendMessage(tab.id, { type });
           if (sent && typeof sent.catch === "function") sent.catch(() => {});
         } catch {
           // The tab may have navigated or its content-script bridge may be absent.
@@ -1867,7 +1866,7 @@ function disableVideoSniffersInOpenTabs() {
     });
     if (result && typeof result.catch === "function") result.catch(() => {});
   } catch {
-    // Disabling is best-effort when tabs become unavailable during permission changes.
+    // Notification is best-effort while tabs or permissions are changing.
   }
 }
 
@@ -1876,7 +1875,7 @@ async function syncVideoScriptNow() {
   if (!scripting || typeof scripting.registerContentScripts !== "function") return;
   const settings = await getSettings();
   const wanted = settings.detectVideos !== false && (await hasVideoAccess());
-  if (!wanted) disableVideoSniffersInOpenTabs();
+  notifyVideoSniffersInOpenTabs(wanted);
   let found = null;
   try {
     found = await scripting.getRegisteredContentScripts({ ids: [...VIDEO_SCRIPT_IDS] });

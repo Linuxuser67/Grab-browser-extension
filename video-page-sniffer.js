@@ -112,6 +112,18 @@
 
     target.addEventListener("message", (event) => {
       if (event.source !== target || !event.data || event.data.channel !== CHANNEL) return;
+      if (event.data.type === "enable") {
+        if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
+        active = true;
+        if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
+        if (wrappedOpen && prototype.open === originalOpen) prototype.open = wrappedOpen;
+        if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
+        bridgeReady = false;
+        attempts = 0;
+        if (handshakeTimer === null) handshakeTimer = setInterval(ping, 50);
+        ping();
+        return;
+      }
       if (event.data.type === "disable") {
         active = false;
         if (handshakeTimer !== null) clearInterval(handshakeTimer);

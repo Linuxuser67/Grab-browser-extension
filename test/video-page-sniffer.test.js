@@ -119,6 +119,12 @@ describe("page response observation", () => {
     assert.strictEqual(page.fetch, originalFetch);
     assert.strictEqual(FakeXhr.prototype.open, originalOpen);
     assert.strictEqual(FakeXhr.prototype.send, originalSend);
+
+    page.postMessage({ channel: CHANNEL, type: "enable" });
+
+    assert.notStrictEqual(page.fetch, originalFetch);
+    assert.notStrictEqual(FakeXhr.prototype.open, originalOpen);
+    assert.notStrictEqual(FakeXhr.prototype.send, originalSend);
   });
 
   test("sniffs XHR GET manifests but ignores POST", async () => {
@@ -212,6 +218,7 @@ describe("isolated response-sniffer bridge", () => {
 
     assert.equal(typeof runtimeListener, "function");
     runtimeListener({ type: "grab-disable-video-sniffer" });
-    assert.equal(sent.length, 1, "disable is handled locally and never forwarded to the worker");
+    runtimeListener({ type: "grab-enable-video-sniffer" });
+    assert.equal(sent.length, 1, "enable/disable is handled locally and never forwarded to the worker");
   });
 });

@@ -26,6 +26,8 @@
   extension.runtime.onMessage.addListener((message) => {
     if (message && message.type === "grab-disable-video-sniffer") {
       page.postMessage({ channel: CHANNEL, type: "disable" }, "*");
+    } else if (message && message.type === "grab-enable-video-sniffer") {
+      page.postMessage({ channel: CHANNEL, type: "enable" }, "*");
     }
   });
 

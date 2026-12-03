@@ -6164,6 +6164,17 @@ describe("opt-in video access", () => {
     );
 
     shared.syncSettings.detectVideos = true;
+    await bg.syncVideoScript();
+    assert.deepEqual(
+      chrome._calls.filter((call) => call[0] === "tabs.sendMessage").slice(-2).map((call) => call[2]),
+      [
+        { type: "grab-enable-video-sniffer" },
+        { type: "grab-enable-video-sniffer" },
+      ],
+      "existing page bridges are told to reactivate before permission revocation is tested",
+    );
+    chrome._calls.length = 0;
+
     state.granted = false;
     state.webRequest = false;
     await bg.syncVideoScript();
