@@ -1525,11 +1525,22 @@ async function doRefreshVideoMenu(tabId) {
       .map((v) => [v.src, v.height]),
   );
   const entries = [];
+  let tabOrigin;
   for (const candidate of candidates) {
+    const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId);
+    const playerHeight = heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url);
+    // The decoded height is only the rendition currently playing. An HLS
+    // master declares every available resolution; label the row with the
+    // highest one instead, falling back when the playlist cannot be read.
+    let declaredHeight = 0;
+    if (kind === "hls" || kind === "manifest") {
+      if (tabOrigin === undefined) tabOrigin = await tabOriginForHlsFetch(tabId);
+      declaredHeight = await hlsManifestMaxHeight(candidate.url, tabOrigin);
+    }
     entries.push({
       ...buildVideoEntry(candidate.url, {
-        height: heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url),
-        kind: detectedKindForUrl(finds, candidate.url, candidate.frameId),
+        height: declaredHeight || playerHeight,
+        kind,
       }),
       frameId: candidate.frameId,
     });

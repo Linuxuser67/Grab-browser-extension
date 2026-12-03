@@ -399,6 +399,28 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
   }
 }
 
+/// Highest rendition height declared by an HLS master playlist. Media
+/// playlists and playlists without RESOLUTION attributes return 0, so a
+/// player-reported height can still be used as the fallback.
+function hlsMaxVariantHeight(text) {
+  if (typeof text !== "string") return 0;
+  let max = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+    const match = /\bRESOLUTION\s*=\s*\d+\s*[xX]\s*(\d+)\b/.exec(line);
+    if (!match) continue;
+    const height = Number(match[1]);
+    if (Number.isFinite(height) && height > 0) max = Math.max(max, height);
+  }
+  return max;
+}
+
+/// Read a manifest's declared resolutions with the same bounded, credential-
+/// free fetch used for playlist inspection. A failed read is "unknown" (0).
+async function hlsManifestMaxHeight(url, tabOrigin = null) {
+  return hlsMaxVariantHeight(await fetchHlsPlaylistText(url, tabOrigin));
+}
+
 function copyHlsInspection(result) {
   return result === null
     ? null
