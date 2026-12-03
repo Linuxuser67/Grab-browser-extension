@@ -501,7 +501,8 @@ async function preferMasterPlaylists(
 /// Merge DOM-reported video sources with sniffed requests. Ignore rotating auth
 /// query strings and group a direct rendition with its manifest directory only
 /// when that directory holds a single stream family. Distinct manifests keep
-/// distinct entries, so a second video in the same directory is not dropped.function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = null) {
+/// distinct entries, so a second video in the same directory is not dropped.
+function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = null) {
   const candidates = [];
   for (const v of domVideos || []) {
     if (v && typeof v.src === "string" && v.src) {
@@ -582,7 +583,7 @@ async function preferMasterPlaylists(
         const parent = slash > 0 ? p.pathname.slice(0, slash) : "/";
         const siblingFolder = `${p.origin}${parent}`;
         const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
-        const matchingFamilies = familyFor(siblingFolder, queryIdentity)?.familyIds;
+        const matchingFamilies = familyBucketFor(siblingFolder, queryIdentity)?.familyIds;
         // Prefer the exact retained query identity when it identifies one family.
         // Otherwise, only the folder's single-family fallback may absorb this
         // direct rendition; ambiguous folders must keep candidates separate.
