@@ -49,12 +49,12 @@ describe("opaque manifest body signatures", () => {
     );
   });
 
-  test("routes Smooth Streaming, SMIL and Adobe F4M to generic extraction", () => {
-    assert.equal(detectManifestKind("<SmoothStreamingMedia MajorVersion=\"2\">"), "auto");
-    assert.equal(detectManifestKind('<?xml version="1.0"?><smil><body>'), "auto");
+  test("does not recognize Smooth Streaming, SMIL or Adobe F4M", () => {
+    assert.equal(detectManifestKind("<SmoothStreamingMedia MajorVersion=\"2\">"), null);
+    assert.equal(detectManifestKind('<?xml version="1.0"?><smil><body>'), null);
     assert.equal(
       detectManifestKind('<manifest xmlns="http://ns.adobe.com/f4m/1.0"><media href="video"/>'),
-      "auto",
+      null,
     );
   });
 
@@ -62,6 +62,35 @@ describe("opaque manifest body signatures", () => {
     assert.equal(detectManifestKind("<html><body>#EXTM3U</body></html>"), null);
     assert.equal(detectManifestKind('{"playlist":"#EXTM3U"}'), null);
     assert.equal(detectManifestKind("<root><MPD/></root>"), null);
+  });
+
+  test("does not surface deprecated XML streaming formats from fetch responses", async () => {
+    const legacyBodies = [
+      '<SmoothStreamingMedia MajorVersion="2">',
+      '<?xml version="1.0"?><smil><body>',
+      '<manifest xmlns="http://ns.adobe.com/f4m/1.0"><media href="video"/>',
+    ];
+
+    for (const body of legacyBodies) {
+      const page = createPage(async () => new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/xml" },
+      }));
+      const candidates = [];
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data && event.data.type === "candidate") {
+          candidates.push(event.data);
+        }
+      });
+
+      installPageSniffer(page);
+      await page.fetch("https://cdn.example.com/api/opaque");
+      await flushTasks();
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      await flushTasks();
+
+      assert.deepEqual(candidates, []);
+    }
   });
 });
 
@@ -133,7 +162,7 @@ describe("page response observation", () => {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "";
-        this.responseText = "<SmoothStreamingMedia MajorVersion=\"2\">";
+        this.responseText = "#EXTM3U\n#EXT-X-TARGETDURATION:6";
         this.responseURL = "https://cdn.example.com/api/opaque";
       }
       addEventListener(type, listener) {
@@ -169,7 +198,7 @@ describe("page response observation", () => {
     await flushTasks();
 
     assert.equal(candidates.length, 1);
-    assert.equal(candidates[0].kind, "auto");
+    assert.equal(candidates[0].kind, "hls");
     assert.equal(candidates[0].url, "https://cdn.example.com/api/opaque");
   });
 });
@@ -207,6 +236,12 @@ describe("isolated response-sniffer bridge", () => {
       type: "candidate",
       url: "https://cdn.example.com/opaque",
       kind: "video",
+    });
+    page.postMessage({
+      channel: CHANNEL,
+      type: "candidate",
+      url: "https://cdn.example.com/opaque",
+      kind: "auto",
     });
 
     assert.equal(sent.length, 1);

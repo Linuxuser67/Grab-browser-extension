@@ -38,14 +38,6 @@
 
     const xml = stripXmlPreamble(text);
     if (/^<(?:[\w.-]+:)?MPD(?=[\s>])/i.test(xml)) return "dash";
-    if (/^<(?:[\w.-]+:)?SmoothStreamingMedia(?=[\s>])/i.test(xml)) return "auto";
-    if (/^<(?:[\w.-]+:)?smil(?=[\s>])/i.test(xml)) return "auto";
-
-    const adobeManifest = xml.match(/^<(?:[\w.-]+:)?manifest\b[^>]*>/i);
-    if (
-      adobeManifest &&
-      /xmlns\s*=\s*["']http:\/\/ns\.adobe\.com\/f4m\/1\.0["']/i.test(adobeManifest[0])
-    ) return "auto";
     return null;
   }
 
@@ -92,7 +84,7 @@
     const seen = new Map();
 
     function postCandidate(rawUrl, kind) {
-      if (!active || (kind !== "hls" && kind !== "dash" && kind !== "auto")) return;
+      if (!active || (kind !== "hls" && kind !== "dash")) return;
       const url = normalizeHttpUrl(rawUrl, target);
       if (!url) return;
       const key = kind + "\u0000" + url;

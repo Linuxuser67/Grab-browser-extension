@@ -4,7 +4,7 @@
   "use strict";
 
   const CHANNEL = "grab-video-response-sniffer-v1";
-  const ALLOWED_KINDS = new Set(["hls", "dash", "auto"]);
+  const ALLOWED_KINDS = new Set(["hls", "dash"]);
   if (
     !page ||
     typeof page.addEventListener !== "function" ||
