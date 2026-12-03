@@ -12,6 +12,7 @@ const INTERCEPT_PATH = path.join(__dirname, "..", "intercept.js");
 const VIDEO_STATE_PATH = path.join(__dirname, "..", "video-state.js");
 const HLS_PATH = path.join(__dirname, "..", "hls.js");
 const VIDEO_PATH = path.join(__dirname, "..", "video-menu.js");
+const VIDEO_SCRIPTS_PATH = path.join(__dirname, "..", "video-scripts.js");
 const CONTENT_PATH = path.join(__dirname, "..", "content.js");
 
 // Scripts share one global scope in the browser. Concatenating them into one
@@ -24,6 +25,7 @@ const BG_SOURCE = [
   VIDEO_STATE_PATH,
   HLS_PATH,
   VIDEO_PATH,
+  VIDEO_SCRIPTS_PATH,
   BG_PATH,
 ]
   .map((file) => fs.readFileSync(file, "utf8"))
@@ -6150,6 +6152,7 @@ describe("opt-in video access", () => {
       registered: [],
       registerCalls: 0,
       unregisterCalls: 0,
+      failRegisterIds: new Set(),
     };
     chrome.permissions = {
       contains: async (query) =>
@@ -6166,6 +6169,10 @@ describe("opt-in video access", () => {
         state.registerCalls += 1;
         await tick(5); // A real call is async: lets concurrent syncs interleave.
         for (const script of scripts) {
+          if (state.failRegisterIds.has(script.id)) {
+            state.failRegisterIds.delete(script.id);
+            throw new Error("Injected registration failure: " + script.id);
+          }
           if (state.registered.some((r) => r.id === script.id)) {
             throw new Error("Duplicate script ID: " + script.id);
           }
@@ -6273,7 +6280,7 @@ describe("opt-in video access", () => {
     await bg.syncVideoScript();
 
     assert.equal(state.unregisterCalls, 1);
-    assert.equal(state.registerCalls, 1);
+    assert.equal(state.registerCalls, 3, "two missing scripts and the stale detector register independently");
     assert.equal(state.registered.length, 3);
     assert.deepEqual(
       state.registered.map((script) => script.id),
@@ -6283,13 +6290,62 @@ describe("opt-in video access", () => {
     assert.equal(state.registered[1].world, "MAIN");
   });
 
+  test("one failed script registration does not block the remaining detectors", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    state.failRegisterIds.add("grab-video-page-sniffer");
+    const bg = loadBackground(chrome);
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      await bg.syncVideoScript();
+      assert.deepEqual(
+        state.registered.map((script) => script.id),
+        ["grab-video-sniffer-bridge", bg.VIDEO_SCRIPT_ID],
+      );
+      assert.equal(state.registerCalls, 3);
+
+      await bg.syncVideoScript();
+      assert.deepEqual(
+        state.registered.map((script) => script.id),
+        ["grab-video-sniffer-bridge", bg.VIDEO_SCRIPT_ID, "grab-video-page-sniffer"],
+      );
+      assert.equal(state.registerCalls, 4, "the failed script is retried by itself");
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
+  test("script notifications are sent only on per-tab state transitions", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    chrome.tabs.query = (_query, callback) => callback([{ id: 41 }, { id: 42 }]);
+    const bg = loadBackground(chrome);
+    // loadBackground's startup rescan sends one unrelated message; establish
+    // the baseline after startup before measuring enable/disable transitions.
+    chrome._calls.length = 0;
+    const count = () => chrome._calls.filter((call) => call[0] === "tabs.sendMessage").length;
+
+    await bg.syncVideoScript();
+    assert.equal(count(), 2);
+    await bg.syncVideoScript();
+    assert.equal(count(), 2, "repeated enable does not restart page handshakes");
+
+    state.granted = false;
+    state.webRequest = false;
+    await bg.syncVideoScript();
+    assert.equal(count(), 4);
+    await bg.syncVideoScript();
+    assert.equal(count(), 4, "repeated disable is not resent");
+  });
+
   test("concurrent triggers register the script once", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, true);
     const bg = loadBackground(chrome);
 
     await Promise.all([bg.syncVideoScript(), bg.syncVideoScript(), bg.syncVideoScript()]);
-    assert.equal(state.registerCalls, 1);
+    assert.equal(state.registerCalls, 3, "each definition registers once");
     assert.equal(state.registered.length, 3);
   });
 

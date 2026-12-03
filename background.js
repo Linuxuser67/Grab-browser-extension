@@ -30,6 +30,7 @@ const BACKGROUND_SCRIPTS = Object.freeze([
   "video-state.js",
   "hls.js",
   "video-menu.js",
+  "video-scripts.js",
 ]);
 
 // Firefox lists these scripts in manifest.firefox.json. Chrome's MV3 service
