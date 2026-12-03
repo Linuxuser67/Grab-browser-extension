@@ -25,6 +25,7 @@ const BG_SOURCE = [
   VIDEO_STATE_PATH,
   HLS_PATH,
   VIDEO_PATH,
+  VIDEO_SCRIPTS_PATH,
   BG_PATH,
 ]
   .map((file) => fs.readFileSync(file, "utf8"))
