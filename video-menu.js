@@ -541,7 +541,7 @@ async function preferMasterPlaylists(
     family[kind].add(videoUrlIdentityKey(item.url, finds, frameId));
   }
 
-  const familyFor = (folder, queryIdentity) =>
+  const familyBucketFor = (folder, queryIdentity) =>
     byFolder.get(folder)?.get(queryIdentity);
 
   for (const familiesByIdentity of byFolder.values()) {
@@ -574,7 +574,7 @@ async function preferMasterPlaylists(
       const folder = manifestFolderKey(item.url, kind);
       const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
       const identity = videoUrlIdentityKey(item.url, finds, frameId);
-      key = familyFor(folder, queryIdentity)?.familyFor.get(identity) || identity;
+      key = familyBucketFor(folder, queryIdentity)?.familyFor.get(identity) || identity;
     } else {
       try {
         const p = new URL(item.url);
