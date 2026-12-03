@@ -3182,7 +3182,9 @@ describe("HTTP handoff to Grab", () => {
       { id: tabId, url: pageUrl, incognito: false, cookieStoreId },
     );
 
-    const post = posts().find((call) => call.opts.method === "POST");
+    const post = posts().find((call) =>
+      call.opts.method === "POST" && new URL(call.url).pathname.endsWith("/add")
+    );
     assert.ok(post, "the detected manifest is handed off through /add");
     const body = JSON.parse(post.opts.body);
     assert.equal(body.url, manifestUrl);
