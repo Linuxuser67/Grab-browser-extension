@@ -309,7 +309,7 @@
   // Keep the test-only CommonJS hook out of page contexts where a site may
   // expose a global "module" object of its own.
   if (!page && typeof module !== "undefined" && module.exports) {
-    module.exports = { detectManifestKind, genericContentType, installPageSniffer };
+    module.exports = { detectManifestKind, genericContentType, normalizeHttpUrl, installPageSniffer };
   }
   if (page) installPageSniffer(page);
 })(typeof window !== "undefined" ? window : null);
