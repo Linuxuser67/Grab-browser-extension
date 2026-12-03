@@ -4813,7 +4813,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
   /// One played direct file (with a page title set) plus one sniffed manifest.
   /// Returns the chrome mock and every menu item created (last rebuild wins).
-  async function build({ manifestUrl, videos, title }) {
+  async function build({ manifestUrl, manifestHeaders = [], videos, title }) {
     const chrome = makeChrome();
     const created = new Map();
     const orig = chrome.contextMenus.create;
@@ -4829,7 +4829,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       { tab: { id: 3 } }
     );
     if (manifestUrl) {
-      await L["webRequest.onResponseStarted"]({ tabId: 3, url: manifestUrl, responseHeaders: [] });
+      await L["webRequest.onResponseStarted"]({ tabId: 3, url: manifestUrl, responseHeaders: manifestHeaders });
     }
     for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
     return { chrome, items: [...created.values()] };
@@ -4953,6 +4953,34 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
       await click(chrome, rows[0].id);
       assert.deepEqual(sent(chrome), [manifestUrl]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("an opaque DASH manifest keeps player resolution without an HLS text fetch", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCount = 0;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return { ok: true, text: async () => "<MPD><Representation height=\"2160\"/></MPD>" };
+    };
+    try {
+      const manifestUrl = "https://cdn.example.com/api/playback?id=opaque";
+      const { items } = await build({
+        manifestUrl,
+        manifestHeaders: [{ name: "content-type", value: "application/dash+xml" }],
+        videos: [{
+          src: null,
+          blob: true,
+          blobUrl: "blob:https://page.example/player",
+          height: 720,
+          title: "DASH Lecture",
+        }],
+        title: "Shared page title",
+      });
+      assert.deepEqual(rowsOf(items).map((item) => item.title), ["DASH Lecture • 720p"]);
+      assert.equal(fetchCount, 0, "an opaque DASH MPD must not be fetched by the HLS label reader");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -5180,6 +5208,48 @@ describe("HLS master playlist filtering", () => {
     };
     return bg.preferMasterPlaylists(urls, null, urls, inspect);
   }
+
+  test("bounds concurrent playlist text reads and coalesces the same URL", async () => {
+    const originalFetch = globalThis.fetch;
+    let active = 0;
+    let maxActive = 0;
+    let fetchCount = 0;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      return { ok: true, text: async () => MASTER };
+    };
+
+    try {
+      const bg = loadBackground(makeChrome());
+      const origin = "http://192.168.1.20/watch";
+      const urls = Array.from(
+        { length: 10 },
+        (_, index) => `http://192.168.1.20/hls/parallel-${index}.m3u8`,
+      );
+      const results = await Promise.all(
+        urls.map((url) => bg._fetchHlsPlaylistText(url, origin)),
+      );
+      assert.ok(results.every((result) => result === MASTER));
+      assert.equal(fetchCount, 10);
+      assert.equal(maxActive, 4, "playlist GETs share the four-request inspection limit");
+
+      const sharedUrl = "http://192.168.1.20/hls/shared.m3u8";
+      const before = fetchCount;
+      const shared = await Promise.all([
+        bg._fetchHlsPlaylistText(sharedUrl, origin),
+        bg._fetchHlsPlaylistText(sharedUrl, origin),
+        bg._fetchHlsPlaylistText(sharedUrl, origin),
+      ]);
+      assert.ok(shared.every((result) => result === MASTER));
+      assert.equal(fetchCount - before, 1, "overlapping reads for one URL share one request");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 
   test("caches failed private playlist responses for the text-cache TTL", async () => {
     const originalMonotonicNow = performance.now;
