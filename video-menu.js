@@ -595,9 +595,12 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     const folder = manifestFolderKey(item.url, kind);
     if (!folder) continue;
     const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
-    let familiesByIdentity = byFolder.get(folder);
-    if (!familiesByIdentity) byFolder.set(folder, familiesByIdentity = new Map());
-    let family = familiesByIdentity.get(queryIdentity);
+    let folderEntry = byFolder.get(folder);
+    if (!folderEntry) {
+      folderEntry = { buckets: new Map(), allFamilyIds: new Set() };
+      byFolder.set(folder, folderEntry);
+    }
+    let family = folderEntry.buckets.get(queryIdentity);
     if (!family) {
       family = {
         hls: new Set(),
@@ -605,19 +608,15 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
         manifest: new Set(),
         familyFor: new Map(),
         familyIds: new Set(),
-        allFamilyIds: null,
       };
-      familiesByIdentity.set(queryIdentity, family);
+      folderEntry.buckets.set(queryIdentity, family);
     }
     family[kind].add(videoUrlIdentityKey(item.url, finds, frameId));
   }
 
-  const familyBucketFor = (folder, queryIdentity) =>
-    byFolder.get(folder)?.get(queryIdentity);
-
-  for (const familiesByIdentity of byFolder.values()) {
-    const allFamilyIds = new Set();
-    for (const family of familiesByIdentity.values()) {
+  for (const folderEntry of byFolder.values()) {
+    const { allFamilyIds } = folderEntry;
+    for (const family of folderEntry.buckets.values()) {
       const hls = [...family.hls];
       const dash = [...family.dash];
       const paired = hls.length === 1 && dash.length === 1;
@@ -630,11 +629,6 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
       for (const identity of dash) addFamily(identity, paired ? hls[0] : identity);
       for (const identity of family.manifest) addFamily(identity, identity);
     }
-    // Share one folder-wide family set across its query buckets. This preserves
-    // the fallback for direct renditions whose CDN query metadata differs.
-    for (const family of familiesByIdentity.values()) {
-      family.allFamilyIds = allFamilyIds;
-    }
   }
 
   const groups = new Map();
@@ -645,7 +639,7 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
       const folder = manifestFolderKey(item.url, kind);
       const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
       const identity = videoUrlIdentityKey(item.url, finds, frameId);
-      key = familyBucketFor(folder, queryIdentity)?.familyFor.get(identity) || identity;
+      key = byFolder.get(folder)?.buckets.get(queryIdentity)?.familyFor.get(identity) || identity;
     } else {
       try {
         const p = new URL(item.url);
@@ -653,11 +647,12 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
         const parent = slash > 0 ? p.pathname.slice(0, slash) : "/";
         const siblingFolder = `${p.origin}${parent}`;
         const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
-        const matchingFamilies = familyBucketFor(siblingFolder, queryIdentity)?.familyIds;
+        const folderEntry = byFolder.get(siblingFolder);
+        const matchingFamilies = folderEntry?.buckets.get(queryIdentity)?.familyIds;
         // Prefer the exact retained query identity when it identifies one family.
         // Otherwise, only the folder's single-family fallback may absorb this
         // direct rendition; ambiguous folders must keep candidates separate.
-        const allFamilies = byFolder.get(siblingFolder)?.values().next().value?.allFamilyIds;
+        const allFamilies = folderEntry?.allFamilyIds;
         const families = matchingFamilies && matchingFamilies.size === 1
           ? matchingFamilies
           : allFamilies;
