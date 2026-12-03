@@ -501,8 +501,7 @@ async function preferMasterPlaylists(
 /// Merge DOM-reported video sources with sniffed requests. Ignore rotating auth
 /// query strings and group a direct rendition with its manifest directory only
 /// when that directory holds a single stream family. Distinct manifests keep
-/// distinct entries, so a second video in the same directory is not dropped.
-function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = null) {
+/// distinct entries, so a second video in the same directory is not dropped.function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = null) {
   const candidates = [];
   for (const v of domVideos || []) {
     if (v && typeof v.src === "string" && v.src) {
@@ -515,10 +514,9 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     candidates.push({ url, fromDom: false, kind });
   }
 
-  // Discover manifest families per directory and retained stream identity.
-  // One HLS and one DASH manifest in the same family are protocol alternates;
-  // different query identities must never hide each other just because a CDN
-  // reuses one directory for multiple opaque playback IDs.
+  // One folder index owns each retained query identity and its resolved
+  // protocol-family lookups. HLS and DASH are alternates only when each side
+  // contributes exactly one manifest; unrelated stream IDs stay separate.
   const byFolder = new Map();
   for (const item of candidates) {
     const kind = manifestKind(item.url) || item.kind;
@@ -526,42 +524,45 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
     const folder = manifestFolderKey(item.url, kind);
     if (!folder) continue;
     const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
-    let bucket = byFolder.get(folder);
-    if (!bucket) byFolder.set(folder, bucket = new Map());
-    let family = bucket.get(queryIdentity);
+    let familiesByIdentity = byFolder.get(folder);
+    if (!familiesByIdentity) byFolder.set(folder, familiesByIdentity = new Map());
+    let family = familiesByIdentity.get(queryIdentity);
     if (!family) {
-      family = { hls: new Set(), dash: new Set(), manifest: new Set() };
-      bucket.set(queryIdentity, family);
+      family = {
+        hls: new Set(),
+        dash: new Set(),
+        manifest: new Set(),
+        familyFor: new Map(),
+        familyIds: new Set(),
+        allFamilyIds: null,
+      };
+      familiesByIdentity.set(queryIdentity, family);
     }
     family[kind].add(videoUrlIdentityKey(item.url, finds, frameId));
   }
 
-  const familyFor = new Map();
-  const familiesByFolder = new Map();
-  const allFamiliesByFolder = new Map();
-  for (const [folder, familiesByIdentity] of byFolder) {
-    for (const [queryIdentity, bucket] of familiesByIdentity) {
-      const hls = [...bucket.hls];
-      const dash = [...bucket.dash];
+  const familyFor = (folder, queryIdentity) =>
+    byFolder.get(folder)?.get(queryIdentity);
+
+  for (const familiesByIdentity of byFolder.values()) {
+    const allFamilyIds = new Set();
+    for (const family of familiesByIdentity.values()) {
+      const hls = [...family.hls];
+      const dash = [...family.dash];
       const paired = hls.length === 1 && dash.length === 1;
-      const familyIds = new Set();
-      let familiesByUrl = familyFor.get(folder);
-      if (!familiesByUrl) familyFor.set(folder, familiesByUrl = new Map());
-      let urlFamilies = familiesByUrl.get(queryIdentity);
-      if (!urlFamilies) familiesByUrl.set(queryIdentity, urlFamilies = new Map());
-      const familyOf = (key, family) => {
-        urlFamilies.set(key, family);
-        familyIds.add(family);
+      const addFamily = (identity, familyId) => {
+        family.familyFor.set(identity, familyId);
+        family.familyIds.add(familyId);
+        allFamilyIds.add(familyId);
       };
-      for (const key of hls) familyOf(key, paired ? hls[0] : key);
-      for (const key of dash) familyOf(key, paired ? hls[0] : key);
-      for (const key of bucket.manifest) familyOf(key, key);
-      let identities = familiesByFolder.get(folder);
-      if (!identities) familiesByFolder.set(folder, identities = new Map());
-      identities.set(queryIdentity, familyIds);
-      let allFamilies = allFamiliesByFolder.get(folder);
-      if (!allFamilies) allFamiliesByFolder.set(folder, allFamilies = new Set());
-      for (const familyId of familyIds) allFamilies.add(familyId);
+      for (const identity of hls) addFamily(identity, paired ? hls[0] : identity);
+      for (const identity of dash) addFamily(identity, paired ? hls[0] : identity);
+      for (const identity of family.manifest) addFamily(identity, identity);
+    }
+    // Share one folder-wide family set across its query buckets. This preserves
+    // the fallback for direct renditions whose CDN query metadata differs.
+    for (const family of familiesByIdentity.values()) {
+      family.allFamilyIds = allFamilyIds;
     }
   }
 
@@ -573,7 +574,7 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
       const folder = manifestFolderKey(item.url, kind);
       const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
       const identity = videoUrlIdentityKey(item.url, finds, frameId);
-      key = familyFor.get(folder)?.get(queryIdentity)?.get(identity) || identity;
+      key = familyFor(folder, queryIdentity)?.familyFor.get(identity) || identity;
     } else {
       try {
         const p = new URL(item.url);
@@ -581,14 +582,14 @@ function mergeVideoFinds(domVideos, sniffedUrls, kinds, finds = null, frameId = 
         const parent = slash > 0 ? p.pathname.slice(0, slash) : "/";
         const siblingFolder = `${p.origin}${parent}`;
         const queryIdentity = videoUrlQueryIdentityKey(item.url, finds, frameId);
-        const matchingFamilies = familiesByFolder.get(siblingFolder)?.get(queryIdentity);
-        // Preserve the single-family fallback for direct renditions: CDNs often
-        // attach harmless query metadata to the MP4 but not to its manifest.
-        // When several stream families share the folder, require an exact
-        // retained query identity so unrelated videos never collapse.
+        const matchingFamilies = familyFor(siblingFolder, queryIdentity)?.familyIds;
+        // Prefer the exact retained query identity when it identifies one family.
+        // Otherwise, only the folder's single-family fallback may absorb this
+        // direct rendition; ambiguous folders must keep candidates separate.
+        const allFamilies = byFolder.get(siblingFolder)?.values().next().value?.allFamilyIds;
         const families = matchingFamilies && matchingFamilies.size === 1
           ? matchingFamilies
-          : allFamiliesByFolder.get(siblingFolder);
+          : allFamilies;
         key = families && families.size === 1
           ? [...families][0]
           : videoUrlIdentityKey(item.url, finds, frameId);
