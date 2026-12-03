@@ -96,7 +96,7 @@ function makeChrome(shared) {
       },
       remove: async (id) => calls.push(["tabs.remove", id]),
       query: (q, cb) => cb([]),
-      get: async (id) => ({ id, url: "https://example.com/" }),
+      get: async (id) => ({ id, url: shared.tabUrl || "https://example.com/" }),
       sendMessage: async (id, msg) => calls.push(["tabs.sendMessage", id, msg]),
       onActivated: capture("tabs.onActivated"),
       onRemoved: capture("tabs.onRemoved"),
@@ -4813,8 +4813,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
   /// One played direct file (with a page title set) plus one sniffed manifest.
   /// Returns the chrome mock and every menu item created (last rebuild wins).
-  async function build({ manifestUrl, manifestHeaders = [], videos, title }) {
-    const chrome = makeChrome();
+  async function build({ manifestUrl, manifestHeaders = [], videos, title, tabUrl }) {
+    const chrome = makeChrome({ tabUrl });
     const created = new Map();
     const orig = chrome.contextMenus.create;
     chrome.contextMenus.create = (props) => {
@@ -4937,13 +4937,14 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     });
     try {
       const manifestUrl =
-        "https://video.twimg.com/amplify_video/2128541293550993408/pl/YStPQhGeIwm5df3d.m3u8?tag=29&v=cfc";
+        "http://192.168.1.20/amplify_video/2128541293550993408/pl/YStPQhGeIwm5df3d.m3u8?tag=29&v=cfc";
       const { chrome, items } = await build({
         manifestUrl,
+        tabUrl: "http://192.168.1.20/watch",
         videos: [{
           src: null,
           blob: true,
-          blobUrl: "blob:https://x.com/player",
+          blobUrl: "blob:http://192.168.1.20/player",
           height: 720,
           title: "Clip",
         }],
@@ -4981,6 +4982,36 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       });
       assert.deepEqual(rowsOf(items).map((item) => item.title), ["DASH Lecture • 720p"]);
       assert.equal(fetchCount, 0, "an opaque DASH MPD must not be fetched by the HLS label reader");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("public HLS resolution labels never fetch the page-controlled URL in the extension", async () => {
+    const originalFetch = globalThis.fetch;
+    const requested = [];
+    globalThis.fetch = async (url) => {
+      requested.push(String(url));
+      return { ok: false, status: 503, text: async () => "" };
+    };
+    try {
+      const manifestUrl = "https://cdn.example.com/hls/master.m3u8";
+      const { items } = await build({
+        manifestUrl,
+        videos: [{
+          src: null,
+          blob: true,
+          blobUrl: "blob:https://page.example/player",
+          height: 720,
+          title: "Public HLS",
+        }],
+        title: "Shared page title",
+      });
+      assert.deepEqual(rowsOf(items).map((item) => item.title), ["Public HLS • 720p"]);
+      assert.ok(
+        !requested.includes(manifestUrl),
+        "the public HLS origin must only be read by Grab's guarded inspector",
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }
