@@ -486,7 +486,7 @@ describe("classifyStream", () => {
     assert.equal(bg.classifyStream("https://example.com/page?file=a.mp4", ""), null);
     assert.equal(bg.classifyStream("https://example.com/watch?u=x.m3u8#t", ""), null);
     assert.equal(bg.classifyStream("https://cdn.example.com/v/clip.mp4?token=1", ""), "media");
-    assert.equal(bg.classifyStream("https://cdn.example.com/s/a.m3u8?sig=2#x", ""), "manifest");
+    assert.equal(bg.classifyStream("https://cdn.example.com/s/a.m3u8?sig=2#x", ""), "hls");
   });
 
   test("a click without a real tab falls back to the active tab", async () => {
@@ -545,9 +545,9 @@ describe("classifyStream", () => {
   });
 
   test("manifest extensions classify without a content type", () => {
-    assert.equal(bg.classifyStream("https://cdn.example.com/s/manifest.m3u8", ""), "manifest");
-    assert.equal(bg.classifyStream("https://cdn.example.com/s/manifest.m3u", ""), "manifest");
-    assert.equal(bg.classifyStream("https://cdn.example.com/s/manifest.mpd", ""), "manifest");
+    assert.equal(bg.classifyStream("https://cdn.example.com/s/manifest.m3u8", ""), "hls");
+    assert.equal(bg.classifyStream("https://cdn.example.com/s/manifest.m3u", ""), "hls");
+    assert.equal(bg.classifyStream("https://cdn.example.com/s/manifest.mpd", ""), "dash");
   });
 
   test("manifest content types classify without an extension", () => {
@@ -558,13 +558,13 @@ describe("classifyStream", () => {
     ]) {
       assert.equal(
         bg.classifyStream("https://cdn.example.com/s/playlist", contentType),
-        "manifest",
+        "hls",
         contentType,
       );
     }
     assert.equal(
       bg.classifyStream("https://cdn.example.com/s/playlist", "application/dash+xml"),
-      "manifest"
+      "dash"
     );
   });
 
@@ -581,12 +581,12 @@ describe("classifyStream", () => {
     for (const mime of ["audio/x-mpegurl", "audio/mpegurl"]) {
       assert.equal(
         bg.classifyStream("https://cdn.example.com/hls/playlist.m3u8", mime),
-        "manifest",
+        "hls",
         mime,
       );
       assert.equal(
         bg.classifyStream("https://cdn.example.com/hls/playlist", mime),
-        "manifest",
+        "hls",
         mime,
       );
     }
@@ -635,7 +635,7 @@ describe("classifyStream", () => {
         "https://cdn.example.com/audio/master.m3u8",
         "application/vnd.apple.mpegurl",
       ),
-      "manifest",
+      "hls",
     );
   });
 
