@@ -13,6 +13,7 @@ const INTERCEPT_PATH = path.join(__dirname, "..", "intercept.js");
 const VIDEO_STATE_PATH = path.join(__dirname, "..", "video-state.js");
 const HLS_PATH = path.join(__dirname, "..", "hls.js");
 const VIDEO_PATH = path.join(__dirname, "..", "video-menu.js");
+const VIDEO_SCRIPTS_PATH = path.join(__dirname, "..", "video-scripts.js");
 const FIREFOX_MANIFEST_PATH = path.join(__dirname, "..", "manifest.firefox.json");
 
 // Scripts share one global scope in the browser. Concatenating them into one
