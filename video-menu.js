@@ -1524,27 +1524,30 @@ async function doRefreshVideoMenu(tabId) {
       .filter((v) => v && v.src && v.height > 0)
       .map((v) => [v.src, v.height]),
   );
-  const entries = [];
-  let tabOrigin;
-  for (const candidate of candidates) {
+  const needsHlsInspection = candidates.some((candidate) =>
+    detectedKindForUrl(finds, candidate.url, candidate.frameId) === "hls" ||
+    manifestKind(candidate.url) === "hls"
+  );
+  const tabOrigin = needsHlsInspection ? await tabOriginForHlsFetch(tabId) : null;
+  // Independent manifests can be fetched concurrently. fetchHlsPlaylistText
+  // shares the bounded inspection slots and per-URL pending/cache entries.
+  const entries = await Promise.all(candidates.map(async (candidate) => {
     const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId);
     const playerHeight = heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url);
-    // The decoded height is only the rendition currently playing. An HLS
-    // master declares every available resolution; label the row with the
-    // highest one instead, falling back when the playlist cannot be read.
-    let declaredHeight = 0;
-    if (kind === "hls" || kind === "manifest") {
-      if (tabOrigin === undefined) tabOrigin = await tabOriginForHlsFetch(tabId);
-      declaredHeight = await hlsManifestMaxHeight(candidate.url, tabOrigin);
-    }
-    entries.push({
+    // Only typed or conventionally named HLS playlists declare HLS variants.
+    // A generic manifest may be DASH, so never parse it as an HLS playlist.
+    const isHls = kind === "hls" || manifestKind(candidate.url) === "hls";
+    const declaredHeight = isHls
+      ? await hlsManifestMaxHeight(candidate.url, tabOrigin)
+      : 0;
+    return {
       ...buildVideoEntry(candidate.url, {
         height: declaredHeight || playerHeight,
         kind,
       }),
       frameId: candidate.frameId,
-    });
-  }
+    };
+  }));
   const names = uniqueLabels(
     entries.map((e, i) =>
       videoName(e.url, i, finds && finds.title, e.kind, videoTitleForUrl(finds, e.url)),
