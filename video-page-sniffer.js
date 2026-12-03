@@ -181,7 +181,12 @@
 
     function requestUrl(input) {
       if (typeof input === "string") return input;
-      if (input && typeof input.url === "string") return input.url;
+      try {
+        if (input && typeof input.url === "string") return input.url;
+        if (input && typeof input.href === "string") return input.href;
+      } catch {
+        // Failed access on page-owned objects only suppresses optional sniffing.
+      }
       return null;
     }
 
@@ -189,7 +194,12 @@
       const method = init && init.method
         ? init.method
         : (input && typeof input === "object" && input.method) || "GET";
-      return String(method).toUpperCase();
+      try {
+        return String(method).toUpperCase();
+      } catch {
+        // Optional observation must not change the page's fetch behaviour.
+        return null;
+      }
     }
 
     const originalFetch = target.fetch;
@@ -249,8 +259,9 @@
       try {
         wrappedOpen = function (method, url, ...args) {
           const result = Reflect.apply(originalOpen, this, [method, url, ...args]);
-          if (String(method).toUpperCase() === "GET" && typeof url === "string") {
-            requestUrls.set(this, url);
+          const requestedUrl = requestUrl(url);
+          if (requestMethod(null, { method }) === "GET" && requestedUrl) {
+            requestUrls.set(this, requestedUrl);
           } else {
             requestUrls.delete(this);
           }

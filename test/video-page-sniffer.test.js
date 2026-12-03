@@ -156,6 +156,76 @@ describe("page response observation", () => {
     assert.notStrictEqual(FakeXhr.prototype.send, originalSend);
   });
 
+  test("sniffs fetch requests passed a URL object when response.url is unavailable", async () => {
+    const response = new Response("#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n", {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    });
+    Object.defineProperty(response, "url", { value: "" });
+    const page = createPage(() => Promise.resolve(response));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    const requestUrl = new URL("https://cdn.example.com/api/fetch-object");
+    await page.fetch(requestUrl);
+    await flushTasks();
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await flushTasks();
+
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].url, requestUrl.href);
+    assert.equal(candidates[0].kind, "hls");
+  });
+
+  test("sniffs XHR GET manifests opened with a URL object", async () => {
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseText = "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
+        this.responseURL = "";
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "text/plain" : null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) listener.call(this);
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const requestUrl = new URL("https://cdn.example.com/api/xhr-object");
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", requestUrl);
+    xhr.send();
+    await flushTasks();
+
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].url, requestUrl.href);
+    assert.equal(candidates[0].kind, "hls");
+  });
+
   test("sniffs XHR GET manifests but ignores POST", async () => {
     class FakeXhr {
       constructor() {
