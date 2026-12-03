@@ -6265,6 +6265,9 @@ describe("opt-in video access", () => {
     const state = withPermissionApis(chrome, true);
     chrome.tabs.query = (_query, callback) => callback([{ id: 41 }, { id: 42 }]);
     const bg = loadBackground(chrome);
+    // loadBackground's startup rescan sends one unrelated message; establish
+    // the baseline after startup before measuring enable/disable transitions.
+    chrome._calls.length = 0;
     const count = () => chrome._calls.filter((call) => call[0] === "tabs.sendMessage").length;
 
     await bg.syncVideoScript();
