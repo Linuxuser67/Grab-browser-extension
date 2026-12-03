@@ -215,8 +215,8 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
 /// Read HLS playlists only to distinguish multivariant masters from media
 /// playlists. A failed or unsafe fetch is "unknown": never hide a candidate.
 const HLS_PLAYLIST_FETCH_TIMEOUT_MS = 5000;
-const HLS_PLAYLIST_FETCH_CONCURRENCY = 4;
 const hlsPlaylistTextCache = new Map();
+const hlsPlaylistTextPending = new Map();
 const HLS_PLAYLIST_TEXT_CACHE_TTL_MS = 10_000;
 const HLS_PLAYLIST_TEXT_LIMIT = 256 * 1024;
 
@@ -345,57 +345,73 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
     hlsPlaylistTextCache.delete(value);
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(),
-    HLS_PLAYLIST_FETCH_TIMEOUT_MS,
-  );
-  let reader;
-  try {
-    const response = await fetch(value, {
-      method: "GET",
-      credentials: "omit",
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      cacheHlsPlaylistText(value, null);
-      return null;
-    }
+  const pending = hlsPlaylistTextPending.get(value);
+  if (pending) return pending;
 
-    let text;
-    if (response.body && typeof response.body.getReader === "function") {
-      reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let bytesRead = 0;
-      text = "";
-      while (bytesRead < HLS_PLAYLIST_TEXT_LIMIT) {
-        const { done, value: chunk } = await reader.read();
-        if (done) break;
-        const remaining = HLS_PLAYLIST_TEXT_LIMIT - bytesRead;
-        const bounded = chunk.subarray(0, remaining);
-        bytesRead += bounded.byteLength;
-        text += decoder.decode(bounded, { stream: true });
-        if (bounded.byteLength < chunk.byteLength || bytesRead >= HLS_PLAYLIST_TEXT_LIMIT) {
-          await reader.cancel().catch(() => {});
-          break;
+  // Keep extension-originated GETs under the same bounded concurrency and
+  // token budget as paired inspection. A saturated slot is "unknown", not a
+  // cached network failure, so the next refresh may retry it.
+  const request = (async () => {
+    const outcome = await withHlsInspectionSlot(async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(),
+        HLS_PLAYLIST_FETCH_TIMEOUT_MS,
+      );
+      let reader;
+      try {
+        const response = await fetch(value, {
+          method: "GET",
+          credentials: "omit",
+          redirect: "error",
+          signal: controller.signal,
+        });
+        if (!response.ok) return { text: null };
+
+        let text;
+        if (response.body && typeof response.body.getReader === "function") {
+          reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let bytesRead = 0;
+          text = "";
+          while (bytesRead < HLS_PLAYLIST_TEXT_LIMIT) {
+            const { done, value: chunk } = await reader.read();
+            if (done) break;
+            const remaining = HLS_PLAYLIST_TEXT_LIMIT - bytesRead;
+            const bounded = chunk.subarray(0, remaining);
+            bytesRead += bounded.byteLength;
+            text += decoder.decode(bounded, { stream: true });
+            if (bounded.byteLength < chunk.byteLength || bytesRead >= HLS_PLAYLIST_TEXT_LIMIT) {
+              await reader.cancel().catch(() => {});
+              break;
+            }
+          }
+          text += decoder.decode();
+        } else {
+          // Lightweight response mocks and older implementations may not expose
+          // a readable stream. The fallback is still truncated before parsing.
+          text = (await response.text()).slice(0, HLS_PLAYLIST_TEXT_LIMIT);
         }
+        return { text };
+      } catch {
+        return { text: null };
+      } finally {
+        clearTimeout(timer);
+        if (reader) reader.releaseLock();
       }
-      text += decoder.decode();
-    } else {
-      // Lightweight response mocks and older implementations may not expose
-      // a readable stream. The fallback is still truncated before parsing.
-      text = (await response.text()).slice(0, HLS_PLAYLIST_TEXT_LIMIT);
-    }
+    });
+    if (outcome === null) return null;
+    cacheHlsPlaylistText(value, outcome.text);
+    return outcome.text;
+  })();
 
-    cacheHlsPlaylistText(value, text);
-    return text;
-  } catch {
-    cacheHlsPlaylistText(value, null);
-    return null;
+  hlsPlaylistTextPending.set(value, request);
+  try {
+    return await request;
   } finally {
-    clearTimeout(timer);
-    if (reader) reader.releaseLock();
+    if (hlsPlaylistTextPending.get(value) === request) {
+      hlsPlaylistTextPending.delete(value);
+    }
   }
 }
 
