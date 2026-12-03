@@ -13,6 +13,9 @@ const MAX_HLS_INSPECT_CHILDREN = 256;
 /// Page-controlled URLs must not create an unbounded wait queue or consume
 /// the server's replay budget faster than its matching token bucket allows.
 const HLS_INSPECTION_CONCURRENCY = 4;
+// Manifest candidate ranking uses the same concurrency ceiling as playlist
+// inspection; the actual reads still acquire the shared inspection slots.
+const HLS_PLAYLIST_FETCH_CONCURRENCY = HLS_INSPECTION_CONCURRENCY;
 const HLS_INSPECTION_QUEUE_LIMIT = 32;
 const HLS_INSPECTION_RATE_PER_SECOND = 4;
 const HLS_INSPECTION_BURST = 24;
