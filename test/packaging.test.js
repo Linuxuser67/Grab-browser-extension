@@ -27,6 +27,8 @@ const EXPECTED_RUNTIME_FILES = [
   "settings.js",
   "shared.js",
   "video-menu.js",
+  "video-page-sniffer.js",
+  "video-sniffer-bridge.js",
   "video-state.js"
 ];
 
