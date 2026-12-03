@@ -4917,6 +4917,47 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/hls/master.m3u8"]);
   });
 
+  test("an HLS row labels the highest declared resolution, not the playing one", async () => {
+    const originalFetch = globalThis.fetch;
+    // The master playlist for a real x.com video: 270p, 360p, 720p and 1080p.
+    globalThis.fetch = async () => ({
+      ok: true,
+      text: async () => [
+        "#EXTM3U",
+        '#EXT-X-MEDIA:NAME="Audio",TYPE=AUDIO,GROUP-ID="audio-128000",URI="audio.m3u8"',
+        "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=74904,BANDWIDTH=133526,RESOLUTION=480x270,AUDIO=\"audio-128000\"",
+        "270.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH=457517,RESOLUTION=640x360",
+        "360.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH=1078913,RESOLUTION=1280x720",
+        "720.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH=7335633,RESOLUTION=1920x1080",
+        "1080.m3u8",
+      ].join("\n"),
+    });
+    try {
+      const manifestUrl =
+        "https://video.twimg.com/amplify_video/2128541293550993408/pl/YStPQhGeIwm5df3d.m3u8?tag=29&v=cfc";
+      const { chrome, items } = await build({
+        manifestUrl,
+        videos: [{
+          src: null,
+          blob: true,
+          blobUrl: "blob:https://x.com/player",
+          height: 720,
+          title: "Clip",
+        }],
+        title: "Shared page title",
+      });
+      const rows = rowsOf(items);
+      assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
+      await click(chrome, rows[0].id);
+      assert.deepEqual(sent(chrome), [manifestUrl]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("an HLS manifest row shows the active player's decoded resolution and hands over the master", async () => {
     const manifestUrl = "https://cdn.example.com/hls/master.m3u8?token=live";
     const { chrome, items } = await build({
@@ -5083,6 +5124,25 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
 
 describe("HLS master playlist filtering", () => {
+  test("hlsMaxVariantHeight reads the highest declared rendition height", () => {
+    const bg = loadBackground(makeChrome());
+    const master = [
+      "#EXTM3U",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=74904,BANDWIDTH=133526,RESOLUTION=480x270",
+      "270.m3u8",
+      "#EXT-X-STREAM-INF:BANDWIDTH=457517,RESOLUTION=640x360",
+      "360.m3u8",
+      "#EXT-X-STREAM-INF:BANDWIDTH=1078913,RESOLUTION=1280x720",
+      "720.m3u8",
+      "#EXT-X-STREAM-INF:BANDWIDTH=7335633,RESOLUTION=1920x1080",
+      "1080.m3u8",
+    ].join("\n");
+    assert.equal(bg.hlsMaxVariantHeight(master), 1080);
+    assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION=854x480"), 480);
+    assert.equal(bg.hlsMaxVariantHeight("#EXTM3U\n#EXT-X-TARGETDURATION=6\n"), 0);
+    assert.equal(bg.hlsMaxVariantHeight(null), 0);
+  });
+
   test("rejects IPv6 transition addresses that embed private IPv4 targets", () => {
     const bg = loadBackground(makeChrome());
     for (const url of [
