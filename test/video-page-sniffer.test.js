@@ -81,12 +81,14 @@ describe("page response observation", () => {
     });
 
     installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
     const returned = page.fetch("https://cdn.example.com/api/opaque?token=abc");
     assert.strictEqual(returned, originalPromise);
     assert.strictEqual(await returned, response);
     await flushTasks();
+    assert.equal(candidates.length, 0, "candidates wait until the isolated bridge is ready");
 
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await flushTasks();
     assert.equal(response.bodyUsed, false);
     assert.equal(candidates.length, 1);
     assert.equal(candidates[0].url, "https://cdn.example.com/api/opaque?token=abc");

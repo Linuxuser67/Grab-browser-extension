@@ -10,6 +10,7 @@
   const MAX_PENDING_CANDIDATES = 16;
   const MAX_SEEN_CANDIDATES = 128;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
+  const MAX_CONCURRENT_BODY_READS = 4;
   const GENERIC_CONTENT_TYPES = new Set([
     "",
     "text/plain",
@@ -64,7 +65,8 @@
         (url.protocol !== "http:" && url.protocol !== "https:") ||
         url.username ||
         url.password ||
-        /\.(?:m3u8|m3u|mpd)$/i.test(url.pathname)
+        /\.(?:m3u8|m3u|mpd)$/i.test(url.pathname) ||
+        /\/(?:master|playlist|manifest)\.txt$/i.test(url.pathname)
       ) return null;
       return url.href;
     } catch {
@@ -83,6 +85,7 @@
     }
 
     let bridgeReady = false;
+    let activeBodyReads = 0;
     const pending = [];
     const seen = new Map();
 
@@ -196,8 +199,12 @@
               : "";
             if (!genericContentType(contentType)) return;
             const url = normalizeHttpUrl(response.url || requestUrl(args[0]), target);
-            if (!url) return;
-            readPrefix(response).then((prefix) => inspectText(url, contentType, prefix));
+            if (!url || activeBodyReads >= MAX_CONCURRENT_BODY_READS) return;
+            activeBodyReads += 1;
+            readPrefix(response)
+              .then((prefix) => inspectText(url, contentType, prefix))
+              .catch(() => {})
+              .finally(() => { activeBodyReads -= 1; });
           }).catch(() => {});
           return originalPromise;
         };
@@ -266,7 +273,9 @@
     return true;
   }
 
-  if (typeof module !== "undefined" && module.exports) {
+  // Keep the test-only CommonJS hook out of page contexts where a site may
+  // expose a global "module" object of its own.
+  if (!page && typeof module !== "undefined" && module.exports) {
     module.exports = { detectManifestKind, genericContentType, installPageSniffer };
   }
   if (page) installPageSniffer(page);
