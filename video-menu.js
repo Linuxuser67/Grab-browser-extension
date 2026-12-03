@@ -1528,18 +1528,9 @@ async function doRefreshVideoMenu(tabId) {
     detectedKindForUrl(finds, candidate.url, candidate.frameId) === "hls" ||
     manifestKind(candidate.url) === "hls"
   );
-  const tabOrigin = needsHlsInspection ? await tabOriginForHlsFetch(tabId) : null;
-  // Independent manifests can be fetched concurrently. fetchHlsPlaylistText
-  // shares the bounded inspection slots and per-URL pending/cache entries.
-  const entries = await Promise.all(candidates.map(async (candidate) => {
+  const buildEntry = (candidate, declaredHeight = 0) => {
     const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId);
     const playerHeight = heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url);
-    // Only typed or conventionally named HLS playlists declare HLS variants.
-    // A generic manifest may be DASH, so never parse it as an HLS playlist.
-    const isHls = kind === "hls" || manifestKind(candidate.url) === "hls";
-    const declaredHeight = isHls
-      ? await hlsManifestMaxHeight(candidate.url, tabOrigin)
-      : 0;
     return {
       ...buildVideoEntry(candidate.url, {
         height: declaredHeight || playerHeight,
@@ -1547,7 +1538,25 @@ async function doRefreshVideoMenu(tabId) {
       }),
       frameId: candidate.frameId,
     };
-  }));
+  };
+  let entries;
+  if (!needsHlsInspection) {
+    // Keep direct/progressive menu refreshes synchronous after candidate
+    // resolution; no playlist I/O or extra microtask is needed for these rows.
+    entries = candidates.map((candidate) => buildEntry(candidate));
+  } else {
+    const tabOrigin = await tabOriginForHlsFetch(tabId);
+    // Independent HLS masters can be read concurrently. Public URLs use Grab's
+    // guarded inspector; private same-origin URLs share the bounded local cache.
+    entries = await Promise.all(candidates.map(async (candidate) => {
+      const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId);
+      const isHls = kind === "hls" || manifestKind(candidate.url) === "hls";
+      const declaredHeight = isHls
+        ? await hlsManifestMaxHeight(candidate.url, tabOrigin)
+        : 0;
+      return buildEntry(candidate, declaredHeight);
+    }));
+  }
   const names = uniqueLabels(
     entries.map((e, i) =>
       videoName(e.url, i, finds && finds.title, e.kind, videoTitleForUrl(finds, e.url)),
