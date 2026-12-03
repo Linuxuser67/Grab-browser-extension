@@ -128,20 +128,14 @@ function classifyStream(url, contentType, responseDetails = null) {
     isAudioOnlyPlaylistUrl(url, ct) ||
     (/^audio\//.test(ct) && ct !== "audio/x-mpegurl" && ct !== "audio/mpegurl")
   ) return null;
-  if (/\.(m3u8|m3u|mpd)$/.test(path)) return "manifest";
+  // Keep the protocol when the URL suffix or response MIME identifies it.
+  // This lets the menu avoid HLS-only work for DASH MPDs and gives opaque
+  // browser handoffs the correct authenticated native-parser hint.
+  const manifestKind = manifestProtocolHint(url, ct);
+  if (manifestKind) return manifestKind;
   // text/plain is not generally evidence of media. Only the named HLS
   // endpoints are surfaced, and the body is deliberately not fetched here.
-  if (ct === "text/plain" && isTextHlsManifestCandidate(url)) return "manifest";
-  if (
-    ct === "application/vnd.apple.mpegurl" ||
-    ct === "application/x-mpegurl" ||
-    ct === "application/mpegurl" ||
-    ct === "audio/x-mpegurl" ||
-    ct === "audio/mpegurl" ||
-    ct === "application/dash+xml"
-  ) {
-    return "manifest";
-  }
+  if (ct === "text/plain" && isTextHlsManifestCandidate(url)) return "hls";
   if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(path)) return "media";
   // MIME alone is insufficient: DASH/fMP4 fragments often use video/mp4.
   // Require a proven full-object response before treating an opaque URL as
