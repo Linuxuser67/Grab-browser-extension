@@ -275,6 +275,58 @@ describe("coalesced video-state persistence", () => {
   });
 });
 
+describe("body-inspected manifest handoff hints", () => {
+  test("HLS and DASH body signatures are retained as typed native hints", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 928;
+    const hlsUrl = "https://cdn.example.com/api/stream?id=hls";
+    const dashUrl = "https://cdn.example.com/api/stream?id=dash";
+
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url: hlsUrl, kind: "hls" },
+      { tab: { id: tabId }, frameId: 4 },
+    );
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url: dashUrl, kind: "dash" },
+      { tab: { id: tabId }, frameId: 4 },
+    );
+
+    const finds = bg._videoFinds.get(tabId);
+    assert.equal(bg.manifestHintForHandoff(finds, hlsUrl, 4), "hls");
+    assert.equal(bg.manifestHintForHandoff(finds, dashUrl, 4), "dash");
+  });
+
+  test("legacy XML signatures remain untyped for Grab's yt-dlp fallback", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 929;
+    const url = "https://cdn.example.com/api/manifest?id=ism";
+
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url, kind: "auto" },
+      { tab: { id: tabId }, frameId: 0 },
+    );
+
+    assert.equal(bg.manifestHintForHandoff(bg._videoFinds.get(tabId), url, 0), "auto");
+  });
+
+  test("untrusted URLs, URL credentials and unsupported kinds are rejected", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 930;
+    const send = (url, kind) => chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url, kind },
+      { tab: { id: tabId }, frameId: 0 },
+    );
+
+    await send("file:///tmp/master.m3u8", "hls");
+    await send("https://user:pass@cdn.example.com/opaque", "dash");
+    await send("https://cdn.example.com/opaque", "progressive");
+    assert.equal(bg._videoFinds.has(tabId), false);
+  });
+});
+
 describe("classifyStream", () => {
   let bg;
   beforeEach(() => {
@@ -6084,8 +6136,18 @@ describe("opt-in video access", () => {
     state.granted = true;
     state.webRequest = true;
     await bg.syncVideoScript();
-    assert.equal(state.registered.length, 1);
-    const [script] = state.registered;
+    assert.equal(state.registered.length, 3);
+    const [bridge, pageSniffer, script] = state.registered;
+    assert.equal(bridge.id, "grab-video-sniffer-bridge");
+    assert.deepEqual(bridge.js, ["video-sniffer-bridge.js"]);
+    assert.equal(bridge.runAt, "document_start");
+    assert.equal(bridge.allFrames, true);
+    assert.equal(bridge.world ?? "ISOLATED", "ISOLATED");
+    assert.equal(pageSniffer.id, "grab-video-page-sniffer");
+    assert.deepEqual(pageSniffer.js, ["video-page-sniffer.js"]);
+    assert.equal(pageSniffer.runAt, "document_start");
+    assert.equal(pageSniffer.world, "MAIN");
+    assert.equal(pageSniffer.allFrames, true);
     assert.equal(script.id, bg.VIDEO_SCRIPT_ID);
     assert.deepEqual(script.matches, ["http://*/*", "https://*/*"]);
     assert.deepEqual(script.js, ["content.js"]);
@@ -6115,7 +6177,7 @@ describe("opt-in video access", () => {
 
     state.webRequest = true;
     await bg.syncVideoScript();
-    assert.equal(state.registered.length, 1, "video permission plus site access enables the detector");
+    assert.equal(state.registered.length, 3, "video permission plus site access enables all detector scripts");
 
     state.webRequest = false;
     await bg.syncVideoScript();
@@ -6139,8 +6201,13 @@ describe("opt-in video access", () => {
 
     assert.equal(state.unregisterCalls, 1);
     assert.equal(state.registerCalls, 1);
-    assert.equal(state.registered.length, 1);
-    assert.deepEqual(state.registered[0].js, ["content.js"]);
+    assert.equal(state.registered.length, 3);
+    assert.deepEqual(
+      state.registered.map((script) => script.id),
+      ["grab-video-sniffer-bridge", "grab-video-page-sniffer", bg.VIDEO_SCRIPT_ID],
+    );
+    assert.deepEqual(state.registered[2].js, ["content.js"]);
+    assert.equal(state.registered[1].world, "MAIN");
   });
 
   test("concurrent triggers register the script once", async () => {
@@ -6150,7 +6217,7 @@ describe("opt-in video access", () => {
 
     await Promise.all([bg.syncVideoScript(), bg.syncVideoScript(), bg.syncVideoScript()]);
     assert.equal(state.registerCalls, 1);
-    assert.equal(state.registered.length, 1);
+    assert.equal(state.registered.length, 3);
   });
 
   test("without the scripting namespace sync does nothing and does not throw", async () => {

@@ -1790,6 +1790,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 // triggers cannot both see "not registered" and double-register.
 
 const VIDEO_SCRIPT_ID = "grab-video-detector";
+const VIDEO_SNIFFER_BRIDGE_SCRIPT_ID = "grab-video-sniffer-bridge";
+const VIDEO_PAGE_SNIFFER_SCRIPT_ID = "grab-video-page-sniffer";
 const VIDEO_SCRIPT_DEFINITION = Object.freeze({
   id: VIDEO_SCRIPT_ID,
   matches: SHARED_PAGE_ORIGINS,
@@ -1798,22 +1800,48 @@ const VIDEO_SCRIPT_DEFINITION = Object.freeze({
   runAt: "document_idle",
   persistAcrossSessions: true,
 });
+const VIDEO_SNIFFER_BRIDGE_SCRIPT_DEFINITION = Object.freeze({
+  id: VIDEO_SNIFFER_BRIDGE_SCRIPT_ID,
+  matches: SHARED_PAGE_ORIGINS,
+  js: Object.freeze(["video-sniffer-bridge.js"]),
+  allFrames: true,
+  runAt: "document_start",
+  persistAcrossSessions: true,
+});
+const VIDEO_PAGE_SNIFFER_SCRIPT_DEFINITION = Object.freeze({
+  id: VIDEO_PAGE_SNIFFER_SCRIPT_ID,
+  matches: SHARED_PAGE_ORIGINS,
+  js: Object.freeze(["video-page-sniffer.js"]),
+  allFrames: true,
+  runAt: "document_start",
+  persistAcrossSessions: true,
+  world: "MAIN",
+});
+// Register the isolated bridge first; the page hook also has a bounded ping
+// handshake so it tolerates browsers injecting these registrations in reverse.
+const VIDEO_SCRIPT_DEFINITIONS = Object.freeze([
+  VIDEO_SNIFFER_BRIDGE_SCRIPT_DEFINITION,
+  VIDEO_PAGE_SNIFFER_SCRIPT_DEFINITION,
+  VIDEO_SCRIPT_DEFINITION,
+]);
+const VIDEO_SCRIPT_IDS = Object.freeze(VIDEO_SCRIPT_DEFINITIONS.map((script) => script.id));
 let videoScriptSync = Promise.resolve();
 
-function videoScriptDefinitionMatches(script) {
+function videoScriptDefinitionMatches(script, definition = VIDEO_SCRIPT_DEFINITION) {
   return Boolean(
     script &&
-    script.id === VIDEO_SCRIPT_ID &&
+    definition &&
+    script.id === definition.id &&
     Array.isArray(script.matches) &&
-    script.matches.length === VIDEO_SCRIPT_DEFINITION.matches.length &&
-    VIDEO_SCRIPT_DEFINITION.matches.every((match) => script.matches.includes(match)) &&
+    script.matches.length === definition.matches.length &&
+    definition.matches.every((match) => script.matches.includes(match)) &&
     Array.isArray(script.js) &&
-    script.js.length === VIDEO_SCRIPT_DEFINITION.js.length &&
-    VIDEO_SCRIPT_DEFINITION.js.every((file, index) => script.js[index] === file) &&
-    script.allFrames === VIDEO_SCRIPT_DEFINITION.allFrames &&
-    (script.runAt ?? "document_idle") === VIDEO_SCRIPT_DEFINITION.runAt &&
-    (script.persistAcrossSessions ?? true) === VIDEO_SCRIPT_DEFINITION.persistAcrossSessions &&
-    (script.world ?? "ISOLATED") === "ISOLATED" &&
+    script.js.length === definition.js.length &&
+    definition.js.every((file, index) => script.js[index] === file) &&
+    script.allFrames === definition.allFrames &&
+    (script.runAt ?? "document_idle") === definition.runAt &&
+    (script.persistAcrossSessions ?? true) === definition.persistAcrossSessions &&
+    (script.world ?? "ISOLATED") === (definition.world ?? "ISOLATED") &&
     (!script.excludeMatches || script.excludeMatches.length === 0) &&
     script.matchOriginAsFallback !== true &&
     (!script.css || script.css.length === 0)
@@ -1827,24 +1855,28 @@ async function syncVideoScriptNow() {
   const wanted = settings.detectVideos !== false && (await hasVideoAccess());
   let found = null;
   try {
-    found = await scripting.getRegisteredContentScripts({ ids: [VIDEO_SCRIPT_ID] });
+    found = await scripting.getRegisteredContentScripts({ ids: [...VIDEO_SCRIPT_IDS] });
   } catch {
     // Retry when the next permission/settings event triggers synchronization.
   }
   if (!Array.isArray(found)) return;
-  const definitionMatches = found.length === 1 && videoScriptDefinitionMatches(found[0]);
+  const definitionMatches =
+    found.length === VIDEO_SCRIPT_DEFINITIONS.length &&
+    VIDEO_SCRIPT_DEFINITIONS.every((definition) =>
+      found.some((script) => videoScriptDefinitionMatches(script, definition))
+    );
   try {
     if (wanted && !definitionMatches) {
       if (found.length > 0) {
-        await scripting.unregisterContentScripts({ ids: [VIDEO_SCRIPT_ID] });
+        await scripting.unregisterContentScripts({ ids: [...VIDEO_SCRIPT_IDS] });
       }
-      await scripting.registerContentScripts([{
-        ...VIDEO_SCRIPT_DEFINITION,
-        matches: [...VIDEO_SCRIPT_DEFINITION.matches],
-        js: [...VIDEO_SCRIPT_DEFINITION.js],
-      }]);
+      await scripting.registerContentScripts(VIDEO_SCRIPT_DEFINITIONS.map((definition) => ({
+        ...definition,
+        matches: [...definition.matches],
+        js: [...definition.js],
+      })));
     } else if (!wanted && found.length > 0) {
-      await scripting.unregisterContentScripts({ ids: [VIDEO_SCRIPT_ID] });
+      await scripting.unregisterContentScripts({ ids: [...VIDEO_SCRIPT_IDS] });
     }
   } catch {
     // Registration can fail when the permission was revoked mid-call; the next
@@ -2048,8 +2080,45 @@ function updateVideoReportTitle(finds, frameId, msg) {
 }
 
 /// Content-script video reports. Dispatched from the single runtime listener below.
+async function onManifestBodyDetection(msg, sender) {
+  if (!videoUi.detectVideosOn) return;
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId == null || tabId < 0) return;
+  if (!["hls", "dash", "auto"].includes(msg.kind)) return;
+  if (typeof msg.url !== "string" || !fitsGrabUrl(msg.url)) return;
+
+  let parsed;
+  try {
+    parsed = new URL(msg.url);
+  } catch {
+    return;
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username ||
+    parsed.password
+  ) return;
+
+  await restoreVideoFinds(tabId);
+  const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
+  const frameId =
+    Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
+  // "auto" is intentionally untyped. Grab verifies HLS/DASH signatures first,
+  // then uses its existing yt-dlp-only fallback for other manifest formats.
+  const storedKind = msg.kind === "auto" ? "manifest" : msg.kind;
+  if (!noteSniffed(tabId, frameId, parsed.href, storedKind, Date.now())) return;
+  await persistVideoFinds(tabId);
+  onVideoEvent(tabId);
+  requestRescan(tabId, frameId);
+}
+
+/// Content-script video reports. Dispatched from the single runtime listener below.
 async function onVideoReport(msg, sender) {
-  if (!msg || msg.type !== "grab-videos-detected") return;
+  if (!msg) return;
+  if (msg.type === "grab-manifest-body-detected") {
+    return onManifestBodyDetection(msg, sender);
+  }
+  if (msg.type !== "grab-videos-detected") return;
   if (!videoUi.detectVideosOn) return;
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;

@@ -1,0 +1,183 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test, describe } = require("node:test");
+const { detectManifestKind, installPageSniffer } = require("../video-page-sniffer.js");
+
+const BRIDGE_SOURCE = fs.readFileSync(
+  path.join(__dirname, "..", "video-sniffer-bridge.js"),
+  "utf8",
+);
+const CHANNEL = "grab-video-response-sniffer-v1";
+
+function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
+  const listeners = new Map();
+  const page = {
+    location: { href: "https://player.example/watch", origin: "https://player.example" },
+    fetch: fetchImpl,
+    addEventListener(type, listener) {
+      const entries = listeners.get(type) || [];
+      entries.push(listener);
+      listeners.set(type, entries);
+    },
+    postMessage(data) {
+      const event = { source: page, data, origin: page.location.origin };
+      for (const listener of listeners.get("message") || []) listener(event);
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  };
+  return page;
+}
+
+async function flushTasks() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+describe("opaque manifest body signatures", () => {
+  test("identifies HLS independently of the URL suffix and MIME", () => {
+    assert.equal(detectManifestKind("\uFEFF  \n#EXTM3U\n#EXT-X-TARGETDURATION:6"), "hls");
+  });
+
+  test("identifies DASH XML after declarations and leading comments", () => {
+    assert.equal(
+      detectManifestKind('<?xml version="1.0"?>\n<!-- generated -->\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'),
+      "dash",
+    );
+  });
+
+  test("routes Smooth Streaming, SMIL and Adobe F4M to generic extraction", () => {
+    assert.equal(detectManifestKind("<SmoothStreamingMedia MajorVersion=\"2\">"), "auto");
+    assert.equal(detectManifestKind('<?xml version="1.0"?><smil><body>'), "auto");
+    assert.equal(
+      detectManifestKind('<manifest xmlns="http://ns.adobe.com/f4m/1.0"><media href="video"/>'),
+      "auto",
+    );
+  });
+
+  test("does not classify HTML, JSON or ordinary XML", () => {
+    assert.equal(detectManifestKind("<html><body>#EXTM3U</body></html>"), null);
+    assert.equal(detectManifestKind('{"playlist":"#EXTM3U"}'), null);
+    assert.equal(detectManifestKind("<root><MPD/></root>"), null);
+  });
+});
+
+describe("page response observation", () => {
+  test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
+    const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    });
+    const originalPromise = Promise.resolve(response);
+    const page = createPage(() => originalPromise);
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const returned = page.fetch("https://cdn.example.com/api/opaque?token=abc");
+    assert.strictEqual(returned, originalPromise);
+    assert.strictEqual(await returned, response);
+    await flushTasks();
+
+    assert.equal(response.bodyUsed, false);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].url, "https://cdn.example.com/api/opaque?token=abc");
+    assert.equal(candidates[0].kind, "hls");
+  });
+
+  test("sniffs XHR GET manifests but ignores POST", async () => {
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseText = "<SmoothStreamingMedia MajorVersion=\"2\">";
+        this.responseURL = "https://cdn.example.com/api/opaque";
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/xml" : null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) listener.call(this);
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const get = new page.XMLHttpRequest();
+    get.open("GET", "https://cdn.example.com/api/opaque");
+    get.send();
+    const post = new page.XMLHttpRequest();
+    post.open("POST", "https://cdn.example.com/api/submit");
+    post.send();
+    await flushTasks();
+
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].kind, "auto");
+    assert.equal(candidates[0].url, "https://cdn.example.com/api/opaque");
+  });
+});
+
+describe("isolated response-sniffer bridge", () => {
+  test("forwards only HTTP(S) URL and approved hint metadata", () => {
+    const page = createPage();
+    const sent = [];
+    const extension = {
+      runtime: {
+        sendMessage(message) {
+          sent.push(message);
+          return Promise.resolve();
+        },
+      },
+    };
+    new Function("window", "chrome", BRIDGE_SOURCE)(page, extension);
+    page.postMessage({ channel: CHANNEL, type: "ping" });
+    page.postMessage({
+      channel: CHANNEL,
+      type: "candidate",
+      url: "https://cdn.example.com/api/opaque?token=abc",
+      kind: "dash",
+    });
+    page.postMessage({
+      channel: CHANNEL,
+      type: "candidate",
+      url: "https://user:pass@cdn.example.com/opaque",
+      kind: "hls",
+    });
+    page.postMessage({
+      channel: CHANNEL,
+      type: "candidate",
+      url: "https://cdn.example.com/opaque",
+      kind: "video",
+    });
+
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0], {
+      type: "grab-manifest-body-detected",
+      url: "https://cdn.example.com/api/opaque?token=abc",
+      kind: "dash",
+    });
+  });
+});
