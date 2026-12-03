@@ -95,33 +95,6 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
-  test("disables restore wrapped fetch and XHR methods", async () => {
-    const response = new Response("#EXTM3U\\n", {
-      status: 200,
-      headers: { "content-type": "text/plain" },
-    });
-    const originalFetch = async () => response;
-    const page = createPage(originalFetch);
-    class FakeXhr {
-      open() {}
-      send() {}
-    }
-    page.XMLHttpRequest = FakeXhr;
-    const originalOpen = FakeXhr.prototype.open;
-    const originalSend = FakeXhr.prototype.send;
-
-    assert.equal(installPageSniffer(page), true);
-    assert.notStrictEqual(page.fetch, originalFetch);
-    assert.notStrictEqual(FakeXhr.prototype.open, originalOpen);
-    assert.notStrictEqual(FakeXhr.prototype.send, originalSend);
-
-    page.postMessage({ channel: CHANNEL, type: "disable" });
-
-    assert.strictEqual(page.fetch, originalFetch);
-    assert.strictEqual(FakeXhr.prototype.open, originalOpen);
-    assert.strictEqual(FakeXhr.prototype.send, originalSend);
-  });
-
   test("disable restores original fetch and XHR methods", () => {
     const response = new Response("#EXTM3U\\n", {
       status: 200,
