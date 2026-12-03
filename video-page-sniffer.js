@@ -84,13 +84,15 @@
       return false;
     }
 
+    let active = true;
     let bridgeReady = false;
     let activeBodyReads = 0;
+    const activeReaders = new Set();
     const pending = [];
     const seen = new Map();
 
     function postCandidate(rawUrl, kind) {
-      if (kind !== "hls" && kind !== "dash" && kind !== "auto") return;
+      if (!active || (kind !== "hls" && kind !== "dash" && kind !== "auto")) return;
       const url = normalizeHttpUrl(rawUrl, target);
       if (!url) return;
       const key = kind + "\u0000" + url;
@@ -109,12 +111,22 @@
     }
 
     target.addEventListener("message", (event) => {
-      if (
-        event.source !== target ||
-        !event.data ||
-        event.data.channel !== CHANNEL ||
-        event.data.type !== "ready"
-      ) return;
+      if (event.source !== target || !event.data || event.data.channel !== CHANNEL) return;
+      if (event.data.type === "disable") {
+        active = false;
+        if (handshakeTimer !== null) clearInterval(handshakeTimer);
+        handshakeTimer = null;
+        for (const reader of activeReaders) {
+          const cancelled = reader.cancel();
+          if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
+        }
+        activeReaders.clear();
+        if (wrappedFetch && target.fetch === wrappedFetch) target.fetch = originalFetch;
+        if (wrappedOpen && prototype.open === wrappedOpen) prototype.open = originalOpen;
+        if (wrappedSend && prototype.send === wrappedSend) prototype.send = originalSend;
+        return;
+      }
+      if (event.data.type !== "ready") return;
       bridgeReady = true;
       while (pending.length > 0) target.postMessage(pending.shift(), "*");
     });
@@ -132,6 +144,7 @@
         const clone = response.clone();
         if (!clone.body || typeof clone.body.getReader !== "function") return "";
         reader = clone.body.getReader();
+        activeReaders.add(reader);
         const prefix = new Uint8Array(MAX_PREFIX_BYTES);
         let length = 0;
         timeout = setTimeout(() => {
@@ -155,6 +168,7 @@
       } finally {
         if (timeout) clearTimeout(timeout);
         if (reader) {
+          activeReaders.delete(reader);
           const cancelled = reader.cancel();
           if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
         }
@@ -175,9 +189,10 @@
     }
 
     const originalFetch = target.fetch;
+    let wrappedFetch = null;
     if (typeof originalFetch === "function") {
       try {
-        target.fetch = function (...args) {
+        wrappedFetch = function (...args) {
           const originalPromise = Reflect.apply(originalFetch, this, args);
           if (
             requestMethod(args[0], args[1]) !== "GET" ||
@@ -187,6 +202,7 @@
 
           originalPromise.then((response) => {
             if (
+              !active ||
               !response ||
               response.status !== 200 ||
               response.type === "opaque" ||
@@ -208,20 +224,26 @@
           }).catch(() => {});
           return originalPromise;
         };
+        target.fetch = wrappedFetch;
       } catch {
+        wrappedFetch = null;
         // Read-only detection is optional; preserve the page fetch implementation.
       }
     }
 
     const Xhr = target.XMLHttpRequest;
     const prototype = Xhr && Xhr.prototype;
+    let originalOpen = null;
+    let originalSend = null;
+    let wrappedOpen = null;
+    let wrappedSend = null;
     if (prototype && typeof prototype.open === "function" &&
         typeof prototype.send === "function") {
       const requestUrls = new WeakMap();
-      const originalOpen = prototype.open;
-      const originalSend = prototype.send;
+      originalOpen = prototype.open;
+      originalSend = prototype.send;
       try {
-        prototype.open = function (method, url, ...args) {
+        wrappedOpen = function (method, url, ...args) {
           const result = Reflect.apply(originalOpen, this, [method, url, ...args]);
           if (String(method).toUpperCase() === "GET" && typeof url === "string") {
             requestUrls.set(this, url);
@@ -230,12 +252,13 @@
           }
           return result;
         };
-        prototype.send = function (...args) {
+        wrappedSend = function (...args) {
           const requestedUrl = requestUrls.get(this);
           if (requestedUrl && typeof this.addEventListener === "function") {
             this.addEventListener("load", () => {
               try {
                 if (
+                  !active ||
                   this.status !== 200 ||
                   (this.responseType !== "" && this.responseType !== "text")
                 ) return;
@@ -251,7 +274,11 @@
           }
           return Reflect.apply(originalSend, this, args);
         };
+        prototype.open = wrappedOpen;
+        prototype.send = wrappedSend;
       } catch {
+        wrappedOpen = null;
+        wrappedSend = null;
         // XHR may be non-writable in hardened page environments.
       }
     }
@@ -260,7 +287,7 @@
     let attempts = 0;
     let handshakeTimer = null;
     const ping = () => {
-      if (bridgeReady || attempts >= 40) {
+      if (!active || bridgeReady || attempts >= 40) {
         if (handshakeTimer !== null) clearInterval(handshakeTimer);
         handshakeTimer = null;
         return;

@@ -23,6 +23,12 @@
     }
   }
 
+  extension.runtime.onMessage.addListener((message) => {
+    if (message && message.type === "grab-disable-video-sniffer") {
+      page.postMessage({ channel: CHANNEL, type: "disable" }, "*");
+    }
+  });
+
   page.addEventListener("message", (event) => {
     if (event.source !== page || !event.data || event.data.channel !== CHANNEL) return;
     if (event.data.type === "ping") {

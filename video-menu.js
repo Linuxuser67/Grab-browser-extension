@@ -1848,11 +1848,35 @@ function videoScriptDefinitionMatches(script, definition = VIDEO_SCRIPT_DEFINITI
   );
 }
 
+function disableVideoSniffersInOpenTabs() {
+  if (!chrome.tabs || typeof chrome.tabs.query !== "function" ||
+      typeof chrome.tabs.sendMessage !== "function") return;
+  try {
+    const result = chrome.tabs.query({}, (tabs) => {
+      for (const tab of tabs || []) {
+        if (!tab || !Number.isInteger(tab.id) || tab.id < 0) continue;
+        try {
+          const sent = chrome.tabs.sendMessage(tab.id, {
+            type: "grab-disable-video-sniffer",
+          });
+          if (sent && typeof sent.catch === "function") sent.catch(() => {});
+        } catch {
+          // The tab may have navigated or its content-script bridge may be absent.
+        }
+      }
+    });
+    if (result && typeof result.catch === "function") result.catch(() => {});
+  } catch {
+    // Disabling is best-effort when tabs become unavailable during permission changes.
+  }
+}
+
 async function syncVideoScriptNow() {
   const scripting = chrome.scripting;
   if (!scripting || typeof scripting.registerContentScripts !== "function") return;
   const settings = await getSettings();
   const wanted = settings.detectVideos !== false && (await hasVideoAccess());
+  if (!wanted) disableVideoSniffersInOpenTabs();
   let found = null;
   try {
     found = await scripting.getRegisteredContentScripts({ ids: [...VIDEO_SCRIPT_IDS] });
