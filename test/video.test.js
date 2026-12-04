@@ -16,10 +16,11 @@ const VIDEO_PATH = path.join(__dirname, "..", "video-menu.js");
 const VIDEO_SCRIPTS_PATH = path.join(__dirname, "..", "video-scripts.js");
 const CONTENT_PATH = path.join(__dirname, "..", "content.js");
 
-let statelessVideoHelloCounter = 0;
-function createStatelessVideoHello(secret) {
-  const nonce = (statelessVideoHelloCounter += 1).toString(16).padStart(32, "0");
-  const payload = String(Date.now()) + "." + nonce;
+function createStatelessVideoHello(secret, clientNonce) {
+  if (typeof clientNonce !== "string" || !/^[0-9a-f]{32}$/i.test(clientNonce)) {
+    throw new Error("HLS inspection must send a fresh Hello client nonce");
+  }
+  const payload = String(Date.now()) + "." + clientNonce;
   const key = Buffer.from(secret, "hex");
   const challengeMac = nodeCrypto
     .createHmac("sha256", key)
@@ -5006,7 +5007,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => createStatelessVideoHello(secret),
+          json: async () => createStatelessVideoHello(secret, opts.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -5082,7 +5083,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => createStatelessVideoHello(secret),
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -5966,7 +5967,7 @@ describe("HLS master playlist filtering", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => createStatelessVideoHello(secret),
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -6120,7 +6121,7 @@ describe("HLS master playlist filtering", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => createStatelessVideoHello(secret),
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -6207,7 +6208,7 @@ describe("HLS master playlist filtering", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => createStatelessVideoHello(secret),
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -6304,7 +6305,7 @@ describe("HLS master playlist filtering", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => createStatelessVideoHello(secret),
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
