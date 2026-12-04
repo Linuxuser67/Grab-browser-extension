@@ -4917,42 +4917,59 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/hls/master.m3u8"]);
   });
 
-  test("an HLS row labels the highest declared resolution, not the playing one", async () => {
+  test("an HLS row labels the declared resolution without a direct playlist fetch", async () => {
     const originalFetch = globalThis.fetch;
-    // The master playlist for a real x.com video: 270p, 360p, 720p and 1080p.
-    globalThis.fetch = async () => ({
-      ok: true,
-      text: async () => [
-        "#EXTM3U",
-        '#EXT-X-MEDIA:NAME="Audio",TYPE=AUDIO,GROUP-ID="audio-128000",URI="audio.m3u8"',
-        "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=74904,BANDWIDTH=133526,RESOLUTION=480x270,AUDIO=\"audio-128000\"",
-        "270.m3u8",
-        "#EXT-X-STREAM-INF:BANDWIDTH=457517,RESOLUTION=640x360",
-        "360.m3u8",
-        "#EXT-X-STREAM-INF:BANDWIDTH=1078913,RESOLUTION=1280x720",
-        "720.m3u8",
-        "#EXT-X-STREAM-INF:BANDWIDTH=7335633,RESOLUTION=1920x1080",
-        "1080.m3u8",
-      ].join("\n"),
-    });
+    const directGets = [];
+    globalThis.fetch = async (url, opts) => {
+      if (opts && opts.method === "POST") return { status: 200, ok: true };
+      directGets.push(String(url));
+      return { ok: true, text: async () => "#EXTM3U\n" };
+    };
     try {
       const manifestUrl =
         "https://video.twimg.com/amplify_video/2128541293550993408/pl/YStPQhGeIwm5df3d.m3u8?tag=29&v=cfc";
-      const { chrome, items } = await build({
-        manifestUrl,
-        videos: [{
-          src: null,
-          blob: true,
-          blobUrl: "blob:https://x.com/player",
-          height: 720,
-          title: "Clip",
-        }],
-        title: "Shared page title",
+      const chrome = makeChrome();
+      const created = new Map();
+      const orig = chrome.contextMenus.create;
+      chrome.contextMenus.create = (props) => {
+        created.set(props.id, props);
+        return orig(props);
+      };
+      const bg = loadBackground(chrome);
+      // The guarded inspector reports the master's declared resolutions; a
+      // real x.com master lists 270p, 360p, 720p and 1080p.
+      bg._setManifestHeightInspector(async (url) => {
+        assert.equal(url, manifestUrl);
+        return { is_master: true, child_keys: [], max_height: 1080 };
       });
-      const rows = rowsOf(items);
-      assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
-      await click(chrome, rows[0].id);
-      assert.deepEqual(sent(chrome), [manifestUrl]);
+      try {
+        const L = chrome._listeners;
+        await L["tabs.onActivated"]({ tabId: 3 });
+        await L["webRequest.onResponseStarted"]({
+          tabId: 3,
+          url: manifestUrl,
+          responseHeaders: [],
+        });
+        L["runtime.onMessage"](
+          {
+            type: "grab-videos-detected",
+            videos: [{ src: null, blob: true, blobUrl: "blob:https://x.com/player", height: 720, title: "Clip" }],
+            title: "Shared page title",
+          },
+          { tab: { id: 3 } },
+        );
+        for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+
+        const rows = [...created.values()].filter(
+          (item) => item.parentId === "grabVideos" && item.type !== "separator",
+        );
+        assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
+        assert.deepEqual(directGets, [], "no direct fetch of the playlist from the extension");
+        await click(chrome, rows[0].id);
+        assert.deepEqual(sent(chrome), [manifestUrl]);
+      } finally {
+        bg._setManifestHeightInspector(null);
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -5138,6 +5155,16 @@ describe("HLS master playlist filtering", () => {
       "1080.m3u8",
     ].join("\n");
     assert.equal(bg.hlsMaxVariantHeight(master), 1080);
+    // Emitters may list the highest variant first; the maximum still wins.
+    assert.equal(
+      bg.hlsMaxVariantHeight(
+        "#EXT-X-STREAM-INF:RESOLUTION=1920x1080\n1080.m3u8\n" +
+        "#EXT-X-STREAM-INF:RESOLUTION=480x270\n270.m3u8",
+      ),
+      1080,
+    );
+    assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION=1920X1080"), 1080);
+    assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION = 1280 x 720"), 720);
     assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION=854x480"), 480);
     assert.equal(bg.hlsMaxVariantHeight("#EXTM3U\n#EXT-X-TARGETDURATION=6\n"), 0);
     assert.equal(bg.hlsMaxVariantHeight(null), 0);

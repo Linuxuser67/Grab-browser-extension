@@ -415,16 +415,14 @@ function hlsMaxVariantHeight(text) {
   return max;
 }
 
-/// Read a manifest's declared resolutions with the same bounded, credential-
-/// free fetch used for playlist inspection. A failed read is "unknown" (0).
-async function hlsManifestMaxHeight(url, tabOrigin = null) {
-  return hlsMaxVariantHeight(await fetchHlsPlaylistText(url, tabOrigin));
-}
-
 function copyHlsInspection(result) {
   return result === null
     ? null
-    : { is_master: result.is_master, child_keys: [...result.child_keys] };
+    : {
+      is_master: result.is_master,
+      child_keys: [...result.child_keys],
+      max_height: result.max_height,
+    };
 }
 
 function normalizeHlsInspection(result) {
@@ -435,7 +433,12 @@ function normalizeHlsInspection(result) {
     result.child_keys.length > 256 ||
     !result.child_keys.every((key) => fitsGrabUrl(key))
   ) return null;
-  return { is_master: result.is_master, child_keys: [...result.child_keys] };
+  const height = result.max_height;
+  return {
+    is_master: result.is_master,
+    child_keys: [...result.child_keys],
+    max_height: Number.isSafeInteger(height) && height > 0 && height <= 8640 ? height : 0,
+  };
 }
 
 /// Cache public inspections by the complete URL, including signed query
@@ -502,6 +505,7 @@ async function inspectHlsPlaylist(value, tabOrigin = null, inspectPublic = inspe
     return {
       is_master: text.slice(0, 4096).includes("#EXT-X-STREAM-INF:"),
       child_keys: [...hlsChildPlaylistKeys(text, value)],
+      max_height: hlsMaxVariantHeight(text),
     };
   }
   return inspectPublicHlsPlaylistCached(value, inspectPublic);

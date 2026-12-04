@@ -1495,6 +1495,32 @@ function clearUnwarnedVideoMenuBadge(tabId) {
   ignoreRejection(result);
 }
 
+/// Declared rendition heights, keyed by URL identity so rotating auth tokens
+/// reuse the value. Only the guarded playlist inspector may fetch a manifest:
+/// a direct extension fetch would bypass its host and DNS policy.
+const MANIFEST_HEIGHT_CACHE_TTL_MS = 10_000;
+const MANIFEST_HEIGHT_CACHE_MAX = 100;
+const manifestHeightCache = new Map();
+let manifestHeightInspector = null;
+
+async function declaredManifestHeight(url, identityKey, tabOrigin) {
+  const now = performance.now();
+  const cached = manifestHeightCache.get(identityKey);
+  if (cached && cached.expiresAt > now) return cached.height;
+  if (cached) manifestHeightCache.delete(identityKey);
+  const inspector = manifestHeightInspector || inspectHlsPlaylist;
+  let height = 0;
+  try {
+    const result = await inspector(url, tabOrigin);
+    height = result && result.max_height ? result.max_height : 0;
+  } catch {}
+  manifestHeightCache.set(identityKey, { height, expiresAt: now + MANIFEST_HEIGHT_CACHE_TTL_MS });
+  while (manifestHeightCache.size > MANIFEST_HEIGHT_CACHE_MAX) {
+    manifestHeightCache.delete(manifestHeightCache.keys().next().value);
+  }
+  return height;
+}
+
 async function doRefreshVideoMenu(tabId) {
   await restoreVideoFinds(tabId);
   // Re-read after the awaits above: a refresh queued before the user
@@ -1525,21 +1551,29 @@ async function doRefreshVideoMenu(tabId) {
       .map((v) => [v.src, v.height]),
   );
   const entries = [];
-  let tabOrigin;
+  // The decoded height is only the rendition currently playing. An HLS master
+  // declares every available resolution; label the row with the highest one.
+  // Lookups run together (the inspector owns the bounded queue and rate limit)
+  // and are cached by URL identity, so rotating tokens do not refetch.
+  const labelled = candidates.filter((candidate) => {
+    const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId);
+    return kind === "hls" || kind === "manifest";
+  });
+  const tabOrigin = labelled.length ? await tabOriginForHlsFetch(tabId) : null;
+  const declaredHeights = await Promise.all(labelled.map((candidate) =>
+    declaredManifestHeight(
+      candidate.url,
+      videoUrlIdentityKey(candidate.url, finds, candidate.frameId),
+      tabOrigin,
+    ),
+  ));
+  const heightByUrl = new Map(labelled.map((candidate, i) => [candidate.url, declaredHeights[i]]));
   for (const candidate of candidates) {
     const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId);
     const playerHeight = heights.get(candidate.url) || videoHeightForUrl(finds, candidate.url);
-    // The decoded height is only the rendition currently playing. An HLS
-    // master declares every available resolution; label the row with the
-    // highest one instead, falling back when the playlist cannot be read.
-    let declaredHeight = 0;
-    if (kind === "hls" || kind === "manifest") {
-      if (tabOrigin === undefined) tabOrigin = await tabOriginForHlsFetch(tabId);
-      declaredHeight = await hlsManifestMaxHeight(candidate.url, tabOrigin);
-    }
     entries.push({
       ...buildVideoEntry(candidate.url, {
-        height: declaredHeight || playerHeight,
+        height: heightByUrl.get(candidate.url) || playerHeight,
         kind,
       }),
       frameId: candidate.frameId,
