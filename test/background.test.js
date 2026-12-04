@@ -1732,13 +1732,17 @@ describe("HTTP handoff to Grab", () => {
     addStatus = 200,
     acceptedCookies,
     pairingState,
+    clientNonceOverride,
   } = {}) {
     fetchCalls = [];
     globalThis.fetch = async (url, opts = {}) => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (helloDown) throw new Error("connection refused");
-        const hello = createStatelessHello(SECRET, opts.headers?.["X-Grab-Client-Nonce"]);
+        const hello = createStatelessHello(
+          SECRET,
+          clientNonceOverride || opts.headers?.["X-Grab-Client-Nonce"],
+        );
         fetchCalls[fetchCalls.length - 1].challenge = hello.challenge;
         return {
           status: helloStatus,
@@ -1816,6 +1820,10 @@ describe("HTTP handoff to Grab", () => {
     const post = fetchCalls.find((call) => call.url.includes("/add"));
     assert.ok(hello && post);
     assert.equal(hello.opts.redirect, "manual");
+    assert.equal(hello.opts.cache, "no-store");
+    const clientNonce = hello.opts.headers["X-Grab-Client-Nonce"];
+    assert.match(clientNonce, /^[0-9a-f]{32}$/);
+    assert.equal(hello.challenge.split(".")[1], clientNonce);
     assert.equal(post.opts.redirect, "error");
     const body = JSON.parse(post.opts.body);
     assert.equal(body.hello_challenge, hello.challenge);
@@ -3273,6 +3281,19 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(await bg.handOff("https://example.com/f.zip"), false);
     assert.equal(cookieReads, 0, "cookies must never be read for an unverified listener");
     assert.equal(posts().length, 0, "nothing may be sent to an unverified listener");
+  });
+
+  test("a replayed Hello proof bound to another request nonce cannot authorize cookies", async () => {
+    let cookieReads = 0;
+    chrome.cookies.getAll = async () => {
+      cookieReads += 1;
+      return [{ name: "s", value: "v", domain: "example.com", path: "/" }];
+    };
+    await pair();
+    mockPairedGrab({ clientNonceOverride: "ab".repeat(16) });
+    assert.equal(await bg.handOff("https://example.com/f.zip"), false);
+    assert.equal(cookieReads, 0, "cookies are gated on the matching request nonce");
+    assert.equal(posts().length, 0, "a replayed challenge must not authorize an Add request");
   });
 
   test("a /hello without a usable answer is a failure with no POST", async () => {
