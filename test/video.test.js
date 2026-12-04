@@ -5108,9 +5108,16 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
     try {
       assert.equal(
-        await bg.verifyGrab(secret),
+        await bg._getPairingCode(),
+        secret,
+        "the configured pairing secret is available to the worker",
+      );
+      const hello = await bg._fetchGrabHello();
+      assert.equal(hello.hasValidProof, true, "the mock hello response has a valid proof shape");
+      assert.equal(
+        await bg._proofMatches(hello, secret),
         true,
-        "the pairing fixture proves possession of the configured secret",
+        "the mock hello proof matches the configured pairing secret",
       );
       helloCalls.length = 0;
       inspectionCalls.length = 0;
