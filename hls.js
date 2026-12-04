@@ -202,7 +202,11 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
         }) ||
         (!result.is_master && result.child_keys.length !== 0)
       ) return null;
-      return { is_master: result.is_master, child_keys: result.child_keys };
+      return {
+        is_master: result.is_master,
+        child_keys: result.child_keys,
+        max_height: result.max_height,
+      };
     } catch {
       return null;
     } finally {

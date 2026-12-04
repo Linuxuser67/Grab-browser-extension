@@ -1512,7 +1512,7 @@ async function declaredManifestHeight(url, identityKey, tabOrigin) {
   let height = 0;
   try {
     const result = await inspector(url, tabOrigin);
-    height = result && result.max_height ? result.max_height : 0;
+    height = result && result.max_height ? Math.min(result.max_height, 8640) : 0;
   } catch {}
   manifestHeightCache.set(identityKey, { height, expiresAt: now + MANIFEST_HEIGHT_CACHE_TTL_MS });
   while (manifestHeightCache.size > MANIFEST_HEIGHT_CACHE_MAX) {

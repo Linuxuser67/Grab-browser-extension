@@ -4975,6 +4975,75 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     }
   });
 
+  test("a paired inspector's declared resolution reaches the menu label", async () => {
+    const secret = "1a".repeat(32);
+    const manifestUrl = "https://video.twimg.com/clip/master.m3u8?tag=29&v=cfc";
+    const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+    const bg = loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    const keyBytes = new Uint8Array(secret.match(/.{2}/g).map((b) => parseInt(b, 16)));
+    const proof = async (nonce) => {
+      const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("grab-server\0" + nonce));
+      return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+    };
+    const directGets = [];
+    globalThis.fetch = async (value, opts = {}) => {
+      const url = new URL(String(value));
+      if (url.pathname === "/hello") {
+        return { ok: true, json: async () => ({ proof: await proof(url.searchParams.get("n")) }) };
+      }
+      if (url.pathname === "/inspect-hls") {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            is_master: true,
+            child_keys: ["https://video.twimg.com/clip/720.m3u8"],
+            max_height: 1080,
+          }),
+        };
+      }
+      if (opts.method === "POST") return { status: 200, ok: true, headers: { get: () => null } };
+      directGets.push(String(value));
+      return { ok: true, text: async () => "#EXTM3U\n" };
+    };
+    try {
+      const created = new Map();
+      const orig = chrome.contextMenus.create;
+      chrome.contextMenus.create = (props) => {
+        created.set(props.id, props);
+        return orig(props);
+      };
+      const L = chrome._listeners;
+      await L["tabs.onActivated"]({ tabId: 3 });
+      await L["webRequest.onResponseStarted"]({
+        tabId: 3, url: manifestUrl, responseHeaders: [],
+      });
+      L["runtime.onMessage"](
+        {
+          type: "grab-videos-detected",
+          videos: [{ src: null, blob: true, blobUrl: "blob:https://x.com/player", height: 720, title: "Clip" }],
+          title: "Shared",
+        },
+        { tab: { id: 3, url: "https://x.com/watch" } },
+      );
+      // The paired inspector is async: wait for the rebuilt menu, not a fixed
+      // number of microtasks, so a late refresh cannot leak into the next test.
+      for (let i = 0; i < 100 && !created.has("grabVideo:0"); i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+
+      const rows = [...created.values()].filter(
+        (item) => item.parentId === "grabVideos" && item.type !== "separator",
+      );
+      assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
+      assert.deepEqual(directGets, [], "the label never fetches the playlist directly");
+      assert.ok(bg);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("an HLS manifest row shows the active player's decoded resolution and hands over the master", async () => {
     const manifestUrl = "https://cdn.example.com/hls/master.m3u8?token=live";
     const { chrome, items } = await build({
@@ -6094,6 +6163,7 @@ describe("HLS master playlist filtering", () => {
           text: async () => JSON.stringify({
             is_master: true,
             child_keys: ["https://cdn.example.com/rendition.m3u8"],
+            max_height: 1080,
           }),
         };
       }
@@ -6106,6 +6176,7 @@ describe("HLS master playlist filtering", () => {
       assert.deepEqual(result, {
         is_master: true,
         child_keys: ["https://cdn.example.com/rendition.m3u8"],
+        max_height: 1080,
       });
       assert.equal(requests.length, 1);
       assert.equal(requests[0].url, "http://127.0.0.1:9412/inspect-hls");
