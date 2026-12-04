@@ -2,6 +2,7 @@
 // Run with: node --test test/   (Node's built-in runner, no dependencies)
 const { test, describe, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
+const nodeCrypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -14,6 +15,24 @@ const HLS_PATH = path.join(__dirname, "..", "hls.js");
 const VIDEO_PATH = path.join(__dirname, "..", "video-menu.js");
 const VIDEO_SCRIPTS_PATH = path.join(__dirname, "..", "video-scripts.js");
 const CONTENT_PATH = path.join(__dirname, "..", "content.js");
+
+function createStatelessVideoHello(secret, clientNonce) {
+  if (typeof clientNonce !== "string" || !/^[0-9a-f]{32}$/i.test(clientNonce)) {
+    throw new Error("HLS inspection must send a fresh Hello client nonce");
+  }
+  const payload = String(Date.now()) + "." + clientNonce;
+  const key = Buffer.from(secret, "hex");
+  const challengeMac = nodeCrypto
+    .createHmac("sha256", key)
+    .update("grab-hello-challenge" + String.fromCharCode(0) + payload)
+    .digest("hex");
+  const challenge = payload + "." + challengeMac;
+  const proof = nodeCrypto
+    .createHmac("sha256", key)
+    .update("grab-server" + String.fromCharCode(0) + challenge)
+    .digest("hex");
+  return { challenge, proof };
+}
 
 // Scripts share one global scope in the browser. Concatenating them into one
 // function reproduces that, including the final `module.exports` hook, without
@@ -4981,17 +5000,15 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     const chrome = makeChrome({ localSettings: { pairingCode: secret } });
     loadBackground(chrome);
     const originalFetch = globalThis.fetch;
-    const keyBytes = new Uint8Array(secret.match(/.{2}/g).map((b) => parseInt(b, 16)));
-    const proof = async (nonce) => {
-      const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-      const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("grab-server\0" + nonce));
-      return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
-    };
     const directGets = [];
     globalThis.fetch = async (value, opts = {}) => {
       const url = new URL(String(value));
       if (url.pathname === "/hello") {
-        return { ok: true, json: async () => ({ proof: await proof(url.searchParams.get("n")) }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => createStatelessVideoHello(secret, opts.headers?.["X-Grab-Client-Nonce"]),
+        };
       }
       if (url.pathname === "/inspect-hls") {
         return {
@@ -5059,27 +5076,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     const originalFetch = globalThis.fetch;
     const helloCalls = [];
     const inspectionCalls = [];
-    const keyBytes = new Uint8Array(
-      secret.match(/.{2}/g).map((byte) => parseInt(byte, 16)),
-    );
-    const proof = async (nonce) => {
-      const key = await crypto.subtle.importKey(
-        "raw",
-        keyBytes,
-        { name: "HMAC", hash: "SHA-256" },
-        false,
-        ["sign"],
-      );
-      const signature = await crypto.subtle.sign(
-        "HMAC",
-        key,
-        new TextEncoder().encode("grab-server\0" + nonce),
-      );
-      return Array.from(
-        new Uint8Array(signature),
-        (byte) => byte.toString(16).padStart(2, "0"),
-      ).join("");
-    };
     globalThis.fetch = async (value, options = {}) => {
       const url = new URL(String(value));
       if (url.pathname === "/hello") {
@@ -5087,7 +5083,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ proof: await proof(url.searchParams.get("n")) }),
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -5968,10 +5964,10 @@ describe("HLS master playlist filtering", () => {
       const url = new URL(String(value));
       if (url.pathname === "/hello") {
         helloRequests += 1;
-        const nonce = url.searchParams.get("n");
         return {
           ok: true,
-          json: async () => ({ proof: await hmac("grab-server\0", nonce) }),
+          status: 200,
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -6122,10 +6118,10 @@ describe("HLS master playlist filtering", () => {
       const url = new URL(String(value));
       if (url.pathname === "/hello") {
         helloRequests += 1;
-        const nonce = url.searchParams.get("n");
         return {
           ok: true,
-          json: async () => ({ proof: await hmac("grab-server\0", nonce) }),
+          status: 200,
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -6209,10 +6205,10 @@ describe("HLS master playlist filtering", () => {
       const url = new URL(String(value));
       if (url.pathname === "/hello") {
         helloRequests += 1;
-        const nonce = url.searchParams.get("n");
         return {
           ok: true,
-          json: async () => ({ proof: await hmac("grab-server\0", nonce) }),
+          status: 200,
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {
@@ -6306,10 +6302,10 @@ describe("HLS master playlist filtering", () => {
     globalThis.fetch = async (value, options = {}) => {
       const url = new URL(String(value));
       if (url.pathname === "/hello") {
-        const nonce = url.searchParams.get("n");
         return {
           ok: true,
-          json: async () => ({ proof: await hmac("grab-server\0", nonce) }),
+          status: 200,
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
         };
       }
       if (url.pathname === "/inspect-hls") {

@@ -241,9 +241,16 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
 /// GET a JSON body under one deadline. The controller covers the body read:
 /// a listener that sends headers and then stalls must not hold a handoff open.
 /// A malformed body yields null, which callers treat as unverified.
-async function fetchJsonWithTimeout(url, ms, redirect = "error") {
+async function fetchJsonWithTimeout(url, ms, redirect = "error", headers = undefined) {
   return withDeadline(ms, async (signal) => {
-    const resp = await fetch(url, { method: "GET", signal, redirect });
+    const request = {
+      method: "GET",
+      signal,
+      redirect,
+      cache: "no-store",
+      ...(headers ? { headers } : {}),
+    };
+    const resp = await fetch(url, request);
     // Manual fetch redirects are opaque: no Location, headers, or body are
     // exposed, but the response type distinguishes them from network errors.
     if (
@@ -268,31 +275,41 @@ async function fetchJsonWithTimeout(url, ms, redirect = "error") {
   });
 }
 
-/// Fetch one nonce-bound response from Grab's local hello endpoint.
-/// Both readiness and status use the same response and proof-shape validation.
+/// Fetch Grab's server-issued challenge, bound to a fresh client nonce.
+/// The echoed nonce prevents a local impostor from replaying an earlier signed response.
 async function fetchGrabHello() {
-  const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+  const clientNonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   const response = await fetchJsonWithTimeout(
-    `${GRAB_BASE_URL}/hello?n=${nonce}`,
+    `${GRAB_BASE_URL}/hello`,
     HELLO_TIMEOUT_MS,
     "manual",
+    { "X-Grab-Client-Nonce": clientNonce },
   );
   const proof = response.body && response.body.proof;
+  const challenge = response.body && response.body.challenge;
+  const challengeFields = typeof challenge === "string"
+    ? /^(0|[1-9][0-9]{0,19})\.([0-9a-f]{32})\.([0-9a-f]{64})$/i.exec(challenge)
+    : null;
+  const timestamp = challengeFields ? Number(challengeFields[1]) : NaN;
   return {
-    nonce,
+    challenge,
     response,
     proof,
     redirected: response.redirected === true,
     hasValidProof: response.ok &&
       typeof proof === "string" &&
-      /^[0-9a-f]{64}$/i.test(proof),
+      /^[0-9a-f]{64}$/i.test(proof) &&
+      challengeFields !== null &&
+      challenge.length <= 118 &&
+      Number.isSafeInteger(timestamp) &&
+      challengeFields[2].toLowerCase() === clientNonce,
   };
 }
 
-/// Compare Grab's nonce-bound hello proof with the stored pairing secret.
+/// Compare Grab's challenge-bound Hello proof with the stored pairing secret.
 async function proofMatches(hello, secret) {
   if (!hello.hasValidProof) return false;
-  const expected = await hmacHex(secret, SERVER_CONTEXT, hello.nonce);
+  const expected = await hmacHex(secret, SERVER_CONTEXT, hello.challenge);
   return constantTimeEqual(hello.proof, expected);
 }
 
@@ -307,17 +324,16 @@ async function probeGrab(secret = "") {
   return proofMatches(hello, secret);
 }
 
-/// Verify the listener and return the nonce bound to the hello proof. The
-/// following /add includes that nonce in its authenticated request body.
+/// Verify the listener and return its server-issued challenge for the signed /add body.
 async function verifyGrabExchange(secret) {
   if (typeof secret !== "string" || secret.length === 0) {
-    return { verified: false, nonce: "", rateLimited: false, redirected: false };
+    return { verified: false, challenge: "", rateLimited: false, redirected: false };
   }
   const hello = await fetchGrabHello();
   const verified = await proofMatches(hello, secret);
   return {
     verified,
-    nonce: verified ? hello.nonce : "",
+    challenge: verified ? hello.challenge : "",
     rateLimited: hello.response.status === 429,
     redirected: hello.redirected === true,
   };
@@ -657,7 +673,7 @@ async function postToGrab(url, ctx = {}) {
   // accept an unsigned POST if the user unpairs between the outer guard and here.
   if (ctx.requirePairing === true && !secret) return STATUS_UNVERIFIED;
   let cookies = [];
-  let verifiedNonce = "";
+  let verifiedChallenge = "";
   if (!secret) {
     try {
       // Any HTTP response proves a listener is present. Unlike verifyGrab,
@@ -678,7 +694,7 @@ async function postToGrab(url, ctx = {}) {
       ctx.helloRedirected = verification.redirected === true;
       return STATUS_UNVERIFIED;
     }
-    verifiedNonce = verification.nonce;
+    verifiedChallenge = verification.challenge;
 
     // Cookies are sent only after the paired listener proves its identity.
     // Incognito tabs remain URL-only and Firefox container scoping is retained.
@@ -696,7 +712,7 @@ async function postToGrab(url, ctx = {}) {
     // Unpaired explicit sends intentionally remain URL-only.
     const referer = secret ? normalizeReferer(ctx.referer) : undefined;
     const manifestHint = secret ? normalizeManifestHint(url, ctx.manifestHint) : "";
-    // Retrying postToGrab creates a new timestamp/nonce pair for each POST.
+    // Retrying postToGrab verifies a fresh Hello challenge and creates a new Add nonce for each POST.
     const requestMetadata = {
       ...(referer ? { referer } : {}),
       ...(manifestHint ? { manifest_hint: manifestHint } : {}),
@@ -704,7 +720,7 @@ async function postToGrab(url, ctx = {}) {
         ? {
             timestamp_ms: Date.now(),
             nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
-            ...(verifiedNonce ? { hello_nonce: verifiedNonce } : {}),
+            ...(verifiedChallenge ? { hello_challenge: verifiedChallenge } : {}),
           }
         : {}),
     };

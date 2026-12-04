@@ -2,6 +2,37 @@
 // Run with: node --test test/   (Node's built-in runner, no dependencies)
 const { test, describe, beforeEach } = require("node:test");
 const nodeCrypto = require("node:crypto");
+
+function createStatelessHello(secret, clientNonce) {
+  if (typeof clientNonce !== "string" || !/^[0-9a-f]{32}$/i.test(clientNonce)) {
+    throw new Error("GET /hello must send a fresh 128-bit client nonce header");
+  }
+  const payload = String(Date.now()) + "." + clientNonce;
+  const challengeMac = nodeCrypto
+    .createHmac("sha256", Buffer.from(secret, "hex"))
+    .update("grab-hello-challenge" + String.fromCharCode(0) + payload)
+    .digest("hex");
+  const challenge = payload + "." + challengeMac;
+  const proof = nodeCrypto
+    .createHmac("sha256", Buffer.from(secret, "hex"))
+    .update("grab-server" + String.fromCharCode(0) + challenge)
+    .digest("hex");
+  return { challenge, proof };
+}
+
+function helloReply(fetchCalls, secret, proofOverride, clientNonce) {
+  const call = fetchCalls && fetchCalls[fetchCalls.length - 1];
+  const nonce = clientNonce || call?.opts?.headers?.["X-Grab-Client-Nonce"];
+  const hello = createStatelessHello(secret, nonce);
+  if (proofOverride !== undefined) hello.proof = proofOverride;
+  if (call) call.challenge = hello.challenge;
+  return {
+    status: 200,
+    ok: true,
+    json: async () => hello,
+  };
+}
+
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -296,12 +327,7 @@ function loadBackground(chrome) {
   globalThis.fetch = async (url, opts) => {
     if (!opts || opts.method === "GET") {
       const code = chrome._local && chrome._local.pairingCode;
-      const nonce = new URL(url).searchParams.get("n");
-      const proof = code
-        ? nodeCrypto.createHmac("sha256", Buffer.from(code, "hex"))
-            .update("grab-server\u0000" + nonce).digest("hex")
-        : "";
-      return { status: 200, ok: true, json: async () => ({ proof }) };
+      return helloReply(null, code || "00".repeat(32), undefined, opts?.headers?.["X-Grab-Client-Nonce"]);
     }
     const body = JSON.parse(opts.body);
     chrome._calls.push(["handoff", body.url, body]);
@@ -1680,12 +1706,7 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (String(url).includes("/hello")) {
         if (statuses[0] === "down") throw new Error("connection refused");
-        const nonce = new URL(url).searchParams.get("n");
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof: "00" }),
-        };
+        return helloReply(fetchCalls, "00".repeat(32));
       }
       const s = statuses[Math.min(addCalls++, statuses.length - 1)];
       if (s === "down") throw new Error("connection refused");
@@ -1711,17 +1732,22 @@ describe("HTTP handoff to Grab", () => {
     addStatus = 200,
     acceptedCookies,
     pairingState,
+    clientNonceOverride,
   } = {}) {
     fetchCalls = [];
     globalThis.fetch = async (url, opts = {}) => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (helloDown) throw new Error("connection refused");
-        const nonce = new URL(url).searchParams.get("n");
+        const hello = createStatelessHello(
+          SECRET,
+          clientNonceOverride || opts.headers?.["X-Grab-Client-Nonce"],
+        );
+        fetchCalls[fetchCalls.length - 1].challenge = hello.challenge;
         return {
           status: helloStatus,
           ok: helloStatus >= 200 && helloStatus < 300,
-          json: async () => ({ proof: proof ?? hmac("grab-server\u0000", nonce) }),
+          json: async () => ({ ...hello, ...(proof === undefined ? {} : { proof }) }),
         };
       }
       return {
@@ -1752,16 +1778,13 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (!grabUp) throw new Error("connection refused");
-        const nonce = new URL(url).searchParams.get("n");
         const secret = chrome._local.pairingCode;
-        const proof = secret
-          ? hmac("grab-server\u0000", nonce)
-          : "cd".repeat(32);
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof }),
-        };
+        return helloReply(
+          fetchCalls,
+          secret || "00".repeat(32),
+          secret ? undefined : "cd".repeat(32),
+          opts.headers?.["X-Grab-Client-Nonce"],
+        );
       }
       if (!grabUp) throw new Error("connection refused");
       return {
@@ -1797,9 +1820,13 @@ describe("HTTP handoff to Grab", () => {
     const post = fetchCalls.find((call) => call.url.includes("/add"));
     assert.ok(hello && post);
     assert.equal(hello.opts.redirect, "manual");
+    assert.equal(hello.opts.cache, "no-store");
+    const clientNonce = hello.opts.headers["X-Grab-Client-Nonce"];
+    assert.match(clientNonce, /^[0-9a-f]{32}$/);
+    assert.equal(hello.challenge.split(".")[1], clientNonce);
     assert.equal(post.opts.redirect, "error");
     const body = JSON.parse(post.opts.body);
-    assert.equal(body.hello_nonce, new URL(hello.url).searchParams.get("n"));
+    assert.equal(body.hello_challenge, hello.challenge);
   });
 
   test("a redirected paired Hello is unverified, not an unavailable Grab", async () => {
@@ -1930,7 +1957,7 @@ describe("HTTP handoff to Grab", () => {
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip?x=1"), true);
     assert.equal(fetchCalls.length, 2, "one liveness probe and one POST");
-    assert.ok(fetchCalls[0].url.includes("/hello?n="));
+    assert.equal(new URL(fetchCalls[0].url).pathname, "/hello");
     assert.equal(fetchCalls[1].url, ENDPOINT);
     assert.equal(fetchCalls[1].opts.method, "POST");
     assert.equal(fetchCalls[1].opts.headers["Content-Type"], "application/json");
@@ -3080,12 +3107,12 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     assert.equal(await bg.handOff("https://videos.example.com/watch/1"), true);
     const sent = JSON.parse(posts()[0].opts.body);
-    const { timestamp_ms, nonce, hello_nonce, ...payload } = sent;
+    const { timestamp_ms, nonce, hello_challenge, ...payload } = sent;
     assert.ok(Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0);
     assert.match(nonce, /^[0-9a-f]{32}$/);
     assert.equal(
-      hello_nonce,
-      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+      hello_challenge,
+      fetchCalls.find((call) => call.url.includes("/hello")).challenge,
     );
     assert.deepEqual(payload, {
       url: "https://videos.example.com/watch/1",
@@ -3121,12 +3148,12 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
     const sent = JSON.parse(posts()[0].opts.body);
-    const { timestamp_ms, nonce, hello_nonce, ...payload } = sent;
+    const { timestamp_ms, nonce, hello_challenge, ...payload } = sent;
     assert.ok(Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0);
     assert.match(nonce, /^[0-9a-f]{32}$/);
     assert.equal(
-      hello_nonce,
-      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+      hello_challenge,
+      fetchCalls.find((call) => call.url.includes("/hello")).challenge,
     );
     assert.deepEqual(payload, {
       url: "https://example.com/f.zip",
@@ -3147,7 +3174,7 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
     assert.equal(cookieReads, 0, "cookies must not be read without pairing");
     assert.equal(fetchCalls.length, 2, "one unauthenticated liveness probe and one URL-only POST");
-    assert.ok(fetchCalls[0].url.includes("/hello?n="));
+    assert.equal(new URL(fetchCalls[0].url).pathname, "/hello");
     assert.equal(fetchCalls[1].opts.headers["X-Grab-Token"], undefined);
     assert.deepEqual(JSON.parse(fetchCalls[1].opts.body).cookies, []);
   });
@@ -3160,7 +3187,7 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
     assert.equal(fetchCalls.length, 2);
-    assert.match(fetchCalls[0].url, /^http:\/\/127\.0\.0\.1:9412\/hello\?n=[0-9a-f]{32}$/);
+    assert.match(fetchCalls[0].url, /^http:\/\/127\.0\.0\.1:9412\/hello$/);
     const post = posts()[0];
     assert.equal(post.url, ENDPOINT);
     const token = post.opts.headers["X-Grab-Token"];
@@ -3176,8 +3203,9 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     await bg.handOff("https://example.com/a.zip");
     await bg.handOff("https://example.com/b.zip");
-    const helloNonces = hellos().map((c) => new URL(c.url).searchParams.get("n"));
-    assert.equal(new Set(helloNonces).size, 2);
+    const helloChallenges = hellos().map((call) => call.challenge);
+    assert.equal(new Set(helloChallenges).size, 2);
+    assert.ok(helloChallenges.every((challenge) => typeof challenge === "string"));
     const bodyNonces = posts().map((c) => JSON.parse(c.opts.body).nonce);
     assert.equal(bodyNonces.length, 2);
     assert.ok(bodyNonces.every((nonce) => /^[0-9a-f]{32}$/.test(nonce)));
@@ -3192,12 +3220,7 @@ describe("HTTP handoff to Grab", () => {
     globalThis.fetch = async (url, opts = {}) => {
       fetchCalls.push({ url, opts });
       if (String(url).includes("/hello")) {
-        const nonce = new URL(url).searchParams.get("n");
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof: hmac("grab-server\u0000", nonce) }),
-        };
+        return helloReply(fetchCalls, SECRET);
       }
       throw new Error("connection reset after Grab accepted the POST");
     };
@@ -3219,12 +3242,7 @@ describe("HTTP handoff to Grab", () => {
     globalThis.fetch = async (url, opts = {}) => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
-        const helloNonce = new URL(url).searchParams.get("n");
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof: hmac("grab-server\u0000", helloNonce) }),
-        };
+        return helloReply(fetchCalls, SECRET);
       }
       addCount += 1;
       const status = addCount === 1 ? 429 : 200;
@@ -3238,10 +3256,11 @@ describe("HTTP handoff to Grab", () => {
     assert.notEqual(sent[1].timestamp_ms, undefined);
     const helloCalls = hellos();
     assert.equal(helloCalls.length, 2, "each Add attempt verifies a fresh Hello challenge");
-    const helloNonces = helloCalls.map((call) => new URL(call.url).searchParams.get("n"));
-    assert.notEqual(helloNonces[0], helloNonces[1], "each retry uses a distinct Hello challenge");
-    assert.equal(sent[0].hello_nonce, helloNonces[0]);
-    assert.equal(sent[1].hello_nonce, helloNonces[1]);
+    const helloChallenges = helloCalls.map((call) => call.challenge);
+    assert.ok(helloChallenges.every((challenge) => typeof challenge === "string"));
+    assert.notEqual(helloChallenges[0], helloChallenges[1], "each retry uses a distinct Hello challenge");
+    assert.equal(sent[0].hello_challenge, helloChallenges[0]);
+    assert.equal(sent[1].hello_challenge, helloChallenges[1]);
     for (const post of posts()) {
       assert.equal(
         post.opts.headers["X-Grab-Token"],
@@ -3264,6 +3283,19 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(posts().length, 0, "nothing may be sent to an unverified listener");
   });
 
+  test("a replayed Hello proof bound to another request nonce cannot authorize cookies", async () => {
+    let cookieReads = 0;
+    chrome.cookies.getAll = async () => {
+      cookieReads += 1;
+      return [{ name: "s", value: "v", domain: "example.com", path: "/" }];
+    };
+    await pair();
+    mockPairedGrab({ clientNonceOverride: "ab".repeat(16) });
+    assert.equal(await bg.handOff("https://example.com/f.zip"), false);
+    assert.equal(cookieReads, 0, "cookies are gated on the matching request nonce");
+    assert.equal(posts().length, 0, "a replayed challenge must not authorize an Add request");
+  });
+
   test("a /hello without a usable answer is a failure with no POST", async () => {
     await pair();
     for (const opts of [{ helloStatus: 503 }, { helloStatus: 403 }, { helloDown: true }]) {
@@ -3278,7 +3310,7 @@ describe("HTTP handoff to Grab", () => {
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
     assert.equal(fetchCalls.length, 2, "liveness probe plus URL-only POST");
-    assert.ok(fetchCalls[0].url.includes("/hello?n="));
+    assert.equal(new URL(fetchCalls[0].url).pathname, "/hello");
     assert.equal(fetchCalls[1].opts.headers["X-Grab-Token"], undefined);
   });
 
@@ -3482,12 +3514,7 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (!grabUp) throw new Error("connection refused");
-        const nonce = new URL(url).searchParams.get("n");
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof: hmac("grab-server\u0000", nonce) }),
-        };
+        return helloReply(fetchCalls, SECRET);
       }
       return { status: 200, ok: true };
     };
@@ -3952,12 +3979,7 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (!grabUp) throw new Error("connection refused");
-        const nonce = new URL(url).searchParams.get("n");
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof: hmac("grab-server\u0000", nonce) }),
-        };
+        return helloReply(fetchCalls, SECRET);
       }
       return { status: 200, ok: true };
     };
@@ -4414,14 +4436,9 @@ describe("review hardening (1.5.8)", () => {
     loadBackground(chrome);
     const serverSecret = "cd".repeat(32);
     const requested = [];
-    const runningFetch = async (url) => {
+    const runningFetch = async (url, options = {}) => {
       requested.push(url);
-      const nonce = new URL(url).searchParams.get("n");
-      const proof = nodeCrypto
-        .createHmac("sha256", Buffer.from(serverSecret, "hex"))
-        .update("grab-server\u0000" + nonce)
-        .digest("hex");
-      return { status: 200, ok: true, json: async () => ({ proof }) };
+      return helloReply(null, serverSecret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
     };
     globalThis.fetch = runningFetch;
     const optionsSender = {
@@ -4461,7 +4478,7 @@ describe("review hardening (1.5.8)", () => {
     );
 
     assert.deepEqual(await ask(), { state: "running-unpaired" });
-    assert.match(requested[0], /^http:\/\/127\.0\.0\.1:9412\/hello\?n=[0-9a-f]{32}$/);
+    assert.match(requested[0], /^http:\/\/127\.0\.0\.1:9412\/hello$/);
     globalThis.fetch = async () => ({ status: 503, ok: false });
     assert.deepEqual(await ask(), { state: "unverified" });
     globalThis.fetch = runningFetch;
@@ -4625,12 +4642,8 @@ describe("global interception warnings", () => {
     await chrome.action.setBadgeText({ text: "!" });
     await chrome.action.setTitle({ title: "Cookie access is not granted" });
 
-    globalThis.fetch = async (url) => {
-      const nonce = new URL(url).searchParams.get("n");
-      const proof = nodeCrypto.createHmac("sha256", Buffer.from(secret, "hex"))
-        .update("grab-server" + String.fromCharCode(0) + nonce)
-        .digest("hex");
-      return { status: 200, ok: true, json: async () => ({ proof }) };
+    globalThis.fetch = async (url, options = {}) => {
+      return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
     };
 
     assert.deepEqual(await bg.grabStatus(), { state: "verified" });
@@ -4662,11 +4675,7 @@ describe("global interception warnings", () => {
 
     globalThis.fetch = async (url, options = {}) => {
       if (options.method !== "POST") {
-        const nonce = new URL(url).searchParams.get("n");
-        const proof = nodeCrypto.createHmac("sha256", Buffer.from(secret, "hex"))
-          .update("grab-server" + String.fromCharCode(0) + nonce)
-          .digest("hex");
-        return { status: 200, ok: true, json: async () => ({ proof }) };
+        return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
       }
       return {
         status: 200,
@@ -4717,11 +4726,7 @@ describe("global interception warnings", () => {
 
     globalThis.fetch = async (url, options = {}) => {
       if (options.method !== "POST") {
-        const nonce = new URL(url).searchParams.get("n");
-        const proof = nodeCrypto.createHmac("sha256", Buffer.from(secret, "hex"))
-          .update("grab-server" + String.fromCharCode(0) + nonce)
-          .digest("hex");
-        return { status: 200, ok: true, json: async () => ({ proof }) };
+        return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
       }
 
       const body = JSON.parse(options.body);
