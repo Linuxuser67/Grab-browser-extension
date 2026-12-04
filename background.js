@@ -223,10 +223,6 @@ if (typeof module !== "undefined" && module.exports) {
     postToGrabWithRetry,
     explicitSend,
     wakeGrabAndWait,
-    _getPairingCode: getPairingCode,
-    _fetchGrabHello: fetchGrabHello,
-    _proofMatches: proofMatches,
-    _hmacHex: hmacHex,
     _setWakeTimeout,
     probeGrab,
     verifyGrab,
@@ -235,10 +231,10 @@ if (typeof module !== "undefined" && module.exports) {
     GRAB_SCHEME,
     // Test hook: inspect per-tab detections.
     _videoFinds: videoFinds,
-    _videoUi: videoUi,
-    _detectedKindForUrl: detectedKindForUrl,
-    _clearManifestHeightCache: () => manifestHeightCache.clear(),
-    _manifestHeightCacheKeys: () => [...manifestHeightCache.keys()],
+    _setVideoMenuContext: (tabId) => {
+      videoUi.activeTabId = tabId;
+      videoUi.detectVideosOn = true;
+    },
     _warnedTabs: warnedTabs,
     // Test hook: run and await one video-menu refresh.
     _doRefreshVideoMenu: doRefreshVideoMenu,

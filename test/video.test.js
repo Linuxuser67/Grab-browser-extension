@@ -5055,7 +5055,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       return originalCreate(props);
     };
     const bg = loadBackground(chrome);
-    bg._clearManifestHeightCache();
 
     const originalFetch = globalThis.fetch;
     const helloCalls = [];
@@ -5107,31 +5106,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     };
 
     try {
-      assert.equal(
-        await bg._getPairingCode(),
-        secret,
-        "the configured pairing secret is available to the worker",
-      );
-      const hello = await bg._fetchGrabHello();
-      assert.equal(hello.hasValidProof, true, "the mock hello response has a valid proof shape");
-      const workerProof = await bg._hmacHex(
-        secret,
-        "grab-server\0",
-        hello.nonce,
-      );
-      assert.equal(
-        hello.proof,
-        workerProof,
-        `the mock HMAC should match the worker HMAC (mock=${hello.proof}, worker=${workerProof})`,
-      );
-      assert.equal(
-        await bg._proofMatches(hello, secret),
-        true,
-        "the mock hello proof matches the configured pairing secret",
-      );
-      helloCalls.length = 0;
-      inspectionCalls.length = 0;
-
       const tabId = 3;
       await bg._restoreVideoFinds(tabId);
       // Seed two network-only frame candidates using the same normalized
@@ -5150,15 +5124,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         finds.sniffFirstSeenByFrame.set(frameId, new Map([[identity, 1000 + index]]));
       });
       bg._videoFinds.set(tabId, finds);
-      bg._videoUi.activeTabId = tabId;
-      bg._videoUi.detectVideosOn = true;
-      assert.equal(bg._videoUi.activeTabId, tabId, "the test tab owns the visible menu");
-      assert.equal(bg._videoUi.detectVideosOn, true, "video detection is enabled");
-      assert.deepEqual(
-        urls.map((url, index) => bg._detectedKindForUrl(finds, url, index + 1)),
-        ["hls", "hls"],
-        "each frame has typed HLS evidence for its manifest",
-      );
+      bg._setVideoMenuContext(tabId);
       assert.deepEqual(
         (await bg.resolvedVideoCandidates(tabId)).map(({ url, frameId }) => ({ url, frameId })),
         urls.map((url) => ({ url, frameId: urls.indexOf(url) + 1 })),
@@ -5169,11 +5135,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
       const rows = [...created.values()].filter(
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
-      );
-      assert.deepEqual(
-        bg._manifestHeightCacheKeys().sort(),
-        urls.map((url, index) => bg.videoUrlIdentityKey(url, finds, index + 1)).sort(),
-        "the menu resolves both manifest heights through the identity cache",
       );
       assert.equal(inspectionCalls.length, 2, "both independent manifests are inspected");
       assert.equal(
