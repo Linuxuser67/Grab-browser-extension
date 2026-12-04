@@ -1884,6 +1884,60 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("global warning kinds distinguish a redirect from a URL sent to an unverified listener", async () => {
+    mockFetch(200);
+    await bg.explicitSend("https://example.com/unverified.zip");
+    assert.equal(chrome._session.get("globalWarningKind"), "unverified");
+
+    await pair();
+    fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        return { type: "opaqueredirect", status: 0, ok: false };
+      }
+      throw new Error("an /add request must not follow a redirected Hello");
+    };
+    await bg.explicitSend("https://example.com/redirected-hello.zip");
+
+    assert.equal(posts().length, 0, "a redirected Hello must not send the URL");
+    assert.equal(chrome._session.get("globalWarningKind"), "hello-redirect");
+  });
+
+  test("an unpaired retry clears stale Hello redirect state after a successful probe", async () => {
+    const ctx = {};
+    fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        return { type: "opaqueredirect", status: 0, ok: false };
+      }
+      throw new Error("an /add request must not follow a redirected Hello");
+    };
+
+    await bg.postToGrab("https://example.com/retry.zip", ctx);
+    assert.equal(ctx.helloRedirected, true);
+
+    mockFetch(200);
+    assert.equal(await bg.postToGrab("https://example.com/retry.zip", ctx), 200);
+    assert.equal(ctx.helloRedirected, false);
+  });
+
+  test("a paired retry clears stale Hello rate-limit state after verification succeeds", async () => {
+    mockPairedGrab({ helloStatus: 429 });
+    await pair();
+    const ctx = {};
+
+    await bg.postToGrab("https://example.com/retry.zip", ctx);
+    assert.equal(ctx.helloRateLimited, true);
+    assert.equal(ctx.helloRedirected, false);
+
+    mockPairedGrab();
+    assert.equal(await bg.postToGrab("https://example.com/retry.zip", ctx), 200);
+    assert.equal(ctx.helloRedirected, false);
+    assert.equal(ctx.helloRateLimited, false);
+  });
+
   test("a rate-limited Hello exchange does not falsely mark a valid pairing stale", async () => {
     mockPairedGrab({ helloStatus: 429 });
     await pair();

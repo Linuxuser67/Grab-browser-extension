@@ -429,7 +429,7 @@ function hlsAttributeValue(line, name) {
   let inQuotedString = false;
   for (let index = start; index <= line.length; index += 1) {
     const char = line[index];
-    if (char === '"' && line[index - 1] !== "\\") {
+    if (char === '"') {
       inQuotedString = !inQuotedString;
     }
     if (index !== line.length && (char !== "," || inQuotedString)) continue;

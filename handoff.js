@@ -653,6 +653,8 @@ async function buildSignedRequest(url, cookies, userAgent, requestMetadata, capt
 /// STATUS_MAYBE_SENT — that would risk a duplicate download.
 async function postToGrab(url, ctx = {}) {
   ctx = requireHandoffContext(ctx);
+  ctx.helloRedirected = false;
+  ctx.helloRateLimited = false;
   // Preserve warnings produced by the cold-start cookie preflight when its
   // prepared snapshot is reused for the authenticated retry.
   if (!Array.isArray(ctx.preparedCookies)) {
@@ -1127,7 +1129,7 @@ async function explicitSend(url, {
       await flagTab(
         tabId,
         "Grab's local /hello endpoint redirected. The listener was not recognised; no URL was sent.",
-        "unverified",
+        "hello-redirect",
       );
     } else if (ctx.helloRateLimited) {
       await flagTab(
