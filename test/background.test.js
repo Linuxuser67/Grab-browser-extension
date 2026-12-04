@@ -1796,10 +1796,65 @@ describe("HTTP handoff to Grab", () => {
     const hello = fetchCalls.find((call) => call.url.includes("/hello"));
     const post = fetchCalls.find((call) => call.url.includes("/add"));
     assert.ok(hello && post);
-    assert.equal(hello.opts.redirect, "error");
+    assert.equal(hello.opts.redirect, "manual");
     assert.equal(post.opts.redirect, "error");
     const body = JSON.parse(post.opts.body);
     assert.equal(body.hello_nonce, new URL(hello.url).searchParams.get("n"));
+  });
+
+  test("a redirected paired Hello is unverified, not an unavailable Grab", async () => {
+    await pair();
+    fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        return { type: "opaqueredirect", status: 0, ok: false };
+      }
+      throw new Error("an /add request must not follow a redirected Hello");
+    };
+    const titles = [];
+    chrome.action.setTitle = (arg) => { titles.push(arg.title); };
+
+    await bg.explicitSend("https://example.com/redirected-hello.zip", { tabId: 74 });
+
+    assert.equal(hellos().length, 1);
+    assert.equal(hellos()[0].opts.redirect, "manual");
+    assert.equal(posts().length, 0, "no URL is sent after a redirected challenge");
+    assert.ok(
+      titles.some((title) => title && /hello endpoint redirected/.test(title)),
+      "the listener is reported as unrecognised, not stopped",
+    );
+    assert.equal(
+      chrome._calls.some(([name, ...args]) =>
+        name === "tabs.update" && JSON.stringify(args).includes("grab://")
+      ),
+      false,
+      "a redirect must not trigger the cold-start grab:// fallback",
+    );
+  });
+
+  test("a redirected unpaired Hello is also rejected without cold-start fallback", async () => {
+    fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      return { type: "opaqueredirect", status: 0, ok: false };
+    };
+    const titles = [];
+    chrome.action.setTitle = (arg) => { titles.push(arg.title); };
+
+    await bg.explicitSend("https://example.com/unpaired-redirect.zip", { tabId: 75 });
+
+    assert.equal(hellos().length, 1);
+    assert.equal(posts().length, 0);
+    assert.ok(
+      titles.some((title) => title && /hello endpoint redirected/.test(title)),
+    );
+    assert.equal(
+      chrome._calls.some(([name, ...args]) =>
+        name === "tabs.update" && JSON.stringify(args).includes("grab://")
+      ),
+      false,
+    );
   });
 
   test("a rate-limited Hello exchange does not falsely mark a valid pairing stale", async () => {
