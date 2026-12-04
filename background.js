@@ -231,6 +231,10 @@ if (typeof module !== "undefined" && module.exports) {
     GRAB_SCHEME,
     // Test hook: inspect per-tab detections.
     _videoFinds: videoFinds,
+    _setVideoMenuContext: (tabId) => {
+      videoUi.activeTabId = tabId;
+      videoUi.detectVideosOn = true;
+    },
     _warnedTabs: warnedTabs,
     // Test hook: run and await one video-menu refresh.
     _doRefreshVideoMenu: doRefreshVideoMenu,
