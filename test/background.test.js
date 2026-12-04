@@ -2004,6 +2004,70 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("a successful handoff restores the active video count but not a background tab badge", async () => {
+    mockPairedGrab();
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: false });
+    const activeTabId = 71;
+    await chrome._listeners["tabs.onActivated"]({ tabId: activeTabId });
+    await chrome._listeners["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: "https://cdn.example.com/v/clip.mp4",
+          blob: false,
+          height: 720,
+          title: "Clip",
+        }],
+        title: "Example",
+      },
+      {
+        id: chrome.runtime.id,
+        tab: { id: activeTabId, url: "https://example.com/watch" },
+        frameId: 0,
+      },
+      () => {},
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await bg._doRefreshVideoMenu(activeTabId);
+    assert.ok(
+      chrome._calls.some(([name, args]) =>
+        name === "action.setBadgeText" && args.tabId === activeTabId && args.text === "1",
+      ),
+      "the setup has one active video row before the handoff",
+    );
+
+    chrome._calls.length = 0;
+    await bg.explicitSend("https://example.com/background.zip", {
+      tabId: 72,
+      incognito: false,
+    });
+    assert.equal(
+      chrome._calls.some(([name, args]) =>
+        name === "action.setBadgeText" && args.tabId === 72 && args.text === "1",
+      ),
+      false,
+      "a background handoff must not rebuild the global menu for its tab",
+    );
+
+    chrome._calls.length = 0;
+    await bg.explicitSend("https://example.com/active.zip", {
+      tabId: activeTabId,
+      incognito: false,
+    });
+    for (let attempt = 0; attempt < 50 && !chrome._calls.some(
+      ([name, args]) =>
+        name === "action.setBadgeText" && args.tabId === activeTabId && args.text === "1",
+    ); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.ok(
+      chrome._calls.some(([name, args]) =>
+        name === "action.setBadgeText" && args.tabId === activeTabId && args.text === "1",
+      ),
+      "the active video count is restored after success clears the badge",
+    );
+  });
   test("caption metadata survives cookie trimming in the bounded handoff body", () => {
     const captions = [{
       url: "https://cdn.example.com/subtitles.en.vtt?sig=1",

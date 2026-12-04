@@ -4821,7 +4821,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       created.set(props.id, props);
       return orig(props);
     };
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const L = chrome._listeners;
     await L["tabs.onActivated"]({ tabId: 3 });
     L["runtime.onMessage"](
@@ -4832,7 +4832,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       await L["webRequest.onResponseStarted"]({ tabId: 3, url: manifestUrl, responseHeaders: [] });
     }
     for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
-    return { chrome, items: [...created.values()] };
+    return { chrome, items: [...created.values()], bg, created };
   }
   const rowsOf = (items) =>
     items.filter((i) => i.parentId === "grabVideos" && i.type !== "separator");
@@ -5041,6 +5041,98 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     }
   });
 
+  test("a handoff warning keeps its badge while the menu stays populated", async () => {
+    const { chrome, items, bg } = await build({
+      manifestUrl: "https://cdn.example.com/hls/master.m3u8",
+      videos: [{ src: null, blob: true, height: 720 }],
+      title: "Show",
+    });
+    assert.ok(rowsOf(items).length > 0);
+    bg._warnedTabs.add(3);
+    const before = chrome._calls.filter(([name]) => name === "action.setBadgeText").length;
+    chrome._listeners["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [{ src: null, blob: true, height: 480 }],
+        title: "Changed",
+      },
+      { tab: { id: 3 } },
+    );
+    await bg._doRefreshVideoMenu(3);
+    const after = chrome._calls.filter(([name]) => name === "action.setBadgeText").length;
+    assert.equal(after, before, "the count must not overwrite the warning badge");
+  });
+
+  test("toggling the context setting off and on rebuilds the video submenu", async () => {
+    const { chrome, items, created } = await build({
+      manifestUrl: "https://cdn.example.com/hls/master.m3u8",
+      videos: [{ src: null, blob: true, height: 720 }],
+      title: "Show",
+    });
+    assert.ok(items.some((item) => item.id === "grabVideos"));
+    created.clear();
+    const L = chrome._listeners;
+    await L["storage.onChanged"]({ showContextMenu: { newValue: false } }, "sync");
+    await L["storage.onChanged"]({ showContextMenu: { newValue: true } }, "sync");
+    const deadline = performance.now() + 2_000;
+    while (!created.has("grabVideos") && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.ok(created.has("grabVideos"), "the submenu must be recreated");
+  });
+
+  test("only complete playlist/caption and successful media responses become candidates", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const rejected = [
+      [9, "https://cdn.example.com/geo/stream.m3u8", "application/vnd.apple.mpegurl", 403],
+      [11, "https://cdn.example.com/missing/captions.vtt", "text/vtt", 403],
+      [12, "https://cdn.example.com/partial/master.m3u8", "application/vnd.apple.mpegurl", 206],
+      [13, "https://cdn.example.com/partial/captions.vtt", "text/vtt", 206],
+      [14, "https://cdn.example.com/missing/clip.mp4", "video/mp4", 404],
+    ];
+    for (const [tabId, url, contentType, statusCode] of rejected) {
+      await chrome._listeners["webRequest.onResponseStarted"]({
+        tabId,
+        frameId: 0,
+        url,
+        statusCode,
+        responseHeaders: [{ name: "content-type", value: contentType }],
+      });
+      const finds = bg._videoFinds.get(tabId);
+      const sniffed = finds && finds.sniffedByFrame instanceof Map
+        ? [...finds.sniffedByFrame.values()].flat()
+        : [];
+      const media = finds && finds.mediaByFrame instanceof Map
+        ? [...finds.mediaByFrame.values()].flat()
+        : [];
+      const captions = finds && finds.captionsByFrame instanceof Map
+        ? [...finds.captionsByFrame.values()].flat().map((item) => item.url)
+        : [];
+      assert.equal(
+        [...sniffed, ...media, ...captions].includes(url),
+        false,
+        String(statusCode) + " " + url + " must not be stored as a candidate",
+      );
+    }
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 10,
+      frameId: 0,
+      url: "https://cdn.example.com/v/clip.mp4",
+      statusCode: 206,
+      responseHeaders: [
+        { name: "content-type", value: "video/mp4" },
+        { name: "content-length", value: "5000000" },
+      ],
+    });
+    const partial = bg._videoFinds.get(10);
+    assert.ok(
+      partial && partial.mediaByFrame instanceof Map &&
+        [...partial.mediaByFrame.values()].some((urls) =>
+          urls.includes("https://cdn.example.com/v/clip.mp4")),
+      "a partial media response remains a candidate",
+    );
+  });
   test("an HLS manifest row shows the active player's decoded resolution and hands over the master", async () => {
     const manifestUrl = "https://cdn.example.com/hls/master.m3u8?token=live";
     const { chrome, items } = await build({
