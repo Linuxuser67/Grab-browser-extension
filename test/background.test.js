@@ -1816,25 +1816,35 @@ describe("HTTP handoff to Grab", () => {
       "a transient Hello limit is reported without asking the user to re-pair",
     );
   });
-  test("unpaired success warns only once per tab session", async () => {
+  test("unpaired success warns once per session, including after worker restart", async () => {
+    const shared = {};
+    chrome = makeChrome(shared);
+    bg = loadBackground(chrome);
     mockFetch(200);
-    const titles = [];
-    chrome.action.setTitle = (arg) => { titles.push(arg.title); };
+    const firstTitles = [];
+    chrome.action.setTitle = (arg) => { firstTitles.push(arg.title); };
 
     await bg.explicitSend("https://example.com/first.zip", { tabId: 1 });
-    await bg.explicitSend("https://example.com/second.zip", { tabId: 1 });
+    await bg.explicitSend("https://example.com/second.zip", { tabId: 2 });
 
     assert.equal(
-      titles.filter((title) => title && title.includes("unverified local listener")).length,
+      firstTitles.filter((title) => title && title.includes("unverified local listener")).length,
       1,
-      "repeated unpaired sends must not keep replacing the same warning",
+      "the same unpaired listener must not warn again on another tab",
     );
+    assert.equal(shared.session.get("unverifiedListenerWarned"), true);
+
+    // A new service worker must restore the session-scoped warning state.
+    chrome = makeChrome(shared);
+    bg = loadBackground(chrome);
+    const restartedTitles = [];
+    chrome.action.setTitle = (arg) => { restartedTitles.push(arg.title); };
+    await bg.explicitSend("https://example.com/after-restart.zip", { tabId: 3 });
+
     assert.equal(
-      chrome._calls.filter(([name, args]) =>
-        name === "action.setBadgeText" && args?.tabId === 1 && args.text === "!"
-      ).length,
-      1,
-      "the warning badge is raised only once for the tab",
+      restartedTitles.filter((title) => title && title.includes("unverified local listener")).length,
+      0,
+      "a worker restart must not cause the same warning to be shown again",
     );
   });
 
