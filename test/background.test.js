@@ -1789,6 +1789,30 @@ describe("HTTP handoff to Grab", () => {
     bg = loadBackground(chrome);
   });
 
+  test("loopback requests refuse redirects and bind /add to the verified hello", async () => {
+    await pair();
+    mockPairedGrab();
+    await bg.explicitSend("https://example.com/f.zip", { tabId: 1 });
+    const hello = fetchCalls.find((call) => call.url.includes("/hello"));
+    const post = fetchCalls.find((call) => call.url.includes("/add"));
+    assert.ok(hello && post);
+    assert.equal(hello.opts.redirect, "error");
+    assert.equal(post.opts.redirect, "error");
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.hello_nonce, new URL(hello.url).searchParams.get("n"));
+  });
+
+  test("unpaired success warns instead of posing as a verified handoff", async () => {
+    mockFetch(200);
+    const titles = [];
+    chrome.action.setTitle = (arg) => { titles.push(arg.title); };
+    await bg.explicitSend("https://example.com/f.zip", { tabId: 1 });
+    assert.ok(
+      titles.some((title) => title && title.includes("unverified local listener")),
+      "an unpaired listener is not presented as verified",
+    );
+  });
+
   test("POSTs the URL as JSON and opens no tab on success", async () => {
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip?x=1"), true);
@@ -2943,9 +2967,13 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     assert.equal(await bg.handOff("https://videos.example.com/watch/1"), true);
     const sent = JSON.parse(posts()[0].opts.body);
-    const { timestamp_ms, nonce, ...payload } = sent;
+    const { timestamp_ms, nonce, hello_nonce, ...payload } = sent;
     assert.ok(Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0);
     assert.match(nonce, /^[0-9a-f]{32}$/);
+    assert.equal(
+      hello_nonce,
+      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+    );
     assert.deepEqual(payload, {
       url: "https://videos.example.com/watch/1",
       cookies: [
@@ -2980,9 +3008,13 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
     const sent = JSON.parse(posts()[0].opts.body);
-    const { timestamp_ms, nonce, ...payload } = sent;
+    const { timestamp_ms, nonce, hello_nonce, ...payload } = sent;
     assert.ok(Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0);
     assert.match(nonce, /^[0-9a-f]{32}$/);
+    assert.equal(
+      hello_nonce,
+      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+    );
     assert.deepEqual(payload, {
       url: "https://example.com/f.zip",
       cookies: [],

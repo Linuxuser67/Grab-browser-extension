@@ -195,7 +195,7 @@ async function withDeadline(ms, task) {
 /// fetch() with a deadline that ends when response headers arrive.
 async function fetchWithTimeout(url, opts, ms) {
   return withDeadline(ms, (signal) =>
-    fetch(url, { ...opts, signal }),
+    fetch(url, { ...opts, signal, redirect: "error" }),
   );
 }
 
@@ -233,7 +233,7 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
 /// A malformed body yields null, which callers treat as unverified.
 async function fetchJsonWithTimeout(url, ms) {
   return withDeadline(ms, async (signal) => {
-    const resp = await fetch(url, { method: "GET", signal });
+    const resp = await fetch(url, { method: "GET", signal, redirect: "error" });
     if (!resp.ok) return { ok: false, body: null };
     try {
       return { ok: true, body: await resp.json() };
@@ -281,11 +281,21 @@ async function probeGrab(secret = "") {
 
 /// Paired identity verification retained as the explicit handoff predicate.
 /// Unlike the unpaired readiness probe, this predicate always fails closed.
+/// Paired verification that also returns the verified hello nonce, so the
+/// following /add is bound to this exact exchange instead of any later replay.
+async function verifyGrabExchange(secret) {
+  if (typeof secret !== "string" || secret.length === 0) {
+    return { verified: false, nonce: "" };
+  }
+  const hello = await fetchGrabHello();
+  const verified = await proofMatches(hello, secret);
+  return { verified, nonce: verified ? hello.nonce : "" };
+}
+
 async function verifyGrab(secret) {
-  if (typeof secret !== "string" || secret.length === 0) return false;
   // Preserve transport errors: callers distinguish an unavailable listener
   // (which can be woken) from a reachable listener that fails authentication.
-  return probeGrab(secret);
+  return (await verifyGrabExchange(secret)).verified;
 }
 
 /// True only for a valid tab whose warning badge is still owned by handoff.
@@ -612,6 +622,7 @@ async function postToGrab(url, ctx = {}) {
   // accept an unsigned POST if the user unpairs between the outer guard and here.
   if (ctx.requirePairing === true && !secret) return STATUS_UNVERIFIED;
   let cookies = [];
+  let verifiedNonce = "";
   if (!secret) {
     try {
       // Any HTTP response proves a listener is present. Unlike verifyGrab,
@@ -621,13 +632,14 @@ async function postToGrab(url, ctx = {}) {
       return 0; // No POST was attempted; the explicit cold-start path is safe.
     }
   } else {
-    let verified;
+    let verification;
     try {
-      verified = await verifyGrab(secret);
+      verification = await verifyGrabExchange(secret);
     } catch {
       return 0; // Grab not reachable.
     }
-    if (!verified) return STATUS_UNVERIFIED;
+    if (!verification.verified) return STATUS_UNVERIFIED;
+    verifiedNonce = verification.nonce;
 
     // Cookies are sent only after the paired listener proves its identity.
     // Incognito tabs remain URL-only and Firefox container scoping is retained.
@@ -653,6 +665,7 @@ async function postToGrab(url, ctx = {}) {
         ? {
             timestamp_ms: Date.now(),
             nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+            ...(verifiedNonce ? { hello_nonce: verifiedNonce } : {}),
           }
         : {}),
     };
@@ -693,6 +706,9 @@ async function postToGrab(url, ctx = {}) {
         "Grab's saved pairing is stale. This handoff required confirmation without browser cookies or captions. Re-pair in Options to restore authenticated handoffs.";
     }
     if (resp.status >= 200 && resp.status < 300) {
+      // Any local listener answered; without pairing that proves reachability,
+      // not identity. Surface it once instead of treating it as verified.
+      if (!secret) ctx.unverifiedListener = true;
       const acceptedHeader = resp.headers?.get?.("x-grab-cookies-accepted");
       if (acceptedHeader !== null && acceptedHeader !== undefined) {
         const accepted = Number(acceptedHeader);
@@ -1026,7 +1042,13 @@ async function explicitSend(url, {
     // stranger; flag it on the toolbar instead.
     await flagTab(tabId, "Grab not recognised. Pair again in Options.", "pairing");
   } else if (status >= 200 && status < 300) {
-    if (ctx.cookieWarning) {
+    if (ctx.unverifiedListener) {
+      await flagTab(
+        tabId,
+        "Sent to an unverified local listener. Pair with Grab for verified delivery.",
+        "unverified",
+      );
+    } else if (ctx.cookieWarning) {
       // A pre-existing warning already carries useful information. Do not
       // replace or clear its badge while this handoff starts or completes.
       const alreadyWarned =
