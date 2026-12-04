@@ -421,9 +421,6 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
   }
 }
 
-/// Highest rendition height declared by an HLS master playlist. Media
-/// playlists and playlists without RESOLUTION attributes return 0, so a
-/// player-reported height can still be used as the fallback.
 function hlsAttributeValue(line, name) {
   const colon = line.indexOf(":");
   if (colon < 0) return "";
