@@ -1816,14 +1816,58 @@ describe("HTTP handoff to Grab", () => {
       "a transient Hello limit is reported without asking the user to re-pair",
     );
   });
-  test("unpaired success warns instead of posing as a verified handoff", async () => {
+  test("unpaired success warns once per session, including after worker restart", async () => {
+    const shared = {};
+    chrome = makeChrome(shared);
+    bg = loadBackground(chrome);
+    mockFetch(200);
+    const firstTitles = [];
+    chrome.action.setTitle = (arg) => { firstTitles.push(arg.title); };
+
+    await bg.explicitSend("https://example.com/first.zip", { tabId: 1 });
+    await bg.explicitSend("https://example.com/second.zip", { tabId: 2 });
+
+    assert.equal(
+      firstTitles.filter((title) => title && title.includes("unverified local listener")).length,
+      1,
+      "the same unpaired listener must not warn again on another tab",
+    );
+    assert.equal(shared.session.get("unverifiedListenerWarned"), true);
+
+    // A new service worker must restore the session-scoped warning state.
+    chrome = makeChrome(shared);
+    bg = loadBackground(chrome);
+    const restartedTitles = [];
+    chrome.action.setTitle = (arg) => { restartedTitles.push(arg.title); };
+    await bg.explicitSend("https://example.com/after-restart.zip", { tabId: 3 });
+
+    assert.equal(
+      restartedTitles.filter((title) => title && title.includes("unverified local listener")).length,
+      0,
+      "a worker restart must not cause the same warning to be shown again",
+    );
+  });
+
+  test("an unpaired warning does not replace an existing tab warning", async () => {
     mockFetch(200);
     const titles = [];
     chrome.action.setTitle = (arg) => { titles.push(arg.title); };
-    await bg.explicitSend("https://example.com/f.zip", { tabId: 1 });
-    assert.ok(
-      titles.some((title) => title && title.includes("unverified local listener")),
-      "an unpaired listener is not presented as verified",
+
+    await bg.flagTab(1, "Cookie access warning", "cookies");
+    await bg.explicitSend("https://example.com/first.zip", { tabId: 1 });
+
+    assert.deepEqual(titles, ["Cookie access warning"]);
+    assert.equal(
+      chrome._session.has("unverifiedListenerWarned"),
+      false,
+      "a more specific warning must not consume the once-per-session notice",
+    );
+
+    await bg.explicitSend("https://example.com/second.zip", { tabId: 2 });
+    assert.equal(
+      titles.filter((title) => title && title.includes("unverified local listener")).length,
+      1,
+      "the generic warning is shown when there is no specific warning to preserve",
     );
   });
 
