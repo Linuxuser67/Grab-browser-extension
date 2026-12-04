@@ -5074,6 +5074,10 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     const L = chrome._listeners;
     await L["storage.onChanged"]({ showContextMenu: { newValue: false } }, "sync");
     await L["storage.onChanged"]({ showContextMenu: { newValue: true } }, "sync");
+    const deadline = performance.now() + 2_000;
+    while (!created.has("grabVideos") && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     assert.ok(created.has("grabVideos"), "the submenu must be recreated");
   });
 

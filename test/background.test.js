@@ -2009,7 +2009,7 @@ describe("HTTP handoff to Grab", () => {
     await pair();
     const activeTabId = 71;
     await chrome._listeners["tabs.onActivated"]({ tabId: activeTabId });
-    chrome._listeners["runtime.onMessage"](
+    await chrome._listeners["runtime.onMessage"](
       {
         type: "grab-videos-detected",
         videos: [{
@@ -2021,8 +2021,14 @@ describe("HTTP handoff to Grab", () => {
         }],
         title: "Example",
       },
-      { tab: { id: activeTabId, url: "https://example.com/watch" } },
+      {
+        id: chrome.runtime.id,
+        tab: { id: activeTabId, url: "https://example.com/watch" },
+        frameId: 0,
+      },
+      () => {},
     );
+    await new Promise((resolve) => setTimeout(resolve, 50));
     await bg._doRefreshVideoMenu(activeTabId);
 
     chrome._calls.length = 0;
