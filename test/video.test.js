@@ -5140,8 +5140,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         "one refresh shares a single nonce-bound hello verification across the label lookups",
       );
       assert.deepEqual(rows.map((row) => row.title), [
-        "master.m3u8 • 720p",
-        "master.m3u8 • 720p",
+        "frame-a • 720p",
+        "frame-b • 720p",
       ]);
     } finally {
       globalThis.fetch = originalFetch;
