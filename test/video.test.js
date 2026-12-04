@@ -5114,6 +5114,16 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       );
       const hello = await bg._fetchGrabHello();
       assert.equal(hello.hasValidProof, true, "the mock hello response has a valid proof shape");
+      const workerProof = await bg._hmacHex(
+        secret,
+        "grab-server\\0",
+        hello.nonce,
+      );
+      assert.equal(
+        hello.proof,
+        workerProof,
+        `the mock HMAC should match the worker HMAC (mock=${hello.proof}, worker=${workerProof})`,
+      );
       assert.equal(
         await bg._proofMatches(hello, secret),
         true,

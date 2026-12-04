@@ -226,6 +226,7 @@ if (typeof module !== "undefined" && module.exports) {
     _getPairingCode: getPairingCode,
     _fetchGrabHello: fetchGrabHello,
     _proofMatches: proofMatches,
+    _hmacHex: hmacHex,
     _setWakeTimeout,
     probeGrab,
     verifyGrab,
