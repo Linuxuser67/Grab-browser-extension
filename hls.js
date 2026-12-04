@@ -5,6 +5,7 @@ const HLS_INSPECTION_CONTEXT = "grab-inspect-hls\u0000";
 
 /// Paired HLS inspection is read-only and returns only path keys.
 const HLS_INSPECT_TIMEOUT_MS = 5_000;
+const MAX_HLS_VARIANT_HEIGHT = 8640;
 const HLS_INSPECTION_HANDSHAKE_MAX_AGE_MS = 2_000;
 const MAX_HLS_INSPECT_RESPONSE_BYTES = 16 * 1024;
 const MAX_HLS_INSPECT_CHILDREN = 256;
@@ -423,14 +424,42 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
 /// Highest rendition height declared by an HLS master playlist. Media
 /// playlists and playlists without RESOLUTION attributes return 0, so a
 /// player-reported height can still be used as the fallback.
+function hlsAttributeValue(line, name) {
+  const colon = line.indexOf(":");
+  if (colon < 0) return "";
+
+  let start = colon + 1;
+  let inQuotedString = false;
+  for (let index = start; index <= line.length; index += 1) {
+    const char = line[index];
+    if (char === '"' && line[index - 1] !== "\\") {
+      inQuotedString = !inQuotedString;
+    }
+    if (index !== line.length && (char !== "," || inQuotedString)) continue;
+
+    const attribute = line.slice(start, index).trim();
+    const equals = attribute.indexOf("=");
+    if (equals > 0 && attribute.slice(0, equals).trim() === name) {
+      return attribute.slice(equals + 1).trim();
+    }
+    start = index + 1;
+  }
+  return "";
+}
+
+/// Highest rendition height declared by an HLS master playlist. Only an exact
+/// RESOLUTION attribute outside quoted values is considered; similar text in
+/// another attribute must not produce a spoofed menu label.
 function hlsMaxVariantHeight(text) {
   if (typeof text !== "string") return 0;
   let max = 0;
   for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
-    const match = /\bRESOLUTION\s*=\s*\d+\s*[xX]\s*(\d+)\b/.exec(line);
-    if (!match) continue;
-    const height = Number(match[1]);
+    const resolution = /^\d+\s*[xX]\s*(\d+)$/.exec(
+      hlsAttributeValue(line, "RESOLUTION"),
+    );
+    if (!resolution) continue;
+    const height = Number(resolution[1]);
     if (Number.isFinite(height) && height > 0) max = Math.max(max, height);
   }
   return max;
@@ -458,7 +487,7 @@ function normalizeHlsInspection(result) {
   return {
     is_master: result.is_master,
     child_keys: [...result.child_keys],
-    max_variant_height: Number.isSafeInteger(height) && height > 0 && height <= 8640 ? height : 0,
+    max_variant_height: Number.isSafeInteger(height) && height > 0 && height <= MAX_HLS_VARIANT_HEIGHT ? height : 0,
   };
 }
 
