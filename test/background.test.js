@@ -1789,7 +1789,7 @@ describe("HTTP handoff to Grab", () => {
     bg = loadBackground(chrome);
   });
 
-  test("loopback requests refuse redirects and bind /add to the verified hello", async () => {
+  test("loopback requests do not follow redirects and bind /add to the verified hello", async () => {
     await pair();
     mockPairedGrab();
     await bg.explicitSend("https://example.com/f.zip", { tabId: 1 });

@@ -297,10 +297,8 @@ async function probeGrab(secret = "") {
   return proofMatches(hello, secret);
 }
 
-/// Paired identity verification retained as the explicit handoff predicate.
-/// Unlike the unpaired readiness probe, this predicate always fails closed.
-/// Paired verification that also returns the verified hello nonce, so the
-/// following /add is bound to this exact exchange instead of any later replay.
+/// Verify the listener and return the nonce bound to the hello proof. The
+/// following /add includes that nonce in its authenticated request body.
 async function verifyGrabExchange(secret) {
   if (typeof secret !== "string" || secret.length === 0) {
     return { verified: false, nonce: "", rateLimited: false, redirected: false };
@@ -315,6 +313,7 @@ async function verifyGrabExchange(secret) {
   };
 }
 
+/// Return whether the current local listener proves possession of the pairing code.
 async function verifyGrab(secret) {
   // Preserve transport errors: callers distinguish an unavailable listener
   // (which can be woken) from a reachable listener that fails authentication.
