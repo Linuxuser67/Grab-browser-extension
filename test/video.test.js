@@ -5374,6 +5374,10 @@ describe("HLS master playlist filtering", () => {
       "http://[64:ff9b::c0a8:101]/hls/master.m3u8",
       "http://[2002:c0a8:101::1]/hls/master.m3u8",
       "http://[::7f00:1]/hls/master.m3u8",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://169.254.1.1/hls/master.m3u8",
+      "http://localhost./hls/master.m3u8",
+      "http://127.0.0.1./hls/master.m3u8",
     ]) {
       assert.equal(
         bg.isHlsPlaylistFetchAllowed(url),
@@ -5384,6 +5388,25 @@ describe("HLS master playlist filtering", () => {
   });
 
 
+  test("playlist text cache stays under its byte budget", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: true,
+      text: async () => "x".repeat(256 * 1024),
+    });
+    try {
+      const bg = loadBackground(makeChrome());
+      const origin = "http://192.168.1.20/watch";
+      for (let i = 0; i < 12; i += 1) {
+        await bg.fetchHlsPlaylistText(`http://192.168.1.20/hls/${i}.m3u8`, origin);
+      }
+      const stats = bg._hlsPlaylistTextCacheStats();
+      assert.ok(stats.entries <= 8, "at most the byte budget of entries survives");
+      assert.ok(stats.bytes <= 2 * 1024 * 1024, "cache never exceeds two megabytes");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
   const MASTER = [
     "#EXTM3U",
     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="https://audio.example.com/v/42/audio/en.m3u8"',

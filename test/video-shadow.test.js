@@ -9,6 +9,16 @@ const CONTENT_PATH = path.join(__dirname, "..", "content.js");
 const { JSDOM } = require("jsdom");
 
 describe("shadow-root video detection (jsdom)", () => {
+  // Wait for the actual observation rather than assuming a debounce duration.
+  async function waitFor(predicate, timeoutMs = 2000) {
+    const deadline = performance.now() + timeoutMs;
+    while (!predicate()) {
+      if (performance.now() >= deadline) {
+        throw new Error("Timed out waiting for shadow-root video detection");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
 
   function loadContent(dom) {
     const messages = [];
@@ -93,14 +103,14 @@ describe("shadow-root video detection (jsdom)", () => {
       // Play inside the shadow root: the event never leaves it, but the
       // root-level capture listener must see it and latch the video.
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.ok(reports.length > 0, "a report was sent");
       const last = reports[reports.length - 1];
       assert.equal(last.videos.length, 1, "shadow-root video was detected");
       assert.equal(last.videos[0].src, "https://example.com/v.mp4");
       // Let the debounce timer settle before restoring globals.
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
@@ -119,14 +129,14 @@ describe("shadow-root video detection (jsdom)", () => {
       // No click, pointer event, playlist rescan, or media event is sent.
       document.body.appendChild(host);
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
       const reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.ok(reports.length > 0, "mounting the host wires its open root and schedules a report");
       assert.ok(
         reports.at(-1).videos.some((entry) => entry.src === "https://cdn.example.com/late.mp4"),
         "the already-playing direct source is included",
       );
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
@@ -148,13 +158,13 @@ describe("shadow-root video detection (jsdom)", () => {
       innerRoot.appendChild(makeVideo(document, { src: "https://cdn.example.com/nested.mp4" }));
       outerRoot.appendChild(innerHost);
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
       const reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.ok(
         reports.some((report) => report.videos.some((entry) => entry.src === "https://cdn.example.com/nested.mp4")),
         "the mutation observer on the outer root discovers nested open roots",
       );
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
@@ -243,18 +253,18 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
 
       let reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.equal(reports.at(-1).videos[0].height, 360);
 
       Object.defineProperty(video, "videoHeight", { value: 720, configurable: true });
       video.dispatchEvent(new window.Event("resize", { bubbles: false }));
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
 
       reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.equal(reports.at(-1).videos[0].height, 720);
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
@@ -268,11 +278,11 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.ok(reports.length > 0, "a report was sent");
       assert.equal(reports[reports.length - 1].videos.length, 1);
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
@@ -292,11 +302,11 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.equal(wildcardQueries, 0, "a play event uses the shallow scan");
       assert.equal(reports[reports.length - 1].videos.length, 1, "the playing video is still reported");
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
@@ -310,13 +320,13 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       let reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.equal(reports[reports.length - 1].videos.length, 1, "playing video is reported");
 
       Object.defineProperty(video, "paused", { value: true, configurable: true });
       video.dispatchEvent(new window.Event("pause", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       reports = messages.filter((m) => m.type === "grab-videos-detected");
       const last = reports[reports.length - 1];
       assert.deepEqual(last.videos, [], "paused video is no longer offered");
@@ -324,7 +334,7 @@ describe("shadow-root video detection (jsdom)", () => {
       assert.equal(last.lifecycle, "pause", "pause is distinct from a source reset");
       assert.equal(last.lifecycleSource, "https://example.com/v.mp4");
       assert.ok(Number.isFinite(last.lifecycleAt), "pause includes its event timestamp");
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
@@ -337,7 +347,7 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       messages.length = 0;
 
       // A reset supersedes a pending pause and must carry its own later time:
@@ -359,13 +369,13 @@ describe("shadow-root video detection (jsdom)", () => {
       assert.ok(Number.isFinite(immediateReports.at(-1).lifecycleAt), "reset includes its event timestamp");
       assert.equal(immediateReports.at(-1).lifecycleAt, 20_000, "higher-priority reset keeps the reset event time");
 
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.ok(reports.length > 0, "the reset report remains observable after the debounce window");
       const last = reports.find((message) => message.lifecycle === "reset");
       assert.ok(last, "the reset lifecycle is not downgraded by the pending pause");
       assert.equal(last.replaceFrame, true);
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
     } finally {
       cleanup();
     }
