@@ -980,9 +980,16 @@ async function flagTab(tabId, title, kind = "handoff") {
 /// listener's identity is intentionally not inferred from an unauthenticated
 /// response; the session bit prevents repeated sends from repeatedly replacing
 /// the same warning.
+async function hasActiveHandoffWarning(tabId) {
+  if (isTabWarned(tabId)) return true;
+  await globalWarningKindReady;
+  return globalWarningKind !== null;
+}
+
 async function flagUnverifiedListenerOnce(tabId) {
   await unverifiedListenerWarnedReady;
-  if (unverifiedListenerWarned) return;
+  // A specific warning already visible on this tab (or globally) must win.
+  if (unverifiedListenerWarned || await hasActiveHandoffWarning(tabId)) return;
   // Claim before awaiting storage so concurrent handoffs cannot race.
   unverifiedListenerWarned = true;
   try {
