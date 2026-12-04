@@ -1802,6 +1802,20 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(body.hello_nonce, new URL(hello.url).searchParams.get("n"));
   });
 
+  test("a rate-limited Hello exchange does not falsely mark a valid pairing stale", async () => {
+    mockPairedGrab({ helloStatus: 429 });
+    await pair();
+    const titles = [];
+    chrome.action.setTitle = (args) => { titles.push(args.title); };
+    await bg.explicitSend("https://example.com/rate-limited.zip", { tabId: 73 });
+    assert.equal(hellos().length, 1, "the rate-limited Hello is not treated as an Add retry");
+    assert.equal(posts().length, 0, "no Add request is sent without a verified challenge");
+    assert.equal(tabsCreated().length, 0, "no unverified fallback is opened");
+    assert.ok(
+      titles.some((title) => title && /temporarily rate-limiting pairing checks/.test(title)),
+      "a transient Hello limit is reported without asking the user to re-pair",
+    );
+  });
   test("unpaired success warns instead of posing as a verified handoff", async () => {
     mockFetch(200);
     const titles = [];

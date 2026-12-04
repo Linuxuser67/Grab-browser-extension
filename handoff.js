@@ -234,11 +234,11 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
 async function fetchJsonWithTimeout(url, ms) {
   return withDeadline(ms, async (signal) => {
     const resp = await fetch(url, { method: "GET", signal, redirect: "error" });
-    if (!resp.ok) return { ok: false, body: null };
+    if (!resp.ok) return { ok: false, status: resp.status, body: null };
     try {
-      return { ok: true, body: await resp.json() };
+      return { ok: true, status: resp.status, body: await resp.json() };
     } catch {
-      return { ok: true, body: null };
+      return { ok: true, status: resp.status, body: null };
     }
   });
 }
@@ -285,11 +285,15 @@ async function probeGrab(secret = "") {
 /// following /add is bound to this exact exchange instead of any later replay.
 async function verifyGrabExchange(secret) {
   if (typeof secret !== "string" || secret.length === 0) {
-    return { verified: false, nonce: "" };
+    return { verified: false, nonce: "", rateLimited: false };
   }
   const hello = await fetchGrabHello();
   const verified = await proofMatches(hello, secret);
-  return { verified, nonce: verified ? hello.nonce : "" };
+  return {
+    verified,
+    nonce: verified ? hello.nonce : "",
+    rateLimited: hello.response.status === 429,
+  };
 }
 
 async function verifyGrab(secret) {
@@ -638,7 +642,10 @@ async function postToGrab(url, ctx = {}) {
     } catch {
       return 0; // Grab not reachable.
     }
-    if (!verification.verified) return STATUS_UNVERIFIED;
+    if (!verification.verified) {
+      ctx.helloRateLimited = verification.rateLimited === true;
+      return STATUS_UNVERIFIED;
+    }
     verifiedNonce = verification.nonce;
 
     // Cookies are sent only after the paired listener proves its identity.
@@ -1040,7 +1047,15 @@ async function explicitSend(url, {
   } else if (status === STATUS_UNVERIFIED) {
     // Something else answers on Grab's port. Don't hand the URL to a
     // stranger; flag it on the toolbar instead.
-    await flagTab(tabId, "Grab not recognised. Pair again in Options.", "pairing");
+    if (ctx.helloRateLimited) {
+      await flagTab(
+        tabId,
+        "Grab is temporarily rate-limiting pairing checks. Try again shortly.",
+        "pairing-rate-limit",
+      );
+    } else {
+      await flagTab(tabId, "Grab not recognised. Pair again in Options.", "pairing");
+    }
   } else if (status >= 200 && status < 300) {
     if (ctx.unverifiedListener) {
       await flagTab(
