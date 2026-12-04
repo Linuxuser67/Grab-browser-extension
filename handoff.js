@@ -42,6 +42,16 @@ function _setWakeTimeout(ms) {
 /// intentionally not persisted: it only guards work inside one worker
 /// lifetime, and a restart abandons that work anyway.
 const WARNED_TABS_KEY = "warnedTabs";
+const UNVERIFIED_LISTENER_WARNED_KEY = "unverifiedListenerWarned";
+let unverifiedListenerWarned = false;
+const unverifiedListenerWarnedReady = (async () => {
+  try {
+    const stored = await chrome.storage.session.get(UNVERIFIED_LISTENER_WARNED_KEY);
+    unverifiedListenerWarned = stored?.[UNVERIFIED_LISTENER_WARNED_KEY] === true;
+  } catch {
+    // The in-memory guard still prevents repeated warnings during this worker.
+  }
+})();
 class PersistedTabSet extends Set {
   add(tabId) {
     const had = this.has(tabId);
@@ -966,6 +976,27 @@ async function flagTab(tabId, title, kind = "handoff") {
   } catch {}
 }
 
+/// Show the unpaired-listener warning once for the extension session. The
+/// listener's identity is intentionally not inferred from an unauthenticated
+/// response; the session bit prevents repeated sends from repeatedly replacing
+/// the same warning.
+async function flagUnverifiedListenerOnce(tabId) {
+  await unverifiedListenerWarnedReady;
+  if (unverifiedListenerWarned) return;
+  // Claim before awaiting storage so concurrent handoffs cannot race.
+  unverifiedListenerWarned = true;
+  try {
+    await chrome.storage.session.set({ [UNVERIFIED_LISTENER_WARNED_KEY]: true });
+  } catch {
+    // Keep the in-memory guard if session persistence is unavailable.
+  }
+  await flagTab(
+    tabId,
+    "Sent to an unverified local listener. Pair with Grab for verified delivery.",
+    "unverified",
+  );
+}
+
 
 /// Clear only warnings whose underlying cause has just been resolved.
 if (chrome.storage && chrome.storage.onChanged &&
@@ -1057,18 +1088,13 @@ async function explicitSend(url, {
       await flagTab(tabId, "Grab not recognised. Pair again in Options.", "pairing");
     }
   } else if (status >= 200 && status < 300) {
-    if (ctx.unverifiedListener) {
-      await flagTab(
-        tabId,
-        "Sent to an unverified local listener. Pair with Grab for verified delivery.",
-        "unverified",
-      );
-    } else if (ctx.cookieWarning) {
-      // A pre-existing warning already carries useful information. Do not
-      // replace or clear its badge while this handoff starts or completes.
-      const alreadyWarned =
-        isTabWarned(tabId);
+    if (ctx.cookieWarning) {
+      // Cookie-loss details take precedence over the generic unpaired notice.
+      // Never replace a warning that is already visible on this tab.
+      const alreadyWarned = isTabWarned(tabId);
       if (!alreadyWarned) await showCookieWarning(ctx);
+    } else if (ctx.unverifiedListener) {
+      await flagUnverifiedListenerOnce(tabId);
     } else {
       // Success: clear any earlier warning.
       try {
