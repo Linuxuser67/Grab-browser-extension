@@ -5054,7 +5054,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       created.set(props.id, props);
       return originalCreate(props);
     };
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
 
     const originalFetch = globalThis.fetch;
     const helloCalls = [];
@@ -5106,33 +5106,33 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     };
 
     try {
-      const L = chrome._listeners;
-      await L["tabs.onActivated"]({ tabId: 3 });
-      // Separate frames each have one HLS candidate, so candidate resolution
-      // does not invoke the multi-playlist filter before menu height labeling.
-      const sniffResults = urls.map((url, index) =>
-        L["webRequest.onResponseStarted"]({
-          tabId: 3,
-          frameId: index + 1,
-          url,
-          statusCode: 200,
-          timeStamp: 1000 + index,
-          responseHeaders: [],
-        })
+      const tabId = 3;
+      await chrome._listeners["tabs.onActivated"]({ tabId });
+      // Seed two network-only frame candidates using the same normalized
+      // per-frame state shape written by the response sniffer.
+      const finds = Object.fromEntries(
+        bg.FRAME_MAP_KEYS.map((key) => [key, new Map()]),
       );
-      await Promise.all(sniffResults);
+      finds.sniffSequence = 2;
+      finds.title = "";
+      urls.forEach((url, index) => {
+        const frameId = index + 1;
+        const identity = bg.videoUrlIdentityKey(url, finds, frameId);
+        finds.sniffedByFrame.set(frameId, [url]);
+        finds.kindsByFrame.set(frameId, new Map([[identity, "hls"]]));
+        finds.sniffTimesByFrame.set(frameId, new Map([[identity, 1000 + index]]));
+        finds.sniffFirstSeenByFrame.set(frameId, new Map([[identity, 1000 + index]]));
+      });
+      bg._videoFinds.set(tabId, finds);
 
-      for (let i = 0; i < 200; i += 1) {
-        const rows = [...created.values()].filter(
-          (item) => item.parentId === "grabVideos" && item.type !== "separator",
-        );
-        if (rows.length === 2) break;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      // Let the initial activation refresh finish before measuring the
+      // explicit refresh for these two independent HLS candidates.
+      await new Promise((resolve) => setImmediate(resolve));
+      await bg._doRefreshVideoMenu(tabId);
+
       const rows = [...created.values()].filter(
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
       );
-
       assert.equal(inspectionCalls.length, 2, "both independent manifests are inspected");
       assert.equal(
         helloCalls.length,
