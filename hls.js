@@ -225,17 +225,19 @@ let cachedPlaylistBytes = 0;
 function forgetHlsPlaylistText(value) {
   const entry = hlsPlaylistTextCache.get(value);
   if (!entry) return;
-  cachedPlaylistBytes -= utf8Bytes(typeof entry.text === "string" ? entry.text : "");
+  cachedPlaylistBytes -= entry.bytes;
   hlsPlaylistTextCache.delete(value);
 }
 
 function cacheHlsPlaylistText(value, text) {
   forgetHlsPlaylistText(value);
+  const bytes = typeof text === "string" ? utf8Bytes(text) : 0;
   hlsPlaylistTextCache.set(value, {
     text,
+    bytes,
     expiresAt: performance.now() + HLS_PLAYLIST_TEXT_CACHE_TTL_MS,
   });
-  cachedPlaylistBytes += utf8Bytes(typeof text === "string" ? text : "");
+  cachedPlaylistBytes += bytes;
   while (
     hlsPlaylistTextCache.size > 1 &&
     (hlsPlaylistTextCache.size > 100 || cachedPlaylistBytes > HLS_PLAYLIST_TEXT_CACHE_MAX_BYTES)
@@ -354,7 +356,7 @@ async function fetchHlsPlaylistText(value, tabOrigin = null) {
       // playlist text, not the most-recently inspected live playlist.
       forgetHlsPlaylistText(value);
       hlsPlaylistTextCache.set(value, cached);
-      cachedPlaylistBytes += utf8Bytes(typeof cached.text === "string" ? cached.text : "");
+      cachedPlaylistBytes += cached.bytes;
       return cached.text;
     }
     forgetHlsPlaylistText(value);

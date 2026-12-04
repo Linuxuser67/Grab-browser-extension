@@ -5254,14 +5254,27 @@ describe("HLS master playlist filtering", () => {
 
   test("playlist text cache stays under its byte budget", async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = async () => ({
-      ok: true,
-      text: async () => "x".repeat(256 * 1024),
-    });
+    let fetchCount = 0;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return {
+        ok: true,
+        text: async () => "x".repeat(256 * 1024),
+      };
+    };
     try {
       const bg = loadBackground(makeChrome());
       const origin = "http://192.168.1.20/watch";
-      for (let i = 0; i < 12; i += 1) {
+      const firstUrl = "http://192.168.1.20/hls/0.m3u8";
+      await bg.fetchHlsPlaylistText(firstUrl, origin);
+      const firstStats = bg._hlsPlaylistTextCacheStats();
+      assert.equal(firstStats.entries, 1);
+      assert.equal(firstStats.bytes, 256 * 1024);
+      await bg.fetchHlsPlaylistText(firstUrl, origin);
+      const hitStats = bg._hlsPlaylistTextCacheStats();
+      assert.equal(fetchCount, 1, "the second lookup is served from cache");
+      assert.deepEqual(hitStats, firstStats, "a cache hit does not add the bytes twice");
+      for (let i = 1; i < 12; i += 1) {
         await bg.fetchHlsPlaylistText(`http://192.168.1.20/hls/${i}.m3u8`, origin);
       }
       const stats = bg._hlsPlaylistTextCacheStats();
