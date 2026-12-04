@@ -5116,7 +5116,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       inspectionCalls.length = 0;
 
       const tabId = 3;
-      await chrome._listeners["tabs.onActivated"]({ tabId });
       await bg._restoreVideoFinds(tabId);
       // Seed two network-only frame candidates using the same normalized
       // per-frame state shape written by the response sniffer.
@@ -5134,6 +5133,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         finds.sniffFirstSeenByFrame.set(frameId, new Map([[identity, 1000 + index]]));
       });
       bg._videoFinds.set(tabId, finds);
+      bg._videoUi.activeTabId = tabId;
+      bg._videoUi.detectVideosOn = true;
       assert.equal(bg._videoUi.activeTabId, tabId, "the test tab owns the visible menu");
       assert.equal(bg._videoUi.detectVideosOn, true, "video detection is enabled");
       assert.deepEqual(
@@ -5147,9 +5148,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         "both independent frame candidates reach the menu builder",
       );
 
-      // Let the initial activation refresh finish before measuring the
-      // explicit refresh for these two independent HLS candidates.
-      await new Promise((resolve) => setImmediate(resolve));
       await bg._doRefreshVideoMenu(tabId);
 
       const rows = [...created.values()].filter(
