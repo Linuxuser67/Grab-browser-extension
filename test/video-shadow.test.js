@@ -260,7 +260,10 @@ describe("shadow-root video detection (jsdom)", () => {
 
       Object.defineProperty(video, "videoHeight", { value: 720, configurable: true });
       video.dispatchEvent(new window.Event("resize", { bubbles: false }));
-      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.videos.some((entry) => entry.height === 720)
+      ));
 
       reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.equal(reports.at(-1).videos[0].height, 720);
@@ -320,7 +323,12 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.lifecycle === "pause" &&
+        Array.isArray(message.videos) &&
+        message.videos.length === 0
+      ));
       let reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.equal(reports[reports.length - 1].videos.length, 1, "playing video is reported");
 
