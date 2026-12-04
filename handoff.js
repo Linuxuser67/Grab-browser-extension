@@ -241,9 +241,16 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
 /// GET a JSON body under one deadline. The controller covers the body read:
 /// a listener that sends headers and then stalls must not hold a handoff open.
 /// A malformed body yields null, which callers treat as unverified.
-async function fetchJsonWithTimeout(url, ms, redirect = "error") {
+async function fetchJsonWithTimeout(url, ms, redirect = "error", headers = undefined) {
   return withDeadline(ms, async (signal) => {
-    const resp = await fetch(url, { method: "GET", signal, redirect });
+    const request = {
+      method: "GET",
+      signal,
+      redirect,
+      cache: "no-store",
+      ...(headers ? { headers } : {}),
+    };
+    const resp = await fetch(url, request);
     // Manual fetch redirects are opaque: no Location, headers, or body are
     // exposed, but the response type distinguishes them from network errors.
     if (
@@ -268,13 +275,15 @@ async function fetchJsonWithTimeout(url, ms, redirect = "error") {
   });
 }
 
-/// Fetch Grab's server-issued, time-bound Hello challenge.
-/// Both readiness and status use the same response and proof-shape validation.
+/// Fetch Grab's server-issued challenge, bound to a fresh client nonce.
+/// The echoed nonce prevents a local impostor from replaying an earlier signed response.
 async function fetchGrabHello() {
+  const clientNonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   const response = await fetchJsonWithTimeout(
     `${GRAB_BASE_URL}/hello`,
     HELLO_TIMEOUT_MS,
     "manual",
+    { "X-Grab-Client-Nonce": clientNonce },
   );
   const proof = response.body && response.body.proof;
   const challenge = response.body && response.body.challenge;
@@ -292,7 +301,8 @@ async function fetchGrabHello() {
       /^[0-9a-f]{64}$/i.test(proof) &&
       challengeFields !== null &&
       challenge.length <= 118 &&
-      Number.isSafeInteger(timestamp),
+      Number.isSafeInteger(timestamp) &&
+      challengeFields[2].toLowerCase() === clientNonce,
   };
 }
 
