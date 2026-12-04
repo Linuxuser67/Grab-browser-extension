@@ -5041,6 +5041,116 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     }
   });
 
+  test("a menu refresh shares one Grab hello proof across separate HLS players", async () => {
+    const secret = "2b".repeat(32);
+    const urls = [
+      "https://cdn-a.example.com/frame-a/master.m3u8?token=a",
+      "https://cdn-b.example.com/frame-b/master.m3u8?token=b",
+    ];
+    const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+    const created = new Map();
+    const originalCreate = chrome.contextMenus.create;
+    chrome.contextMenus.create = (props) => {
+      created.set(props.id, props);
+      return originalCreate(props);
+    };
+    const bg = loadBackground(chrome);
+
+    const originalFetch = globalThis.fetch;
+    const helloCalls = [];
+    const inspectionCalls = [];
+    const keyBytes = new Uint8Array(
+      secret.match(/.{2}/g).map((byte) => parseInt(byte, 16)),
+    );
+    const proof = async (nonce) => {
+      const key = await crypto.subtle.importKey(
+        "raw",
+        keyBytes,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      );
+      const signature = await crypto.subtle.sign(
+        "HMAC",
+        key,
+        new TextEncoder().encode("grab-server\0" + nonce),
+      );
+      return Array.from(
+        new Uint8Array(signature),
+        (byte) => byte.toString(16).padStart(2, "0"),
+      ).join("");
+    };
+    globalThis.fetch = async (value, options = {}) => {
+      const url = new URL(String(value));
+      if (url.pathname === "/hello") {
+        helloCalls.push(url.toString());
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ proof: await proof(url.searchParams.get("n")) }),
+        };
+      }
+      if (url.pathname === "/inspect-hls") {
+        inspectionCalls.push(JSON.parse(options.body).url);
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            is_master: true,
+            child_keys: [],
+            max_variant_height: 720,
+          }),
+        };
+      }
+      throw new Error("Unexpected network request: " + url);
+    };
+
+    try {
+      const tabId = 3;
+      await bg._restoreVideoFinds(tabId);
+      // Seed two network-only frame candidates using the same normalized
+      // per-frame state shape written by the response sniffer.
+      const finds = Object.fromEntries(
+        bg.FRAME_MAP_KEYS.map((key) => [key, new Map()]),
+      );
+      finds.sniffSequence = 2;
+      finds.title = "";
+      urls.forEach((url, index) => {
+        const frameId = index + 1;
+        const identity = bg.videoUrlIdentityKey(url, finds, frameId);
+        finds.sniffedByFrame.set(frameId, [url]);
+        finds.kindsByFrame.set(frameId, new Map([[identity, "hls"]]));
+        finds.sniffTimesByFrame.set(frameId, new Map([[identity, 1000 + index]]));
+        finds.sniffFirstSeenByFrame.set(frameId, new Map([[identity, 1000 + index]]));
+      });
+      bg._videoFinds.set(tabId, finds);
+      bg._setVideoMenuContext(tabId);
+      assert.deepEqual(
+        (await bg.resolvedVideoCandidates(tabId)).map(({ url, frameId }) => ({ url, frameId })),
+        urls.map((url) => ({ url, frameId: urls.indexOf(url) + 1 })),
+        "both independent frame candidates reach the menu builder",
+      );
+
+      await bg._doRefreshVideoMenu(tabId);
+
+      const rows = [...created.values()].filter(
+        (item) => item.parentId === "grabVideos" && item.type !== "separator",
+      );
+      assert.equal(inspectionCalls.length, 2, "both independent manifests are inspected");
+      assert.equal(
+        helloCalls.length,
+        1,
+        "one refresh shares a single nonce-bound hello verification across the label lookups",
+      );
+      assert.deepEqual(rows.map((row) => row.title), [
+        "frame-a • 720p",
+        "frame-b • 720p",
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("an HLS manifest row shows the active player's decoded resolution and hands over the master", async () => {
     const manifestUrl = "https://cdn.example.com/hls/master.m3u8?token=live";
     const { chrome, items } = await build({

@@ -1503,15 +1503,14 @@ const MANIFEST_HEIGHT_CACHE_MAX = 100;
 const manifestHeightCache = new Map();
 let manifestHeightInspector = null;
 
-async function declaredManifestHeight(url, identityKey, tabOrigin) {
+async function declaredManifestHeight(url, identityKey, tabOrigin, inspect = inspectHlsPlaylist) {
   const now = performance.now();
   const cached = manifestHeightCache.get(identityKey);
   if (cached && cached.expiresAt > now) return cached.height;
   if (cached) manifestHeightCache.delete(identityKey);
-  const inspector = manifestHeightInspector || inspectHlsPlaylist;
   let height = 0;
   try {
-    const result = await inspector(url, tabOrigin);
+    const result = await inspect(url, tabOrigin);
     const declaredHeight = result && result.max_variant_height;
     height = Number.isSafeInteger(declaredHeight) &&
       declaredHeight > 0 && declaredHeight <= MAX_HLS_VARIANT_HEIGHT
@@ -1564,11 +1563,18 @@ async function doRefreshVideoMenu(tabId) {
     return kind === "hls" || kind === "manifest";
   });
   const tabOrigin = labelled.length ? await tabOriginForHlsFetch(tabId) : null;
+  // Reuse one nonce-bound Grab verification across every public manifest
+  // inspected during this menu refresh. Local/private manifests continue
+  // through inspectHlsPlaylist's existing guarded local-fetch path.
+  const batchInspector = createHlsInspectionInspectorForBatch();
+  const inspectHeight = manifestHeightInspector ||
+    ((url, origin) => inspectHlsPlaylist(url, origin, batchInspector));
   const declaredHeights = await Promise.all(labelled.map((candidate) =>
     declaredManifestHeight(
       candidate.url,
       videoUrlIdentityKey(candidate.url, finds, candidate.frameId),
       tabOrigin,
+      inspectHeight,
     ),
   ));
   const heightByUrl = new Map(labelled.map((candidate, i) => [candidate.url, declaredHeights[i]]));
