@@ -1054,6 +1054,16 @@ async function explicitSend(url, {
       `Grab could not accept this URL (HTTP ${status}).`;
     await flagTab(tabId, title);
   }
+  // A successful handoff clears the badge. Restore the video count only for
+  // the active tab because the context menu is global.
+  if (
+    status >= 200 &&
+    status < 300 &&
+    tabScope(tabId) &&
+    tabId === videoUi.activeTabId
+  ) {
+    refreshVideoMenu(tabId, { forceRebuild: true });
+  }
   // STATUS_MAYBE_SENT may have been accepted; never fall back because that
   // risks a duplicate download.
 }

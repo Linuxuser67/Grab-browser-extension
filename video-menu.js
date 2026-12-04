@@ -1464,7 +1464,11 @@ let lastMenuSignatureTabId = null;
 
 /// Rebuild the video submenu for the active tab. Menus are global, so this
 /// only renders the tab the menu would open on.
-function refreshVideoMenu(tabId) {
+function refreshVideoMenu(tabId, { forceRebuild = false } = {}) {
+  if (forceRebuild && tabId === videoUi.activeTabId) {
+    lastMenuSignature = null;
+    lastMenuSignatureTabId = null;
+  }
   menuChain = menuChain.then(() => doRefreshVideoMenu(tabId)).catch(() => {});
 }
 
@@ -1658,11 +1662,13 @@ async function doRefreshVideoMenu(tabId) {
   // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
   // suspends the worker; a click after a restart must still resolve.
   persistMenuSnapshot(videoUi.menuUrls, videoUi.menuFrames);
-  const badged = chrome.action.setBadgeText({
-    tabId,
-    text: String(entries.length),
-  });
-  ignoreRejection(badged);
+  if (!isTabWarned(tabId)) {
+    const badged = chrome.action.setBadgeText({
+      tabId,
+      text: String(entries.length),
+    });
+    ignoreRejection(badged);
+  }
   lastMenuSignatureTabId = tabId;
   lastMenuSignature = signature;
 }
@@ -1765,8 +1771,15 @@ async function onSniffedResponse(details) {
   const contentType = sniffedHeader(details.responseHeaders, "content-type");
   const kind = classifyStream(details.url, contentType, details);
   if (kind === null) return;
-  // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
-  if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
+  // Only complete playlists/captions and successful media responses are
+  // candidates. Partial content is valid for media, but not non-media.
+  const status = details.statusCode;
+  if (Number.isFinite(status)) {
+    const acceptable = kind === "media"
+      ? status === 200 || status === 206
+      : status === 200;
+    if (!acceptable) return;
+  }
   await restoreVideoFinds(details.tabId);
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   // Captions are stored as bounded candidates for the later handoff; they do
@@ -1914,7 +1927,10 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     await removeAllContextMenus();
     if (changes.showContextMenu.newValue) {
       createContextMenu();
-      // removeAll also dropped the video submenu; rebuild it.
+      // removeAll dropped the submenu and its global signature cache.
+      // Reset it before rebuilding so an unchanged menu is recreated.
+      lastMenuSignature = null;
+      lastMenuSignatureTabId = null;
       if (tabScope(videoUi.activeTabId)) {
         refreshVideoMenu(videoUi.activeTabId);
       }
