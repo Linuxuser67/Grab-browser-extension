@@ -929,9 +929,9 @@ function videoUrlCandidatePriority(finds, url, frameId = null) {
 /// matching path-only child keys returned by the paired HLS inspection API.
 
 /// Deduplicate URL/frame candidates while retaining non-auth query parameters.
-/// Identity may span frames, but ranking always uses the frame that observed
-/// each candidate. Ties prefer the most recently observed resource.
-function dedupeVideoUrlsByPath(candidates, finds, { crossFrame = false } = {}) {
+/// Query-rotation markers remain scoped to the frame that observed each URL.
+/// Ties prefer the most recently observed resource.
+function dedupeVideoUrlsByPath(candidates, finds) {
   const selected = new Map();
   for (const candidate of candidates || []) {
     const url = candidate && candidate.url;
@@ -939,8 +939,7 @@ function dedupeVideoUrlsByPath(candidates, finds, { crossFrame = false } = {}) {
       ? candidate.frameId
       : null;
     if (typeof url !== "string" || !fitsGrabUrl(url)) continue;
-    const identityFrameId = crossFrame ? null : frameId;
-    const key = videoUrlIdentityKey(url, finds, identityFrameId);
+    const key = videoUrlIdentityKey(url, finds, frameId);
     const priority = videoUrlCandidatePriority(finds, url, frameId);
     const observedAt = videoUrlCandidateObservedAt(finds, url, frameId);
     const previous = selected.get(key);
@@ -1067,7 +1066,7 @@ async function resolvedVideoCandidates(tabId) {
       candidates.push({ url, frameId });
     }
   }
-  return dedupeVideoUrlsByPath(candidates, finds, { crossFrame: true })
+  return dedupeVideoUrlsByPath(candidates, finds)
     .slice(0, MAX_VIDEO_ITEMS);
 }
 
@@ -1680,6 +1679,11 @@ function clearVideoUi(tabId) {
   lastMenuSignature = null;
   lastMenuSignatureTabId = null;
   if (tabId === videoUi.activeTabId) {
+    // The old rows remain visible until the queued rebuild runs. Invalidate
+    // their global click mapping immediately so they cannot use the new page context.
+    videoUi.menuUrls = [];
+    videoUi.menuFrames = [];
+    persistMenuSnapshot([], []);
     refreshVideoMenu(tabId); // rebuild sees no finds: drops the menu
     const badged = chrome.action.setBadgeText({ tabId, text: "" });
     ignoreRejection(badged);
@@ -2171,6 +2175,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   videoFinds.delete(tabId);
   forgetVideoFinds(tabId);
   warnedTabs.delete(tabId);
+  if (tabId === videoUi.activeTabId) {
+    videoUi.menuUrls = [];
+    videoUi.menuFrames = [];
+    persistMenuSnapshot([], []);
+  }
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
