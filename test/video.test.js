@@ -2312,7 +2312,7 @@ describe("detection wiring", () => {
 
   test("a network-observed HLS manifest appears without a DOM video and can be handed off", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const L = chrome._listeners;
     const manifest = "https://cdn.example.com/s/stream.m3u8";
 
