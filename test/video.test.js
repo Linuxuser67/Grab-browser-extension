@@ -5125,6 +5125,11 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         finds.sniffFirstSeenByFrame.set(frameId, new Map([[identity, 1000 + index]]));
       });
       bg._videoFinds.set(tabId, finds);
+      assert.deepEqual(
+        await bg.resolvedVideoCandidates(tabId),
+        urls.map((url) => ({ url, frameId: urls.indexOf(url) + 1 })),
+        "both independent frame candidates reach the menu builder",
+      );
 
       // Let the initial activation refresh finish before measuring the
       // explicit refresh for these two independent HLS candidates.
