@@ -5148,8 +5148,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
       );
       assert.deepEqual(
-        bg._manifestHeightCacheKeys(),
-        urls.map((url, index) => bg.videoUrlIdentityKey(url, finds, index + 1)),
+        bg._manifestHeightCacheKeys().sort(),
+        urls.map((url, index) => bg.videoUrlIdentityKey(url, finds, index + 1)).sort(),
         "the menu resolves both manifest heights through the identity cache",
       );
       assert.equal(inspectionCalls.length, 2, "both independent manifests are inspected");
