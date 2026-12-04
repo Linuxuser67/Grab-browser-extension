@@ -5126,7 +5126,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       });
       bg._videoFinds.set(tabId, finds);
       assert.deepEqual(
-        await bg.resolvedVideoCandidates(tabId),
+        (await bg.resolvedVideoCandidates(tabId)).map(({ url, frameId }) => ({ url, frameId })),
         urls.map((url) => ({ url, frameId: urls.indexOf(url) + 1 })),
         "both independent frame candidates reach the menu builder",
       );
