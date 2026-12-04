@@ -203,6 +203,11 @@ if (typeof module !== "undefined" && module.exports) {
     isHlsPlaylistFetchAllowed,
     hlsMaxVariantHeight,
     _setManifestHeightInspector: (fn) => { manifestHeightInspector = fn; },
+    fetchHlsPlaylistText,
+    _hlsPlaylistTextCacheStats: () => ({
+      entries: hlsPlaylistTextCache.size,
+      bytes: cachedPlaylistBytes,
+    }),
     // Test hooks: verify the public-inspection token bucket and bounded queue.
     _takeHlsInspectionToken: takeHlsInspectionToken,
     _withHlsInspectionSlot: withHlsInspectionSlot,
