@@ -1972,11 +1972,24 @@ describe("cross-frame video URL deduplication", () => {
       const candidates = await bg.resolvedVideoCandidates(tabId);
       assert.equal(
         candidates.length,
-        1,
-        "frame-local rotation metadata must not split the cross-frame identity",
+        2,
+        "a marker learned in frame 0 must not erase the query identity in frame 8",
       );
-      assert.equal(candidates[0].url, latestUrl);
-      assert.equal(candidates[0].frameId, 8);
+      assert.deepEqual(
+        candidates.map((candidate) => candidate.frameId).sort((a, b) => a - b),
+        [0, 8],
+      );
+      assert.ok(candidates.every((candidate) => candidate.url === latestUrl));
+      assert.equal(
+        bg.videoUrlIdentityKey(latestUrl, finds, 0),
+        bg.videoUrlIdentityKey(path + "?view=other", finds, 0),
+        "frame 0 continues to ignore its locally observed rotating value",
+      );
+      assert.notEqual(
+        bg.videoUrlIdentityKey(latestUrl, finds, 0),
+        bg.videoUrlIdentityKey(path + "?view=other", finds, 8),
+        "frame 8 retains query values it has not observed rotating",
+      );
     } finally {
       Date.now = originalNow;
     }
@@ -4870,6 +4883,33 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.deepEqual(rowsOf(items).map((item) => item.title), ["Lecture Two"]);
   });
 
+  test("a click on an old row after navigation sends nothing", async () => {
+    const { chrome, items } = await build({
+      manifestUrl: null,
+      videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }],
+      title: "",
+    });
+    const row = rowsOf(items)[0];
+    await chrome._listeners["tabs.onUpdated"](3, { status: "loading" }, { id: 3 });
+    await click(chrome, row.id);
+    assert.deepEqual(sent(chrome), [], "the stale row cannot use the new page cookies");
+  });
+
+  test("a background tab navigation leaves the active menu rows clickable", async () => {
+    const { chrome, items } = await build({
+      manifestUrl: null,
+      videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }],
+      title: "",
+    });
+    const row = rowsOf(items)[0];
+    await chrome._listeners["tabs.onUpdated"](4, { status: "loading" }, { id: 4 });
+    await click(chrome, row.id);
+    assert.deepEqual(
+      sent(chrome),
+      ["https://cdn.example.com/v/clip.mp4"],
+      "a background navigation must not clear the active menu click index",
+    );
+  });
   test("a click on a row sends that row's URL to Grab", async () => {
     const { chrome, items } = await build({
       manifestUrl: "https://cdn.example.com/hls/master.m3u8",
@@ -5631,6 +5671,32 @@ describe("HLS master playlist filtering", () => {
     );
   });
 
+  test("cross-frame identity respects each source frame's rotation markers", () => {
+    const bg = loadBackground(makeChrome());
+    const path = "https://cdn.example.com/live/master.m3u8";
+    const expiresAt = Date.now() + 10_000;
+    const bothFrames = {
+      rotatingQueryParamsByFrame: new Map([
+        [0, new Map([[path, new Map([["view", expiresAt]])]])],
+        [8, new Map([[path, new Map([["view", expiresAt]])]])],
+      ]),
+    };
+    assert.equal(
+      bg.videoUrlIdentityKey(`${path}?view=four`, bothFrames, 0),
+      bg.videoUrlIdentityKey(`${path}?view=five`, bothFrames, 8),
+      "independently observed rotating parameters still deduplicate",
+    );
+    const onlyFrameZeroKnowsRotation = {
+      rotatingQueryParamsByFrame: new Map([
+        [0, new Map([[path, new Map([["view", expiresAt]])]])],
+      ]),
+    };
+    assert.notEqual(
+      bg.videoUrlIdentityKey(`${path}?view=four`, onlyFrameZeroKnowsRotation, 0),
+      bg.videoUrlIdentityKey(`${path}?view=five`, onlyFrameZeroKnowsRotation, 8),
+      "one frame marker must not erase a meaningful parameter in another",
+    );
+  });
   test("adaptive rotation ignores only the volatile parameter and keeps episode IDs separate", async () => {
     const tabId = 212;
     const chrome = makeChrome();
