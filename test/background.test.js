@@ -2013,9 +2013,8 @@ describe("HTTP handoff to Grab", () => {
       {
         type: "grab-videos-detected",
         videos: [{
-          src: null,
-          blob: true,
-          blobUrl: "blob:https://example.com/player",
+          src: "https://cdn.example.com/v/clip.mp4",
+          blob: false,
           height: 720,
           title: "Clip",
         }],
@@ -2030,6 +2029,12 @@ describe("HTTP handoff to Grab", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
     await bg._doRefreshVideoMenu(activeTabId);
+    assert.ok(
+      chrome._calls.some(([name, args]) =>
+        name === "action.setBadgeText" && args.tabId === activeTabId && args.text === "1",
+      ),
+      "the setup has one active video row before the handoff",
+    );
 
     chrome._calls.length = 0;
     await bg.explicitSend("https://example.com/background.zip", {
