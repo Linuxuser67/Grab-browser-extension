@@ -2007,6 +2007,7 @@ describe("HTTP handoff to Grab", () => {
   test("a successful handoff restores the active video count but not a background tab badge", async () => {
     mockPairedGrab();
     await pair();
+    await chrome.storage.local.set({ forwardCookies: false });
     const activeTabId = 71;
     await chrome._listeners["tabs.onActivated"]({ tabId: activeTabId });
     await chrome._listeners["runtime.onMessage"](
