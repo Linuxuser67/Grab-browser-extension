@@ -1465,11 +1465,15 @@ let lastMenuSignatureTabId = null;
 /// Rebuild the video submenu for the active tab. Menus are global, so this
 /// only renders the tab the menu would open on.
 function refreshVideoMenu(tabId, { forceRebuild = false } = {}) {
-  if (forceRebuild && tabId === videoUi.activeTabId) {
-    lastMenuSignature = null;
-    lastMenuSignatureTabId = null;
-  }
-  menuChain = menuChain.then(() => doRefreshVideoMenu(tabId)).catch(() => {});
+  menuChain = menuChain.then(() => {
+    // Serialize signature invalidation with the rebuild so an earlier queued
+    // refresh cannot repopulate the signature between reset and this refresh.
+    if (forceRebuild && tabId === videoUi.activeTabId) {
+      lastMenuSignature = null;
+      lastMenuSignatureTabId = null;
+    }
+    return doRefreshVideoMenu(tabId);
+  }).catch(() => {});
 }
 
 function safeMenuCreate(props) {
