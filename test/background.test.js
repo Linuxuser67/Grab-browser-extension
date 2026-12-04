@@ -3120,9 +3120,15 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(await bg.handOff("https://example.com/retry.zip"), true);
     const sent = posts().map((post) => JSON.parse(post.opts.body));
     assert.equal(sent.length, 2);
-    assert.notEqual(sent[0].nonce, sent[1].nonce, "retry must use a fresh nonce");
+    assert.notEqual(sent[0].nonce, sent[1].nonce, "retry must use a fresh Add nonce");
     assert.notEqual(sent[0].timestamp_ms, undefined);
     assert.notEqual(sent[1].timestamp_ms, undefined);
+    const helloCalls = hellos();
+    assert.equal(helloCalls.length, 2, "each Add attempt verifies a fresh Hello challenge");
+    const helloNonces = helloCalls.map((call) => new URL(call.url).searchParams.get("n"));
+    assert.notEqual(helloNonces[0], helloNonces[1], "each retry uses a distinct Hello challenge");
+    assert.equal(sent[0].hello_nonce, helloNonces[0]);
+    assert.equal(sent[1].hello_nonce, helloNonces[1]);
     for (const post of posts()) {
       assert.equal(
         post.opts.headers["X-Grab-Token"],
