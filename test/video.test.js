@@ -5074,7 +5074,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       const signature = await crypto.subtle.sign(
         "HMAC",
         key,
-        new TextEncoder().encode("grab-server\\0" + nonce),
+        new TextEncoder().encode("grab-server\0" + nonce),
       );
       return Array.from(
         new Uint8Array(signature),
@@ -5116,7 +5116,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       assert.equal(hello.hasValidProof, true, "the mock hello response has a valid proof shape");
       const workerProof = await bg._hmacHex(
         secret,
-        "grab-server\\0",
+        "grab-server\0",
         hello.nonce,
       );
       assert.equal(
