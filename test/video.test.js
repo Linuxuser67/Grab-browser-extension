@@ -4917,42 +4917,125 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/hls/master.m3u8"]);
   });
 
-  test("an HLS row labels the highest declared resolution, not the playing one", async () => {
+  test("an HLS row labels the declared resolution without a direct playlist fetch", async () => {
     const originalFetch = globalThis.fetch;
-    // The master playlist for a real x.com video: 270p, 360p, 720p and 1080p.
-    globalThis.fetch = async () => ({
-      ok: true,
-      text: async () => [
-        "#EXTM3U",
-        '#EXT-X-MEDIA:NAME="Audio",TYPE=AUDIO,GROUP-ID="audio-128000",URI="audio.m3u8"',
-        "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=74904,BANDWIDTH=133526,RESOLUTION=480x270,AUDIO=\"audio-128000\"",
-        "270.m3u8",
-        "#EXT-X-STREAM-INF:BANDWIDTH=457517,RESOLUTION=640x360",
-        "360.m3u8",
-        "#EXT-X-STREAM-INF:BANDWIDTH=1078913,RESOLUTION=1280x720",
-        "720.m3u8",
-        "#EXT-X-STREAM-INF:BANDWIDTH=7335633,RESOLUTION=1920x1080",
-        "1080.m3u8",
-      ].join("\n"),
-    });
+    const directGets = [];
+    globalThis.fetch = async (url, opts) => {
+      if (opts && opts.method === "POST") return { status: 200, ok: true };
+      directGets.push(String(url));
+      return { ok: true, text: async () => "#EXTM3U\n" };
+    };
     try {
       const manifestUrl =
         "https://video.twimg.com/amplify_video/2128541293550993408/pl/YStPQhGeIwm5df3d.m3u8?tag=29&v=cfc";
-      const { chrome, items } = await build({
-        manifestUrl,
-        videos: [{
-          src: null,
-          blob: true,
-          blobUrl: "blob:https://x.com/player",
-          height: 720,
-          title: "Clip",
-        }],
-        title: "Shared page title",
+      const chrome = makeChrome();
+      const created = new Map();
+      const orig = chrome.contextMenus.create;
+      chrome.contextMenus.create = (props) => {
+        created.set(props.id, props);
+        return orig(props);
+      };
+      const bg = loadBackground(chrome);
+      bg._setManifestHeightInspector(async (url) => {
+        assert.equal(url, manifestUrl);
+        return { is_master: true, child_keys: [], max_variant_height: 1080 };
       });
-      const rows = rowsOf(items);
+      try {
+        const L = chrome._listeners;
+        await L["tabs.onActivated"]({ tabId: 3 });
+        await L["webRequest.onResponseStarted"]({
+          tabId: 3,
+          url: manifestUrl,
+          responseHeaders: [],
+        });
+        L["runtime.onMessage"](
+          {
+            type: "grab-videos-detected",
+            videos: [{ src: null, blob: true, blobUrl: "blob:https://x.com/player", height: 720, title: "Clip" }],
+            title: "Shared page title",
+          },
+          { tab: { id: 3 } },
+        );
+        for (let i = 0; i < 100 && !created.has("grabVideo:0"); i++) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+
+        const rows = [...created.values()].filter(
+          (item) => item.parentId === "grabVideos" && item.type !== "separator",
+        );
+        assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
+        assert.deepEqual(directGets, [], "no direct fetch of the playlist from the extension");
+        await click(chrome, rows[0].id);
+        assert.deepEqual(sent(chrome), [manifestUrl]);
+      } finally {
+        bg._setManifestHeightInspector(null);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a paired inspector's declared resolution reaches the menu label", async () => {
+    const secret = "1a".repeat(32);
+    const manifestUrl = "https://video.twimg.com/clip/master.m3u8?tag=29&v=cfc";
+    const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+    loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    const keyBytes = new Uint8Array(secret.match(/.{2}/g).map((b) => parseInt(b, 16)));
+    const proof = async (nonce) => {
+      const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("grab-server\0" + nonce));
+      return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+    };
+    const directGets = [];
+    globalThis.fetch = async (value, opts = {}) => {
+      const url = new URL(String(value));
+      if (url.pathname === "/hello") {
+        return { ok: true, json: async () => ({ proof: await proof(url.searchParams.get("n")) }) };
+      }
+      if (url.pathname === "/inspect-hls") {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            is_master: true,
+            child_keys: ["https://video.twimg.com/clip/720.m3u8"],
+            max_variant_height: 1080,
+          }),
+        };
+      }
+      if (opts.method === "POST") return { status: 200, ok: true, headers: { get: () => null } };
+      directGets.push(String(value));
+      return { ok: true, text: async () => "#EXTM3U\n" };
+    };
+    try {
+      const created = new Map();
+      const orig = chrome.contextMenus.create;
+      chrome.contextMenus.create = (props) => {
+        created.set(props.id, props);
+        return orig(props);
+      };
+      const L = chrome._listeners;
+      await L["tabs.onActivated"]({ tabId: 3 });
+      await L["webRequest.onResponseStarted"]({
+        tabId: 3, url: manifestUrl, responseHeaders: [],
+      });
+      L["runtime.onMessage"](
+        {
+          type: "grab-videos-detected",
+          videos: [{ src: null, blob: true, blobUrl: "blob:https://x.com/player", height: 720, title: "Clip" }],
+          title: "Shared",
+        },
+        { tab: { id: 3, url: "https://x.com/watch" } },
+      );
+      for (let i = 0; i < 100 && !created.has("grabVideo:0"); i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+
+      const rows = [...created.values()].filter(
+        (item) => item.parentId === "grabVideos" && item.type !== "separator",
+      );
       assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
-      await click(chrome, rows[0].id);
-      assert.deepEqual(sent(chrome), [manifestUrl]);
+      assert.deepEqual(directGets, [], "the label never fetches the playlist directly");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -5138,6 +5221,16 @@ describe("HLS master playlist filtering", () => {
       "1080.m3u8",
     ].join("\n");
     assert.equal(bg.hlsMaxVariantHeight(master), 1080);
+    // Emitters may list the highest variant first; the maximum still wins.
+    assert.equal(
+      bg.hlsMaxVariantHeight(
+        "#EXT-X-STREAM-INF:RESOLUTION=1920x1080\n1080.m3u8\n" +
+        "#EXT-X-STREAM-INF:RESOLUTION=480x270\n270.m3u8",
+      ),
+      1080,
+    );
+    assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION=1920X1080"), 1080);
+    assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION = 1280 x 720"), 720);
     assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION=854x480"), 480);
     assert.equal(bg.hlsMaxVariantHeight("#EXTM3U\n#EXT-X-TARGETDURATION=6\n"), 0);
     assert.equal(bg.hlsMaxVariantHeight(null), 0);
@@ -5284,6 +5377,7 @@ describe("HLS master playlist filtering", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
   test("private live playlist text expires using a monotonic TTL", async () => {
     const originalMonotonicNow = performance.now;
     const originalFetch = globalThis.fetch;
@@ -6103,6 +6197,7 @@ describe("HLS master playlist filtering", () => {
           text: async () => JSON.stringify({
             is_master: true,
             child_keys: ["https://cdn.example.com/rendition.m3u8"],
+            max_variant_height: 1080,
           }),
         };
       }
@@ -6115,6 +6210,7 @@ describe("HLS master playlist filtering", () => {
       assert.deepEqual(result, {
         is_master: true,
         child_keys: ["https://cdn.example.com/rendition.m3u8"],
+        max_variant_height: 1080,
       });
       assert.equal(requests.length, 1);
       assert.equal(requests[0].url, "http://127.0.0.1:9412/inspect-hls");

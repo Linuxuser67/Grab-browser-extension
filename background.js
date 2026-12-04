@@ -207,6 +207,7 @@ if (typeof module !== "undefined" && module.exports) {
       entries: hlsPlaylistTextCache.size,
       bytes: cachedPlaylistBytes,
     }),
+    _setManifestHeightInspector: (fn) => { manifestHeightInspector = fn; },
     // Test hooks: verify the public-inspection token bucket and bounded queue.
     _takeHlsInspectionToken: takeHlsInspectionToken,
     _withHlsInspectionSlot: withHlsInspectionSlot,
