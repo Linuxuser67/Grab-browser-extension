@@ -3100,7 +3100,7 @@ describe("HTTP handoff to Grab", () => {
     assert.match(nonce, /^[0-9a-f]{32}$/);
     assert.equal(
       hello_challenge,
-      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+      fetchCalls.find((call) => call.url.includes("/hello")).challenge,
     );
     assert.deepEqual(payload, {
       url: "https://videos.example.com/watch/1",
@@ -3141,7 +3141,7 @@ describe("HTTP handoff to Grab", () => {
     assert.match(nonce, /^[0-9a-f]{32}$/);
     assert.equal(
       hello_challenge,
-      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+      fetchCalls.find((call) => call.url.includes("/hello")).challenge,
     );
     assert.deepEqual(payload, {
       url: "https://example.com/f.zip",
@@ -3489,12 +3489,7 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (!grabUp) throw new Error("connection refused");
-        const nonce = new URL(url).searchParams.get("n");
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof: hmac("grab-server\u0000", nonce) }),
-        };
+        return helloReply(fetchCalls, SECRET);
       }
       return { status: 200, ok: true };
     };
@@ -3959,12 +3954,7 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (!grabUp) throw new Error("connection refused");
-        const nonce = new URL(url).searchParams.get("n");
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ proof: hmac("grab-server\u0000", nonce) }),
-        };
+        return helloReply(fetchCalls, SECRET);
       }
       return { status: 200, ok: true };
     };
@@ -4628,11 +4618,7 @@ describe("global interception warnings", () => {
     await chrome.action.setTitle({ title: "Cookie access is not granted" });
 
     globalThis.fetch = async (url) => {
-      const nonce = new URL(url).searchParams.get("n");
-      const proof = nodeCrypto.createHmac("sha256", Buffer.from(secret, "hex"))
-        .update("grab-server" + String.fromCharCode(0) + nonce)
-        .digest("hex");
-      return { status: 200, ok: true, json: async () => ({ proof }) };
+      return helloReply(null, secret);
     };
 
     assert.deepEqual(await bg.grabStatus(), { state: "verified" });
