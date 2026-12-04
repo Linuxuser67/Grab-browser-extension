@@ -6,12 +6,12 @@ const nodeCrypto = require("node:crypto");
 let statelessHelloNonceCounter = 0;
 function createStatelessHello(secret) {
   const nonce = (statelessHelloNonceCounter += 1).toString(16).padStart(32, "0");
-  const payload = \`\${Date.now()}.\${nonce}\`;
+  const payload = String(Date.now()) + "." + nonce;
   const challengeMac = nodeCrypto
     .createHmac("sha256", Buffer.from(secret, "hex"))
     .update("grab-hello-challenge\u0000" + payload)
     .digest("hex");
-  const challenge = \`\${payload}.\${challengeMac}\`;
+  const challenge = payload + "." + challengeMac;
   const proof = nodeCrypto
     .createHmac("sha256", Buffer.from(secret, "hex"))
     .update("grab-server\u0000" + challenge)
