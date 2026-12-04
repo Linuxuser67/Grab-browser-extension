@@ -4956,7 +4956,9 @@ describe("context menu: one flat submenu, one click to Grab", () => {
           },
           { tab: { id: 3 } },
         );
-        for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+        for (let i = 0; i < 100 && !created.has("grabVideo:0"); i++) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
 
         const rows = [...created.values()].filter(
           (item) => item.parentId === "grabVideos" && item.type !== "separator",
@@ -4977,7 +4979,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     const secret = "1a".repeat(32);
     const manifestUrl = "https://video.twimg.com/clip/master.m3u8?tag=29&v=cfc";
     const chrome = makeChrome({ localSettings: { pairingCode: secret } });
-    const bg = loadBackground(chrome);
+    loadBackground(chrome);
     const originalFetch = globalThis.fetch;
     const keyBytes = new Uint8Array(secret.match(/.{2}/g).map((b) => parseInt(b, 16)));
     const proof = async (nonce) => {
@@ -5034,7 +5036,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       );
       assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
       assert.deepEqual(directGets, [], "the label never fetches the playlist directly");
-      assert.ok(bg);
     } finally {
       globalThis.fetch = originalFetch;
     }
