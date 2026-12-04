@@ -5108,6 +5108,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     try {
       const tabId = 3;
       await chrome._listeners["tabs.onActivated"]({ tabId });
+      await bg._restoreVideoFinds(tabId);
       // Seed two network-only frame candidates using the same normalized
       // per-frame state shape written by the response sniffer.
       const finds = Object.fromEntries(
