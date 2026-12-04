@@ -5232,6 +5232,23 @@ describe("HLS master playlist filtering", () => {
     assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION=1920X1080"), 1080);
     assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION = 1280 x 720"), 720);
     assert.equal(bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:RESOLUTION=854x480"), 480);
+    assert.equal(
+      bg.hlsMaxVariantHeight("#EXT-X-STREAM-INF:X-RESOLUTION=1920x1080"),
+      0,
+      "an extension attribute must not be parsed as RESOLUTION",
+    );
+    assert.equal(
+      bg.hlsMaxVariantHeight('#EXT-X-STREAM-INF:CODECS="avc1,RESOLUTION=1920x1080"'),
+      0,
+      "attribute-like text inside a quoted value must not be parsed",
+    );
+    assert.equal(
+      bg.hlsMaxVariantHeight(
+        '#EXT-X-STREAM-INF:X-RESOLUTION=1920x1080,CODECS="avc1",RESOLUTION=640x360'
+      ),
+      360,
+      "a real attribute is still parsed after unrelated attributes",
+    );
     assert.equal(bg.hlsMaxVariantHeight("#EXTM3U\n#EXT-X-TARGETDURATION=6\n"), 0);
     assert.equal(bg.hlsMaxVariantHeight(null), 0);
   });

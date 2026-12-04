@@ -1514,7 +1514,7 @@ async function declaredManifestHeight(url, identityKey, tabOrigin) {
     const result = await inspector(url, tabOrigin);
     const declaredHeight = result && result.max_variant_height;
     height = Number.isSafeInteger(declaredHeight) &&
-      declaredHeight > 0 && declaredHeight <= 8640
+      declaredHeight > 0 && declaredHeight <= MAX_HLS_VARIANT_HEIGHT
       ? declaredHeight
       : 0;
   } catch {}
