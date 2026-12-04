@@ -2312,7 +2312,7 @@ describe("detection wiring", () => {
 
   test("a network-observed HLS manifest appears without a DOM video and can be handed off", async () => {
     const chrome = makeChrome();
-    const bg = loadBackground(chrome);
+    loadBackground(chrome);
     const L = chrome._listeners;
     const manifest = "https://cdn.example.com/s/stream.m3u8";
 
@@ -4821,7 +4821,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       created.set(props.id, props);
       return orig(props);
     };
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const L = chrome._listeners;
     await L["tabs.onActivated"]({ tabId: 3 });
     L["runtime.onMessage"](
@@ -5095,7 +5095,21 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         statusCode,
         responseHeaders: [{ name: "content-type", value: contentType }],
       });
-      assert.equal(bg._videoFinds.has(tabId), false, String(statusCode) + " " + url + " is rejected");
+      const finds = bg._videoFinds.get(tabId);
+      const sniffed = finds && finds.sniffedByFrame instanceof Map
+        ? [...finds.sniffedByFrame.values()].flat()
+        : [];
+      const media = finds && finds.mediaByFrame instanceof Map
+        ? [...finds.mediaByFrame.values()].flat()
+        : [];
+      const captions = finds && finds.captionsByFrame instanceof Map
+        ? [...finds.captionsByFrame.values()].flat().map((item) => item.url)
+        : [];
+      assert.equal(
+        [...sniffed, ...media, ...captions].includes(url),
+        false,
+        String(statusCode) + " " + url + " must not be stored as a candidate",
+      );
     }
     await chrome._listeners["webRequest.onResponseStarted"]({
       tabId: 10,
@@ -5107,7 +5121,13 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         { name: "content-length", value: "5000000" },
       ],
     });
-    assert.ok(bg._videoFinds.get(10), "a partial media response remains a candidate");
+    const partial = bg._videoFinds.get(10);
+    assert.ok(
+      partial && partial.mediaByFrame instanceof Map &&
+        [...partial.mediaByFrame.values()].some((urls) =>
+          urls.includes("https://cdn.example.com/v/clip.mp4")),
+      "a partial media response remains a candidate",
+    );
   });
   test("an HLS manifest row shows the active player's decoded resolution and hands over the master", async () => {
     const manifestUrl = "https://cdn.example.com/hls/master.m3u8?token=live";
