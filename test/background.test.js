@@ -1848,6 +1848,29 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("an unpaired warning does not replace an existing tab warning", async () => {
+    mockFetch(200);
+    const titles = [];
+    chrome.action.setTitle = (arg) => { titles.push(arg.title); };
+
+    await bg.flagTab(1, "Cookie access warning", "cookies");
+    await bg.explicitSend("https://example.com/first.zip", { tabId: 1 });
+
+    assert.deepEqual(titles, ["Cookie access warning"]);
+    assert.equal(
+      chrome._session.has("unverifiedListenerWarned"),
+      false,
+      "a more specific warning must not consume the once-per-session notice",
+    );
+
+    await bg.explicitSend("https://example.com/second.zip", { tabId: 2 });
+    assert.equal(
+      titles.filter((title) => title && title.includes("unverified local listener")).length,
+      1,
+      "the generic warning is shown when there is no specific warning to preserve",
+    );
+  });
+
   test("POSTs the URL as JSON and opens no tab on success", async () => {
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip?x=1"), true);
