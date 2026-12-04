@@ -3,26 +3,28 @@
 const { test, describe, beforeEach } = require("node:test");
 const nodeCrypto = require("node:crypto");
 
-let statelessHelloNonceCounter = 0;
-function createStatelessHello(secret) {
-  const nonce = (statelessHelloNonceCounter += 1).toString(16).padStart(32, "0");
-  const payload = String(Date.now()) + "." + nonce;
+function createStatelessHello(secret, clientNonce) {
+  if (typeof clientNonce !== "string" || !/^[0-9a-f]{32}$/i.test(clientNonce)) {
+    throw new Error("GET /hello must send a fresh 128-bit client nonce header");
+  }
+  const payload = String(Date.now()) + "." + clientNonce;
   const challengeMac = nodeCrypto
     .createHmac("sha256", Buffer.from(secret, "hex"))
-    .update("grab-hello-challenge\u0000" + payload)
+    .update("grab-hello-challenge" + String.fromCharCode(0) + payload)
     .digest("hex");
   const challenge = payload + "." + challengeMac;
   const proof = nodeCrypto
     .createHmac("sha256", Buffer.from(secret, "hex"))
-    .update("grab-server\u0000" + challenge)
+    .update("grab-server" + String.fromCharCode(0) + challenge)
     .digest("hex");
   return { challenge, proof };
 }
 
-function helloReply(fetchCalls, secret, proofOverride) {
-  const hello = createStatelessHello(secret);
-  if (proofOverride !== undefined) hello.proof = proofOverride;
+function helloReply(fetchCalls, secret, proofOverride, clientNonce) {
   const call = fetchCalls && fetchCalls[fetchCalls.length - 1];
+  const nonce = clientNonce || call?.opts?.headers?.["X-Grab-Client-Nonce"];
+  const hello = createStatelessHello(secret, nonce);
+  if (proofOverride !== undefined) hello.proof = proofOverride;
   if (call) call.challenge = hello.challenge;
   return {
     status: 200,
@@ -30,6 +32,7 @@ function helloReply(fetchCalls, secret, proofOverride) {
     json: async () => hello,
   };
 }
+
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -324,7 +327,7 @@ function loadBackground(chrome) {
   globalThis.fetch = async (url, opts) => {
     if (!opts || opts.method === "GET") {
       const code = chrome._local && chrome._local.pairingCode;
-      return helloReply(null, code || "00".repeat(32));
+      return helloReply(null, code || "00".repeat(32), undefined, opts?.headers?.["X-Grab-Client-Nonce"]);
     }
     const body = JSON.parse(opts.body);
     chrome._calls.push(["handoff", body.url, body]);
@@ -1735,7 +1738,7 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (helloDown) throw new Error("connection refused");
-        const hello = createStatelessHello(SECRET);
+        const hello = createStatelessHello(SECRET, opts.headers?.["X-Grab-Client-Nonce"]);
         fetchCalls[fetchCalls.length - 1].challenge = hello.challenge;
         return {
           status: helloStatus,
@@ -1776,6 +1779,7 @@ describe("HTTP handoff to Grab", () => {
           fetchCalls,
           secret || "00".repeat(32),
           secret ? undefined : "cd".repeat(32),
+          opts.headers?.["X-Grab-Client-Nonce"],
         );
       }
       if (!grabUp) throw new Error("connection refused");
@@ -4411,9 +4415,9 @@ describe("review hardening (1.5.8)", () => {
     loadBackground(chrome);
     const serverSecret = "cd".repeat(32);
     const requested = [];
-    const runningFetch = async (url) => {
+    const runningFetch = async (url, options = {}) => {
       requested.push(url);
-      return helloReply(null, serverSecret);
+      return helloReply(null, serverSecret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
     };
     globalThis.fetch = runningFetch;
     const optionsSender = {
@@ -4617,8 +4621,8 @@ describe("global interception warnings", () => {
     await chrome.action.setBadgeText({ text: "!" });
     await chrome.action.setTitle({ title: "Cookie access is not granted" });
 
-    globalThis.fetch = async (url) => {
-      return helloReply(null, secret);
+    globalThis.fetch = async (url, options = {}) => {
+      return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
     };
 
     assert.deepEqual(await bg.grabStatus(), { state: "verified" });
@@ -4650,7 +4654,7 @@ describe("global interception warnings", () => {
 
     globalThis.fetch = async (url, options = {}) => {
       if (options.method !== "POST") {
-        return helloReply(null, secret);
+        return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
       }
       return {
         status: 200,
@@ -4701,7 +4705,7 @@ describe("global interception warnings", () => {
 
     globalThis.fetch = async (url, options = {}) => {
       if (options.method !== "POST") {
-        return helloReply(null, secret);
+        return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
       }
 
       const body = JSON.parse(options.body);
