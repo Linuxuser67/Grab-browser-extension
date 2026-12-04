@@ -5055,6 +5055,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       return originalCreate(props);
     };
     const bg = loadBackground(chrome);
+    bg._clearManifestHeightCache();
 
     const originalFetch = globalThis.fetch;
     const helloCalls = [];
@@ -5145,6 +5146,11 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
       const rows = [...created.values()].filter(
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
+      );
+      assert.deepEqual(
+        bg._manifestHeightCacheKeys(),
+        urls.map((url, index) => bg.videoUrlIdentityKey(url, finds, index + 1)),
+        "the menu resolves both manifest heights through the identity cache",
       );
       assert.equal(inspectionCalls.length, 2, "both independent manifests are inspected");
       assert.equal(

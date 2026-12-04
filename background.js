@@ -233,6 +233,8 @@ if (typeof module !== "undefined" && module.exports) {
     _videoFinds: videoFinds,
     _videoUi: videoUi,
     _detectedKindForUrl: detectedKindForUrl,
+    _clearManifestHeightCache: () => manifestHeightCache.clear(),
+    _manifestHeightCacheKeys: () => [...manifestHeightCache.keys()],
     _warnedTabs: warnedTabs,
     // Test hook: run and await one video-menu refresh.
     _doRefreshVideoMenu: doRefreshVideoMenu,
