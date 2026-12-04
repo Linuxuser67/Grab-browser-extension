@@ -5107,6 +5107,14 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     };
 
     try {
+      assert.equal(
+        await bg.verifyGrab(secret),
+        true,
+        "the pairing fixture proves possession of the configured secret",
+      );
+      helloCalls.length = 0;
+      inspectionCalls.length = 0;
+
       const tabId = 3;
       await chrome._listeners["tabs.onActivated"]({ tabId });
       await bg._restoreVideoFinds(tabId);
