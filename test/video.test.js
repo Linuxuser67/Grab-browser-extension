@@ -5355,6 +5355,11 @@ describe("HLS master playlist filtering", () => {
       360,
       "a real attribute is still parsed after unrelated attributes",
     );
+    assert.equal(
+      bg.hlsMaxVariantHeight('#EXT-X-STREAM-INF:CODECS="x\\",RESOLUTION=1280x720'),
+      720,
+      "a backslash is literal quoted-string content and does not escape the closing quote",
+    );
     assert.equal(bg.hlsMaxVariantHeight("#EXTM3U\n#EXT-X-TARGETDURATION=6\n"), 0);
     assert.equal(bg.hlsMaxVariantHeight(null), 0);
   });
