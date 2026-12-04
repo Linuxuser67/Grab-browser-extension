@@ -323,18 +323,16 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await waitFor(() => messages.some((message) =>
-        message.type === "grab-videos-detected" &&
-        message.lifecycle === "pause" &&
-        Array.isArray(message.videos) &&
-        message.videos.length === 0
-      ));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       let reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.equal(reports[reports.length - 1].videos.length, 1, "playing video is reported");
 
+      const previousReportCount = messages.filter((m) => m.type === "grab-videos-detected").length;
       Object.defineProperty(video, "paused", { value: true, configurable: true });
       video.dispatchEvent(new window.Event("pause", { bubbles: false }));
-      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
+      await waitFor(() =>
+        messages.filter((m) => m.type === "grab-videos-detected").length > previousReportCount,
+      );
       reports = messages.filter((m) => m.type === "grab-videos-detected");
       const last = reports[reports.length - 1];
       assert.deepEqual(last.videos, [], "paused video is no longer offered");
