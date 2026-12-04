@@ -1789,6 +1789,44 @@ describe("HTTP handoff to Grab", () => {
     bg = loadBackground(chrome);
   });
 
+  test("loopback requests refuse redirects and bind /add to the verified hello", async () => {
+    await pair();
+    mockPairedGrab();
+    await bg.explicitSend("https://example.com/f.zip", { tabId: 1 });
+    const hello = fetchCalls.find((call) => call.url.includes("/hello"));
+    const post = fetchCalls.find((call) => call.url.includes("/add"));
+    assert.ok(hello && post);
+    assert.equal(hello.opts.redirect, "error");
+    assert.equal(post.opts.redirect, "error");
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.hello_nonce, new URL(hello.url).searchParams.get("n"));
+  });
+
+  test("a rate-limited Hello exchange does not falsely mark a valid pairing stale", async () => {
+    mockPairedGrab({ helloStatus: 429 });
+    await pair();
+    const titles = [];
+    chrome.action.setTitle = (args) => { titles.push(args.title); };
+    await bg.explicitSend("https://example.com/rate-limited.zip", { tabId: 73 });
+    assert.equal(hellos().length, 1, "the rate-limited Hello is not treated as an Add retry");
+    assert.equal(posts().length, 0, "no Add request is sent without a verified challenge");
+    assert.equal(tabsCreated().length, 0, "no unverified fallback is opened");
+    assert.ok(
+      titles.some((title) => title && /temporarily rate-limiting pairing checks/.test(title)),
+      "a transient Hello limit is reported without asking the user to re-pair",
+    );
+  });
+  test("unpaired success warns instead of posing as a verified handoff", async () => {
+    mockFetch(200);
+    const titles = [];
+    chrome.action.setTitle = (arg) => { titles.push(arg.title); };
+    await bg.explicitSend("https://example.com/f.zip", { tabId: 1 });
+    assert.ok(
+      titles.some((title) => title && title.includes("unverified local listener")),
+      "an unpaired listener is not presented as verified",
+    );
+  });
+
   test("POSTs the URL as JSON and opens no tab on success", async () => {
     mockFetch(200);
     assert.equal(await bg.handOff("https://example.com/f.zip?x=1"), true);
@@ -2943,9 +2981,13 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     assert.equal(await bg.handOff("https://videos.example.com/watch/1"), true);
     const sent = JSON.parse(posts()[0].opts.body);
-    const { timestamp_ms, nonce, ...payload } = sent;
+    const { timestamp_ms, nonce, hello_nonce, ...payload } = sent;
     assert.ok(Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0);
     assert.match(nonce, /^[0-9a-f]{32}$/);
+    assert.equal(
+      hello_nonce,
+      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+    );
     assert.deepEqual(payload, {
       url: "https://videos.example.com/watch/1",
       cookies: [
@@ -2980,9 +3022,13 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     assert.equal(await bg.handOff("https://example.com/f.zip"), true);
     const sent = JSON.parse(posts()[0].opts.body);
-    const { timestamp_ms, nonce, ...payload } = sent;
+    const { timestamp_ms, nonce, hello_nonce, ...payload } = sent;
     assert.ok(Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0);
     assert.match(nonce, /^[0-9a-f]{32}$/);
+    assert.equal(
+      hello_nonce,
+      new URL(fetchCalls.find((call) => call.url.includes("/hello")).url).searchParams.get("n"),
+    );
     assert.deepEqual(payload, {
       url: "https://example.com/f.zip",
       cookies: [],
@@ -3088,9 +3134,15 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(await bg.handOff("https://example.com/retry.zip"), true);
     const sent = posts().map((post) => JSON.parse(post.opts.body));
     assert.equal(sent.length, 2);
-    assert.notEqual(sent[0].nonce, sent[1].nonce, "retry must use a fresh nonce");
+    assert.notEqual(sent[0].nonce, sent[1].nonce, "retry must use a fresh Add nonce");
     assert.notEqual(sent[0].timestamp_ms, undefined);
     assert.notEqual(sent[1].timestamp_ms, undefined);
+    const helloCalls = hellos();
+    assert.equal(helloCalls.length, 2, "each Add attempt verifies a fresh Hello challenge");
+    const helloNonces = helloCalls.map((call) => new URL(call.url).searchParams.get("n"));
+    assert.notEqual(helloNonces[0], helloNonces[1], "each retry uses a distinct Hello challenge");
+    assert.equal(sent[0].hello_nonce, helloNonces[0]);
+    assert.equal(sent[1].hello_nonce, helloNonces[1]);
     for (const post of posts()) {
       assert.equal(
         post.opts.headers["X-Grab-Token"],
