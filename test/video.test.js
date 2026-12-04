@@ -5125,6 +5125,13 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         finds.sniffFirstSeenByFrame.set(frameId, new Map([[identity, 1000 + index]]));
       });
       bg._videoFinds.set(tabId, finds);
+      assert.equal(bg._videoUi.activeTabId, tabId, "the test tab owns the visible menu");
+      assert.equal(bg._videoUi.detectVideosOn, true, "video detection is enabled");
+      assert.deepEqual(
+        urls.map((url, index) => bg._detectedKindForUrl(finds, url, index + 1)),
+        ["hls", "hls"],
+        "each frame has typed HLS evidence for its manifest",
+      );
       assert.deepEqual(
         (await bg.resolvedVideoCandidates(tabId)).map(({ url, frameId }) => ({ url, frameId })),
         urls.map((url) => ({ url, frameId: urls.indexOf(url) + 1 })),

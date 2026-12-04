@@ -231,6 +231,8 @@ if (typeof module !== "undefined" && module.exports) {
     GRAB_SCHEME,
     // Test hook: inspect per-tab detections.
     _videoFinds: videoFinds,
+    _videoUi: videoUi,
+    _detectedKindForUrl: detectedKindForUrl,
     _warnedTabs: warnedTabs,
     // Test hook: run and await one video-menu refresh.
     _doRefreshVideoMenu: doRefreshVideoMenu,
