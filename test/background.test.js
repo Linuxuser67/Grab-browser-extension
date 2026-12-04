@@ -1816,14 +1816,25 @@ describe("HTTP handoff to Grab", () => {
       "a transient Hello limit is reported without asking the user to re-pair",
     );
   });
-  test("unpaired success warns instead of posing as a verified handoff", async () => {
+  test("unpaired success warns only once per tab session", async () => {
     mockFetch(200);
     const titles = [];
     chrome.action.setTitle = (arg) => { titles.push(arg.title); };
-    await bg.explicitSend("https://example.com/f.zip", { tabId: 1 });
-    assert.ok(
-      titles.some((title) => title && title.includes("unverified local listener")),
-      "an unpaired listener is not presented as verified",
+
+    await bg.explicitSend("https://example.com/first.zip", { tabId: 1 });
+    await bg.explicitSend("https://example.com/second.zip", { tabId: 1 });
+
+    assert.equal(
+      titles.filter((title) => title && title.includes("unverified local listener")).length,
+      1,
+      "repeated unpaired sends must not keep replacing the same warning",
+    );
+    assert.equal(
+      chrome._calls.filter(([name, args]) =>
+        name === "action.setBadgeText" && args?.tabId === 1 && args.text === "!"
+      ).length,
+      1,
+      "the warning badge is raised only once for the tab",
     );
   });
 
