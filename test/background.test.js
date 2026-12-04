@@ -2467,7 +2467,9 @@ describe("HTTP handoff to Grab", () => {
         { url: "https://user:pass@subs.example.com/private.vtt", contentType: "text/vtt", language: "en" },
       ],
     });
-    const post = posts().find((call) => call.opts.method === "POST");
+    const post = posts().find(
+      (call) => call.url.includes("/add") && call.opts.method === "POST",
+    );
     assert.ok(post);
     const body = JSON.parse(post.opts.body);
     assert.deepEqual(body.captions, [{
