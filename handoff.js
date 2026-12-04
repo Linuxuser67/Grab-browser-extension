@@ -241,14 +241,29 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
 /// GET a JSON body under one deadline. The controller covers the body read:
 /// a listener that sends headers and then stalls must not hold a handoff open.
 /// A malformed body yields null, which callers treat as unverified.
-async function fetchJsonWithTimeout(url, ms) {
+async function fetchJsonWithTimeout(url, ms, redirect = "error") {
   return withDeadline(ms, async (signal) => {
-    const resp = await fetch(url, { method: "GET", signal, redirect: "error" });
-    if (!resp.ok) return { ok: false, status: resp.status, body: null };
+    const resp = await fetch(url, { method: "GET", signal, redirect });
+    // Manual fetch redirects are opaque: no Location, headers, or body are
+    // exposed, but the response type distinguishes them from network errors.
+    if (
+      resp.type === "opaqueredirect" ||
+      (resp.status >= 300 && resp.status < 400)
+    ) {
+      return { ok: false, status: resp.status, body: null, redirected: true };
+    }
+    if (!resp.ok) {
+      return { ok: false, status: resp.status, body: null, redirected: false };
+    }
     try {
-      return { ok: true, status: resp.status, body: await resp.json() };
+      return {
+        ok: true,
+        status: resp.status,
+        body: await resp.json(),
+        redirected: false,
+      };
     } catch {
-      return { ok: true, status: resp.status, body: null };
+      return { ok: true, status: resp.status, body: null, redirected: false };
     }
   });
 }
@@ -260,12 +275,14 @@ async function fetchGrabHello() {
   const response = await fetchJsonWithTimeout(
     `${GRAB_BASE_URL}/hello?n=${nonce}`,
     HELLO_TIMEOUT_MS,
+    "manual",
   );
   const proof = response.body && response.body.proof;
   return {
     nonce,
     response,
     proof,
+    redirected: response.redirected === true,
     hasValidProof: response.ok &&
       typeof proof === "string" &&
       /^[0-9a-f]{64}$/i.test(proof),
@@ -285,17 +302,16 @@ async function proofMatches(hello, secret) {
 /// grants no identity guarantee and never authorizes cookie forwarding.
 async function probeGrab(secret = "") {
   const hello = await fetchGrabHello();
+  if (hello.redirected) return false;
   if (!secret) return true;
   return proofMatches(hello, secret);
 }
 
-/// Paired identity verification retained as the explicit handoff predicate.
-/// Unlike the unpaired readiness probe, this predicate always fails closed.
-/// Paired verification that also returns the verified hello nonce, so the
-/// following /add is bound to this exact exchange instead of any later replay.
+/// Verify the listener and return the nonce bound to the hello proof. The
+/// following /add includes that nonce in its authenticated request body.
 async function verifyGrabExchange(secret) {
   if (typeof secret !== "string" || secret.length === 0) {
-    return { verified: false, nonce: "", rateLimited: false };
+    return { verified: false, nonce: "", rateLimited: false, redirected: false };
   }
   const hello = await fetchGrabHello();
   const verified = await proofMatches(hello, secret);
@@ -303,9 +319,11 @@ async function verifyGrabExchange(secret) {
     verified,
     nonce: verified ? hello.nonce : "",
     rateLimited: hello.response.status === 429,
+    redirected: hello.redirected === true,
   };
 }
 
+/// Return whether the current local listener proves possession of the pairing code.
 async function verifyGrab(secret) {
   // Preserve transport errors: callers distinguish an unavailable listener
   // (which can be woken) from a reachable listener that fails authentication.
@@ -321,7 +339,10 @@ function isTabWarned(tabId) {
 /// handoff/retry, because no credentials are sent in unpaired mode.
 async function assertGrabListening(ctx) {
   if (ctx.grabReachable === true) return;
-  await probeGrab();
+  if (!(await probeGrab())) {
+    ctx.helloRedirected = true;
+    throw new Error("Grab's local hello endpoint redirected.");
+  }
   ctx.grabReachable = true;
 }
 
@@ -643,7 +664,7 @@ async function postToGrab(url, ctx = {}) {
       // this is only a liveness check: no credentials are sent in unpaired mode.
       await assertGrabListening(ctx);
     } catch {
-      return 0; // No POST was attempted; the explicit cold-start path is safe.
+      return ctx.helloRedirected ? STATUS_UNVERIFIED : 0;
     }
   } else {
     let verification;
@@ -654,6 +675,7 @@ async function postToGrab(url, ctx = {}) {
     }
     if (!verification.verified) {
       ctx.helloRateLimited = verification.rateLimited === true;
+      ctx.helloRedirected = verification.redirected === true;
       return STATUS_UNVERIFIED;
     }
     verifiedNonce = verification.nonce;
@@ -1085,7 +1107,13 @@ async function explicitSend(url, {
   } else if (status === STATUS_UNVERIFIED) {
     // Something else answers on Grab's port. Don't hand the URL to a
     // stranger; flag it on the toolbar instead.
-    if (ctx.helloRateLimited) {
+    if (ctx.helloRedirected) {
+      await flagTab(
+        tabId,
+        "Grab's local /hello endpoint redirected. The listener was not recognised; no URL was sent.",
+        "unverified",
+      );
+    } else if (ctx.helloRateLimited) {
       await flagTab(
         tabId,
         "Grab is temporarily rate-limiting pairing checks. Try again shortly.",
