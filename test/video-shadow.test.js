@@ -9,6 +9,16 @@ const CONTENT_PATH = path.join(__dirname, "..", "content.js");
 const { JSDOM } = require("jsdom");
 
 describe("shadow-root video detection (jsdom)", () => {
+  /// Wait for a condition instead of assuming a debounce finishes in 500 ms.
+  async function waitFor(predicate, timeoutMs = 2000) {
+    const deadline = performance.now() + timeoutMs;
+    while (!predicate()) {
+      if (performance.now() >= deadline) {
+        throw new Error("Timed out waiting for shadow-root video detection");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
 
   function loadContent(dom) {
     const messages = [];
@@ -93,7 +103,7 @@ describe("shadow-root video detection (jsdom)", () => {
       // Play inside the shadow root: the event never leaves it, but the
       // root-level capture listener must see it and latch the video.
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.ok(reports.length > 0, "a report was sent");
       const last = reports[reports.length - 1];
@@ -119,7 +129,7 @@ describe("shadow-root video detection (jsdom)", () => {
       // No click, pointer event, playlist rescan, or media event is sent.
       document.body.appendChild(host);
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
       const reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.ok(reports.length > 0, "mounting the host wires its open root and schedules a report");
       assert.ok(
@@ -148,7 +158,10 @@ describe("shadow-root video detection (jsdom)", () => {
       innerRoot.appendChild(makeVideo(document, { src: "https://cdn.example.com/nested.mp4" }));
       outerRoot.appendChild(innerHost);
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.videos.some((entry) => entry.src === "https://cdn.example.com/nested.mp4")
+      ));
       const reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.ok(
         reports.some((report) => report.videos.some((entry) => entry.src === "https://cdn.example.com/nested.mp4")),
@@ -268,7 +281,7 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.ok(reports.length > 0, "a report was sent");
       assert.equal(reports[reports.length - 1].videos.length, 1);
@@ -292,7 +305,7 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
       const reports = messages.filter((m) => m.type === "grab-videos-detected");
       assert.equal(wildcardQueries, 0, "a play event uses the shallow scan");
       assert.equal(reports[reports.length - 1].videos.length, 1, "the playing video is still reported");
