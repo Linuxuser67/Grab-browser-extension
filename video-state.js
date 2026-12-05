@@ -546,6 +546,7 @@ function videoUrlIdentityKeyFromParsed(
   frameId = null,
   ignoredParameterName = null,
   additionallyIgnoredNames = null,
+  canonicalizeQuery = true,
 ) {
   const pathKey = parsed.origin + parsed.pathname;
   const paths = finds && finds.rotatingQueryParamsByFrame instanceof Map
@@ -563,7 +564,7 @@ function videoUrlIdentityKeyFromParsed(
     .slice(1)
     .split("&")
     .filter((parameter) => {
-      if (!parameter) return false;
+      if (!parameter) return !canonicalizeQuery;
       const separator = parameter.indexOf("=");
       const rawName = separator < 0 ? parameter : parameter.slice(0, separator);
       let name;
@@ -576,10 +577,25 @@ function videoUrlIdentityKeyFromParsed(
         !(additionallyIgnoredNames instanceof Set && additionallyIgnoredNames.has(name)) &&
         !AUTH_QUERY_PARAMETER_NAME.test(name) &&
         !rotatingNames.has(name);
-    })
-    .sort()
-    .join("&");
-  return pathKey + (retainedParameters ? `?${retainedParameters}` : "");
+    });
+  if (canonicalizeQuery) retainedParameters.sort();
+  const query = retainedParameters.join("&");
+  return pathKey + (query ? `?${query}` : "");
+}
+
+function videoUrlLegacyIdentityKey(url, finds = null, frameId = null) {
+  try {
+    return videoUrlIdentityKeyFromParsed(
+      new URL(url),
+      finds,
+      frameId,
+      null,
+      null,
+      false,
+    );
+  } catch {
+    return url;
+  }
 }
 
 function videoUrlIdentityKey(url, finds = null, frameId = null, ignoredParameterName = null, additionallyIgnoredNames = null) {
@@ -2146,8 +2162,12 @@ function rekeyRestoredVideoMetadata(map, urlsForFrame, finds) {
     const urls = urlsForFrame(frameId);
     const migrated = new Map();
     for (const [key, value] of values) {
-      const url = urls.find((candidate) =>
+      let url = urls.find((candidate) =>
         urlPathKey(candidate) === key || videoUrlIdentityKey(candidate, finds, frameId) === key);
+      if (!url) {
+        url = urls.find((candidate) =>
+          videoUrlLegacyIdentityKey(candidate, finds, frameId) === key);
+      }
       migrated.set(url ? videoUrlIdentityKey(url, finds, frameId) : key, value);
     }
     map.set(frameId, migrated);
