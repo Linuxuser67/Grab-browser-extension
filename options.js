@@ -140,11 +140,39 @@ async function savePairing() {
     return;
   }
 
-  // savePairingCode enforces the 64-hex-digit format.
-  if (!(await savePairingCode(code))) {
+  // Validate synchronously so an invalid code never opens a permission prompt.
+  if (!SHARED_PAIRING_CODE_RE.test(code)) {
     if (revision === pairingStatusRevision) {
       pairingEl.setAttribute("aria-invalid", "true");
       showPairingStatus("That isn't a pairing code (64 hexadecimal characters).");
+    }
+    return;
+  }
+
+  // Start the optional-permission request before the first await. Firefox
+  // requires the permission API call itself to remain in the Save click's
+  // user-gesture stack; awaiting storage first loses that context.
+  let cookiePermissionRequest = Promise.resolve(false);
+  try {
+    cookiePermissionRequest = Promise.resolve(chrome.permissions.request({
+      permissions: ["cookies"],
+      origins: SHARED_PAGE_ORIGINS,
+    })).catch(() => false);
+  } catch {
+    // The permission API is optional in browsers that do not expose it.
+  }
+
+  let saved = false;
+  try {
+    saved = await savePairingCode(code);
+  } catch {
+    // The permission request has its own rejection handler; a storage failure
+    // must not leave an unhandled permission promise behind.
+  }
+  if (!saved) {
+    if (revision === pairingStatusRevision) {
+      pairingEl.setAttribute("aria-invalid", "true");
+      showPairingStatus("Could not save the pairing code.");
     }
     return;
   }
@@ -153,16 +181,12 @@ async function savePairing() {
   pairingEl.value = code;
   showPairingStatus("Saved; verifying with Grab…");
 
-  // The click is the user gesture the browser requires to grant optional
-  // cookie access, which also needs access to web pages. Verification is
-  // separate from this permission decision.
+  // The code can still be verified if the user declines or the browser
+  // rejects the optional prompt; handoffs then remain URL-only.
   try {
-    await chrome.permissions.request({
-      permissions: ["cookies"],
-      origins: SHARED_PAGE_ORIGINS,
-    });
+    await cookiePermissionRequest;
   } catch {
-    // The code can still be verified; handoffs remain URL-only without cookies.
+    // Permission state is re-read below and fails closed for cookie forwarding.
   }
   if (!isCurrentPairingOperation(revision, code)) return;
 
