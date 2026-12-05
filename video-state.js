@@ -2383,6 +2383,7 @@ function restoreSniffMetadata(saved, sniffedByFrame, mediaByFrame) {
     ].flatMap((url) => [
       urlPathKey(url),
       videoUrlIdentityKey(url, saved, frameId),
+      videoUrlLegacyIdentityKey(url, saved, frameId),
     ]));
     const times = restoreKeyedValues(
       entries.slice(0, MAX_MANIFESTS_PER_FRAME + MAX_MEDIA_SNIFFS_PER_FRAME),
