@@ -6924,6 +6924,36 @@ describe("warned tabs survive a worker restart", () => {
   });
 });
 
+test("manifest sniffing prunes untracked frame activity", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const tabId = 1764;
+  const listener = chrome._listeners["webRequest.onResponseStarted"];
+  const response = (url, timeStamp) => listener({
+    tabId,
+    frameId: 0,
+    url,
+    timeStamp,
+    statusCode: 200,
+    responseHeaders: [{
+      name: "content-type",
+      value: "application/vnd.apple.mpegurl",
+    }],
+  });
+
+  await response("https://cdn.example.com/activity/first.m3u8", 1_700_000_000_000);
+  const finds = bg._videoFinds.get(tabId);
+  const activity = bg._frameActivityForFinds(finds);
+  assert.ok(activity instanceof Map);
+  bg._noteFrameActivity(finds, 23, 1_700_000_000_100);
+  assert.equal(activity.has(23), true, "fixture contains an untracked activity entry");
+
+  await response("https://cdn.example.com/activity/second.m3u8", 1_700_000_000_200);
+
+  assert.equal(activity.has(23), false, "manifest sniffing prunes activity for frames with no tracked state");
+  assert.equal(activity.has(0), true, "the observed frame remains tracked");
+});
+
 describe("caption sniffing", () => {
   const sniff = (
     chrome, tabId, url, headers = [], frameId = 0, timeStamp = 1000, statusCode = 200,
