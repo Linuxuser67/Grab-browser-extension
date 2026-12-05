@@ -7,6 +7,7 @@ const {
   normalizeClosedShadowVideoReport,
   mergeClosedShadowVideoSnapshot,
   emptyVideoSnapshotRetirement,
+  normalizeClosedShadowVideoLifecycle,
 } = require("../content.js");
 
 const CHANNEL = "grab-video-response-sniffer-v1";
@@ -175,6 +176,33 @@ describe("closed Shadow DOM observer", () => {
     assert.deepEqual((await waitForReport(reports)).videos, []);
   });
 
+  test("retires one closed-root player while preserving another active player", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const root = new FakeElement().attachShadow({ mode: "closed" });
+    const paused = makeVideo("https://cdn.example.test/paused.mp4");
+    const active = makeVideo("https://cdn.example.test/active.mp4");
+    root.videos.push(paused, active);
+    root.dispatch("playing", paused);
+    root.dispatch("playing", active);
+    assert.equal((await waitForReport(reports)).videos.length, 2);
+
+    paused.paused = true;
+    root.dispatch("pause", paused);
+    const report = await waitForReport(reports);
+    assert.equal(report.videos.length, 1);
+    assert.equal(report.videos[0].src, active.src);
+    assert.equal(report.lifecycle, "pause");
+    assert.equal(report.lifecycleSource, paused.src);
+    assert.ok(Number.isFinite(report.lifecycleAt));
+  });
+
   test("discovers a closed-root video when its detached host is later connected", async () => {
     const page = createPage();
     const reports = [];
@@ -295,6 +323,57 @@ describe("closed Shadow DOM report validation and merge", () => {
     assert.equal(merged.length, 2);
     assert.strictEqual(merged[0], openVideo);
     assert.equal(merged[1].blobUrl, "blob:https://player.example/opaque");
+  });
+
+  test("closed-root lifecycle metadata accepts only known source identities", () => {
+    assert.deepEqual(
+      normalizeClosedShadowVideoLifecycle({
+        lifecycle: "pause",
+        lifecycleSource: "https://cdn.example.test/video.mp4?token=abc",
+        lifecycleAt: Date.now(),
+      }),
+      {
+        lifecycle: "pause",
+        source: "https://cdn.example.test/video.mp4?token=abc",
+        at: normalizeClosedShadowVideoLifecycle({
+          lifecycle: "pause",
+          lifecycleSource: "https://cdn.example.test/video.mp4?token=abc",
+          lifecycleAt: Date.now(),
+        }).at,
+      },
+    );
+    assert.equal(
+      normalizeClosedShadowVideoLifecycle({
+        lifecycle: "reset",
+        lifecycleSource: "blob:https://player.example/opaque",
+        lifecycleAt: Date.now(),
+      }).source,
+      "blob:https://player.example/opaque",
+    );
+    assert.equal(
+      normalizeClosedShadowVideoLifecycle({
+        lifecycle: "reset",
+        lifecycleSource: "https://user:secret@cdn.example.test/video.mp4",
+        lifecycleAt: Date.now(),
+      }),
+      null,
+    );
+    assert.equal(
+      normalizeClosedShadowVideoLifecycle({
+        lifecycle: "unknown",
+        lifecycleSource: "https://cdn.example.test/video.mp4",
+        lifecycleAt: Date.now(),
+      }),
+      null,
+    );
+    assert.equal(
+      normalizeClosedShadowVideoLifecycle({
+        lifecycle: "pause",
+        lifecycleSource: "file:///tmp/video.mp4",
+        lifecycleAt: Date.now(),
+      }),
+      null,
+    );
   });
 
   test("empty full-frame snapshots retire old entries but keep remaining active players", () => {
