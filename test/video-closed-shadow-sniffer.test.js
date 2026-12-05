@@ -230,10 +230,8 @@ describe("closed Shadow DOM observer", () => {
       observer.trigger([{ addedNodes: [video], removedNodes: [] }]);
     }
     page.postMessage({ channel: CHANNEL, type: "closed-shadow-snapshot-request" });
-    const detachedReport = await waitForReport(
-      reports,
-      (next) => next.videos.length === 0,
-    );
+    const detachedReport = reports.at(-1);
+    assert.ok(detachedReport, "the explicit snapshot request is answered synchronously");
     assert.deepEqual(detachedReport.videos, []);
 
     host.isConnected = true;
