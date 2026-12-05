@@ -7113,6 +7113,25 @@ test("frame eviction preserves active players and chooses the least recent inact
   assert.equal(finds.sniffTimesByFrame.has(2), true);
 });
 
+
+test("frame eviction follows recency even when the oldest frame still has a player", () => {
+  const bg = loadBackground(makeChrome());
+  const now = Date.now();
+  const activeVideo = {
+    src: "https://cdn.example.com/player.mp4",
+    blob: false,
+    loadStartedAt: now - 5_000,
+  };
+  const finds = {
+    frames: new Map([[1, [activeVideo]]]),
+    sniffTimesByFrame: new Map([[2, new Map([["recent", now - 100]])]]),
+  };
+
+  assert.equal(bg.evictOldestFrame(finds, 9), true);
+  assert.equal(finds.frames.has(1), false, "the older active frame is evicted by LRU");
+  assert.equal(finds.sniffTimesByFrame.has(2), true, "the newer inactive frame is retained");
+});
+
 test("tracked-frame pruning retains recently updated players before stale high-id frames", () => {
   const bg = loadBackground(makeChrome());
   const now = Date.now();
