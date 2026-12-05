@@ -232,6 +232,30 @@ describe("closed Shadow DOM observer", () => {
     assert.equal((await waitForReport(reports)).videos.length, 1);
   });
 
+  test("emptied retires the previous source when the element already has a replacement src", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/old.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    assert.equal((await waitForReport(reports)).videos[0].src, "https://cdn.example.test/old.mp4");
+
+    video.currentSrc = "";
+    video.src = "https://cdn.example.test/new.mp4";
+    video.paused = true;
+    root.dispatch("emptied", video);
+    const report = await waitForReport(reports);
+    assert.equal(report.lifecycle, "reset");
+    assert.equal(report.lifecycleSource, "https://cdn.example.test/old.mp4");
+  });
+
   test("removing one closed-root player retires its source while another remains active", async () => {
     const page = createPage();
     const reports = [];
