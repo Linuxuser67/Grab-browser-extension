@@ -6945,7 +6945,7 @@ test("manifest sniffing prunes untracked frame activity", async () => {
   const finds = bg._videoFinds.get(tabId);
   const activity = bg._frameActivityForFinds(finds);
   assert.ok(activity instanceof Map);
-  bg._noteFrameActivity(finds, 23, 1_700_000_000_100);
+  activity.set(23, 1_700_000_000_100);
   assert.equal(activity.has(23), true, "fixture contains an untracked activity entry");
 
   await response("https://cdn.example.com/activity/second.m3u8", 1_700_000_000_200);
