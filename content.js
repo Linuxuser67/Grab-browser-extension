@@ -135,6 +135,31 @@ function emptyVideoSnapshotRetirement(previousSources, currentVideos, lifecycle)
   };
 }
 
+function normalizeClosedShadowVideoLifecycle(message) {
+  if (
+    !message ||
+    !["pause", "ended", "reset"].includes(message.lifecycle) ||
+    typeof message.lifecycleSource !== "string" ||
+    message.lifecycleSource.length === 0 ||
+    message.lifecycleSource.length > 8192
+  ) return null;
+
+  try {
+    const source = new URL(message.lifecycleSource);
+    const validHttp = (source.protocol === "http:" || source.protocol === "https:") &&
+      source.hostname && !source.username && !source.password;
+    if (!validHttp && source.protocol !== "blob:") return null;
+    const at = Number.isFinite(message.lifecycleAt) &&
+      message.lifecycleAt >= 0 &&
+      message.lifecycleAt <= Date.now() + 60_000
+      ? message.lifecycleAt
+      : null;
+    return { lifecycle: message.lifecycle, source: source.href, at };
+  } catch {
+    return null;
+  }
+}
+
 function isBigEnough(video) {
   if ((video.videoWidth || 0) >= MIN_VIDEO_PX) return true;
   if ((video.videoHeight || 0) >= MIN_VIDEO_PX) return true;
@@ -462,7 +487,12 @@ if (
       message.type !== "closed-shadow-videos"
     ) return;
     closedShadowVideos = normalizeClosedShadowVideoReport(message.videos);
-    scheduleReport();
+    const lifecycle = normalizeClosedShadowVideoLifecycle(message);
+    scheduleReport(
+      lifecycle ? lifecycle.lifecycle : null,
+      lifecycle ? lifecycle.source : null,
+      lifecycle ? lifecycle.at : null,
+    );
   }
 
   function requestClosedShadowVideoSnapshot() {
@@ -741,5 +771,6 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeClosedShadowVideoReport,
     mergeClosedShadowVideoSnapshot,
     emptyVideoSnapshotRetirement,
+    normalizeClosedShadowVideoLifecycle,
   };
 }
