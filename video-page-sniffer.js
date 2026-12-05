@@ -457,10 +457,14 @@
       const incomingPriority = lifecyclePriority[lifecycle] || 0;
       const currentPriority = lifecyclePriority[pendingLifecycle] || 0;
       if (incomingPriority > currentPriority) {
+        const sourceIsAmbiguous =
+          pendingLifecycle !== null && pendingLifecycleSource !== source;
         pendingLifecycle = lifecycle;
-        pendingLifecycleSource = source;
-        pendingLifecycleAt = at;
-      } else if (incomingPriority === currentPriority && incomingPriority > 0) {
+        pendingLifecycleSource = sourceIsAmbiguous ? null : source;
+        pendingLifecycleAt = Number.isFinite(pendingLifecycleAt)
+          ? Math.min(pendingLifecycleAt, at)
+          : at;
+      } else if (incomingPriority > 0 && pendingLifecycle !== null) {
         if (pendingLifecycleSource !== source) pendingLifecycleSource = null;
         pendingLifecycleAt = Number.isFinite(pendingLifecycleAt)
           ? Math.min(pendingLifecycleAt, at)
