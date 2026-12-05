@@ -645,9 +645,19 @@ describe("size-wait interception", () => {
     await restarted.decidePending(id);
 
     assert.equal(
-      restartedChrome._calls.some(([name]) => name === "handoff" || name === "cancel"),
+      restartedChrome._calls.some(([name]) => name === "handoff"),
       false,
+      "a persisted claim must not cause another POST",
     );
+    assert.ok(
+      restartedChrome._calls.some(([name, downloadId]) => name === "cancel" && downloadId === id),
+      "recovery cancels the browser copy already accepted by Grab",
+    );
+    assert.ok(restartedChrome._calls.some(([name, downloadId]) => name === "removeFile" && downloadId === id));
+    assert.ok(
+      restartedChrome._calls.some(([name, query]) => name === "erase" && query.id === id),
+    );
+    assert.equal(restartedChrome._session.has(`claimedDownload:${id}`), false);
     assert.equal(restartedChrome._session.has(`pendingSize:${id}`), false);
   });
 
