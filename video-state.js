@@ -421,7 +421,9 @@ function rekeyAdaptiveQueryPath(finds, frameId, pathKey, oldIdentityForUrl) {
   ]));
   if (![...keyChanges].some(([oldKey, newKey]) => oldKey !== newKey)) return false;
 
-  const oldTimes = finds.sniffTimesByFrame.get(frameId) || new Map();
+  const oldTimes = finds.sniffTimesByFrame instanceof Map
+    ? finds.sniffTimesByFrame.get(frameId) || new Map()
+    : new Map();
   const rekeyMap = (map, combine) => {
     if (!(map instanceof Map)) return;
     const values = map.get(frameId);
@@ -998,7 +1000,10 @@ function validLifecycleTime(value, fallback = Date.now()) {
 }
 
 function retiredSequenceAt(finds, frameId, lifecycleAt) {
-  const cutoffTime = validLifecycleTime(lifecycleAt);
+  const now = Date.now();
+  const cutoffTime = Number.isFinite(lifecycleAt) && lifecycleAt >= 0
+    ? Math.min(lifecycleAt, now + 60_000)
+    : now;
   const sequences = sniffSequenceMapForFrame(finds, frameId);
   const times = sniffTimeMapForFrame(finds, frameId);
   if (!sequences || !times) return 0;
@@ -1039,6 +1044,7 @@ function removeFrameSniffsAtOrBefore(finds, frameId, sequence, preserveKeys = ne
   ];
   let changed = false;
   const removedKeys = new Set();
+  const removedMediaKeys = new Set();
   const keptKeys = new Set();
 
   for (const listMap of lists) {
@@ -1056,6 +1062,7 @@ function removeFrameSniffsAtOrBefore(finds, frameId, sequence, preserveKeys = ne
         keptKeys.add(key);
       } else {
         removedKeys.add(key);
+        if (listMap === finds.mediaByFrame) removedMediaKeys.add(key);
         changed = true;
       }
     }
@@ -1063,7 +1070,10 @@ function removeFrameSniffsAtOrBefore(finds, frameId, sequence, preserveKeys = ne
     else listMap.delete(frameId);
   }
 
-  for (const key of keptKeys) removedKeys.delete(key);
+  for (const key of keptKeys) {
+    removedKeys.delete(key);
+    removedMediaKeys.delete(key);
+  }
   if (sequences) {
     for (const key of removedKeys) {
       sequences.delete(key);
@@ -1074,24 +1084,70 @@ function removeFrameSniffsAtOrBefore(finds, frameId, sequence, preserveKeys = ne
   }
   if (times && times.size === 0) finds.sniffTimesByFrame.delete(frameId);
   if (firstSeen && firstSeen.size === 0) finds.sniffFirstSeenByFrame.delete(frameId);
-  const kinds = finds.kindsByFrame.get(frameId);
-  if (kinds) {
+  const kinds = finds.kindsByFrame instanceof Map
+    ? finds.kindsByFrame.get(frameId)
+    : null;
+  if (kinds instanceof Map) {
     for (const key of removedKeys) {
       const stillPresent =
-        (finds.sniffedByFrame.get(frameId) || []).some((url) => videoUrlIdentityKey(url, finds, frameId) === key) ||
-        (finds.mediaByFrame.get(frameId) || []).some((url) => videoUrlIdentityKey(url, finds, frameId) === key);
+        (finds.sniffedByFrame instanceof Map ? finds.sniffedByFrame.get(frameId) || [] : [])
+          .some((url) => videoUrlIdentityKey(url, finds, frameId) === key) ||
+        (finds.mediaByFrame instanceof Map ? finds.mediaByFrame.get(frameId) || [] : [])
+          .some((url) => videoUrlIdentityKey(url, finds, frameId) === key);
       if (!stillPresent) kinds.delete(key);
     }
     if (kinds.size === 0) finds.kindsByFrame.delete(frameId);
+  }
+
+  // A complete-media fallback is meaningful only while its source remains in
+  // the frame's media observations. Remove dependent URLs and size metadata as
+  // part of the same retirement operation.
+  const wholeMediaByFrame = finds.wholeMediaByFrame instanceof Map
+    ? finds.wholeMediaByFrame
+    : null;
+  const wholeMediaUrls = wholeMediaByFrame && wholeMediaByFrame.get(frameId);
+  let retainedWholeMediaUrls = Array.isArray(wholeMediaUrls) ? wholeMediaUrls : [];
+  if (retainedWholeMediaUrls.length > 0 && removedMediaKeys.size > 0) {
+    retainedWholeMediaUrls = retainedWholeMediaUrls.filter((url) =>
+      !removedMediaKeys.has(videoUrlIdentityKey(url, finds, frameId)));
+    if (retainedWholeMediaUrls.length !== wholeMediaUrls.length) changed = true;
+    if (retainedWholeMediaUrls.length > 0) {
+      wholeMediaByFrame.set(frameId, retainedWholeMediaUrls);
+    } else {
+      wholeMediaByFrame.delete(frameId);
+    }
+  }
+
+  const mediaSizesByFrame = finds.mediaSizesByFrame instanceof Map
+    ? finds.mediaSizesByFrame
+    : null;
+  const mediaSizes = mediaSizesByFrame && mediaSizesByFrame.get(frameId);
+  if (mediaSizes instanceof Map) {
+    const availableSizeKeys = new Set();
+    for (const url of retainedWholeMediaUrls) {
+      availableSizeKeys.add(videoUrlIdentityKey(url, finds, frameId));
+      availableSizeKeys.add(urlPathKey(url));
+    }
+    for (const key of mediaSizes.keys()) {
+      if (!availableSizeKeys.has(key)) {
+        mediaSizes.delete(key);
+        changed = true;
+      }
+    }
+    if (mediaSizes.size === 0) mediaSizesByFrame.delete(frameId);
   }
   return changed;
 }
 
 function hasManifestSniffedAfter(finds, frameId, sequence) {
-  const urls = finds.sniffedByFrame.get(frameId) || [];
+  pruneExpiredAdaptiveQueryMarkers(finds, frameId);
+  const urls = finds.sniffedByFrame instanceof Map
+    ? finds.sniffedByFrame.get(frameId) || []
+    : [];
   const sequences = sniffSequenceMapForFrame(finds, frameId);
   if (!sequences) return false;
-  return urls.some((url) => (sequences.get(videoUrlIdentityKey(url, finds, frameId)) || 0) > sequence);
+  return urls.some((url) =>
+    (sequences.get(videoUrlIdentityKey(url, finds, frameId)) || 0) > sequence);
 }
 
 function pruneExpiredRetiredFrames(finds, now = Date.now()) {
