@@ -375,20 +375,7 @@ function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
       const identity = videoUrlIdentityKeyFromParsed(candidateUrl);
       const frameIdentity = videoUrlIdentityKeyFromParsed(candidateUrl, finds, frameId);
       const seenAt = times.get(identity) ?? times.get(frameIdentity);
-      let legacySeenAtByName = null;
-
-      // Older snapshots may key one-parameter observations by the path after
-      // the varying name was omitted. Resolve those rare keys before the main
-      // parameter loop, without reparsing the candidate URL there.
-      if (seenAt === undefined) {
-        legacySeenAtByName = new Map();
-        for (const name of candidateSignatures.keys()) {
-          const legacyIdentity = videoUrlIdentityKeyFromParsed(candidateUrl, null, null, name);
-          const legacySeenAt = times.get(legacyIdentity);
-          if (legacySeenAt !== undefined) legacySeenAtByName.set(name, legacySeenAt);
-        }
-      }
-      candidates.push({ signatures: candidateSignatures, seenAt, legacySeenAtByName });
+      candidates.push({ signatures: candidateSignatures, seenAt });
     }
   }
 
@@ -404,7 +391,7 @@ function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
     for (const candidate of candidates) {
       const candidateSignature = candidate.signatures.get(name);
       if (candidateSignature === undefined) continue;
-      const seenAt = candidate.seenAt ?? candidate.legacySeenAtByName?.get(name);
+      const seenAt = candidate.seenAt;
       if (
         !Number.isFinite(seenAt) ||
         seenAt < eventTime - ADAPTIVE_QUERY_VARIANT_WINDOW_MS ||
@@ -515,7 +502,7 @@ function pruneExpiredAdaptiveQueryMarkers(finds, frameId, now = Date.now()) {
       finds,
       frameId,
       pathKey,
-      (url) => videoUrlIdentityKey(url, null, null, null, previouslyRotatingNames),
+      (url) => videoUrlIdentityKey(url, null, null, previouslyRotatingNames),
     );
     changed = true;
     if (parameters.size === 0) paths.delete(pathKey);
@@ -536,7 +523,7 @@ function collapseAdaptiveQueryPath(finds, frameId, pathKey, newlyRotatingNames) 
     finds,
     frameId,
     pathKey,
-    (url) => videoUrlIdentityKey(url, null, null, null, previousNames),
+    (url) => videoUrlIdentityKey(url, null, null, previousNames),
   );
 }
 
@@ -544,9 +531,7 @@ function videoUrlIdentityKeyFromParsed(
   parsed,
   finds = null,
   frameId = null,
-  ignoredParameterName = null,
   additionallyIgnoredNames = null,
-  canonicalizeQuery = true,
 ) {
   const pathKey = parsed.origin + parsed.pathname;
   const paths = finds && finds.rotatingQueryParamsByFrame instanceof Map
@@ -560,7 +545,7 @@ function videoUrlIdentityKeyFromParsed(
       if (Number.isFinite(expiresAt) && expiresAt > now) rotatingNames.add(name);
     }
   }
-  const normalizePlaylistQuery = canonicalizeQuery && isHlsPlaylistUrl(null, parsed);
+  const normalizePlaylistQuery = isHlsPlaylistUrl(null, parsed);
   const retainedParameters = parsed.search
     .slice(1)
     .split("&")
@@ -574,8 +559,7 @@ function videoUrlIdentityKeyFromParsed(
       } catch {
         return true;
       }
-      return name !== ignoredParameterName &&
-        !(additionallyIgnoredNames instanceof Set && additionallyIgnoredNames.has(name)) &&
+      return !(additionallyIgnoredNames instanceof Set && additionallyIgnoredNames.has(name)) &&
         !AUTH_QUERY_PARAMETER_NAME.test(name) &&
         !rotatingNames.has(name);
     });
@@ -584,28 +568,12 @@ function videoUrlIdentityKeyFromParsed(
   return pathKey + (query ? `?${query}` : "");
 }
 
-function videoUrlLegacyIdentityKey(url, finds = null, frameId = null) {
+function videoUrlIdentityKey(url, finds = null, frameId = null, additionallyIgnoredNames = null) {
   try {
     return videoUrlIdentityKeyFromParsed(
       new URL(url),
       finds,
       frameId,
-      null,
-      null,
-      false,
-    );
-  } catch {
-    return url;
-  }
-}
-
-function videoUrlIdentityKey(url, finds = null, frameId = null, ignoredParameterName = null, additionallyIgnoredNames = null) {
-  try {
-    return videoUrlIdentityKeyFromParsed(
-      new URL(url),
-      finds,
-      frameId,
-      ignoredParameterName,
       additionallyIgnoredNames,
     );
   } catch {
@@ -1763,7 +1731,7 @@ function snapshotCaptionEntries(_frameId, entries) {
   return newestCaptionEntries(entries, MAX_CAPTIONS_PER_FRAME);
 }
 
-function snapshotVideoFindsV2(finds) {
+function snapshotExpandedVideoFinds(finds) {
   const videoSnapshot = snapshotFrameMap(finds.frames, snapshotVideoEntries, MAX_VIDEO_ITEMS);
   const sniffedSnapshot = snapshotFrameMap(
     finds.sniffedByFrame,
@@ -1790,7 +1758,6 @@ function snapshotVideoFindsV2(finds) {
   );
 
   return {
-    version: 2,
     frames: videoSnapshot.frames,
     sniffedFrames: sniffedSnapshot.frames,
     mediaFrames: mediaSnapshot.frames,
@@ -1848,14 +1815,7 @@ function compactVideoObservations(snapshot, finds) {
 
   const find = (frameId, key) => {
     const records = byFrame.get(frameId);
-    if (!records) return null;
-    const direct = records.get(key);
-    if (direct) return direct;
-    // Path-only keys can exist in older in-memory state after an upgrade.
-    for (const record of records.values()) {
-      if (urlPathKey(record[0]) === key) return record;
-    }
-    return null;
+    return records ? records.get(key) || null : null;
   };
   const attach = (pairs, index, valid) => {
     for (const [frameId, entries] of pairs) {
@@ -2109,28 +2069,27 @@ function snapshotVideoFinds(finds) {
   for (const frameId of trackedFrameIds(finds)) {
     pruneExpiredAdaptiveQueryMarkers(finds, frameId);
   }
-  const legacy = snapshotVideoFindsV2(finds);
+  const expanded = snapshotExpandedVideoFinds(finds);
   const snapshot = {
     version: 3,
-    frames: legacy.frames,
-    observations: compactVideoObservations(legacy, finds),
-    captions: legacy.captionsFrames,
-    sniffSequence: legacy.sniffSequence,
-    retiredFrames: legacy.retiredFrames,
+    frames: expanded.frames,
+    observations: compactVideoObservations(expanded, finds),
+    captions: expanded.captionsFrames,
+    sniffSequence: expanded.sniffSequence,
+    retiredFrames: expanded.retiredFrames,
     rotatingQueryParams: snapshotRotatingQueryParams(finds),
-    title: legacy.title,
+    title: expanded.title,
     savedAt: Date.now(),
   };
   return fitVideoStateSnapshot(snapshot);
 }
 
-/// Expand and validate v3 observations into the v2 in-memory representation.
-/// The existing restore pipeline then applies its established per-frame,
-/// per-item, URL and metadata validation before publishing state.
+/// Expand v3 observations into the internal frame-map shape used by restore.
+/// The existing restore pipeline then applies its per-frame, per-item, URL,
+/// and metadata validation before publishing state.
 function expandCompactVideoSnapshot(saved) {
   const expanded = {
     ...saved,
-    version: 2,
     rotatingQueryParamsByFrame: restoreRotatingQueryParams(saved.rotatingQueryParams),
     sniffedFrames: [],
     mediaFrames: [],
@@ -2306,12 +2265,7 @@ function rekeyRestoredVideoMetadata(map, urlsForFrame, finds) {
     const urls = urlsForFrame(frameId);
     const migrated = new Map();
     for (const [key, value] of values) {
-      let url = urls.find((candidate) =>
-        urlPathKey(candidate) === key || videoUrlIdentityKey(candidate, finds, frameId) === key);
-      if (!url) {
-        url = urls.find((candidate) =>
-          videoUrlLegacyIdentityKey(candidate, finds, frameId) === key);
-      }
+      const url = urls.find((candidate) => videoUrlIdentityKey(candidate, finds, frameId) === key);
       migrated.set(url ? videoUrlIdentityKey(url, finds, frameId) : key, value);
     }
     map.set(frameId, migrated);
@@ -2459,8 +2413,7 @@ function restoreSniffMaps(saved) {
   };
 }
 
-/// Restore sequence numbers and lifecycle timestamps, including the legacy
-/// fallback for v2 snapshots that stored URLs without observation metadata.
+/// Restore sequence numbers and lifecycle timestamps from compact observations.
 function restoreSniffMetadata(saved, sniffedByFrame, mediaByFrame) {
   let sniffSequence =
     Number.isSafeInteger(saved.sniffSequence) && saved.sniffSequence >= 0
@@ -2478,25 +2431,6 @@ function restoreSniffMetadata(saved, sniffedByFrame, mediaByFrame) {
     return sequences.size ? sequences : null;
   });
 
-  // Older v2 snapshots only stored URL arrays. Give those observations
-  // stable sequence numbers so subsequent sniffs always compare newer.
-  // Process manifests first, then media, preserving the legacy sequence order.
-  for (const frames of [sniffedByFrame, mediaByFrame]) {
-    for (const [frameId, urls] of frames) {
-      let sequences = sniffSequencesByFrame.get(frameId);
-      if (!sequences) {
-        sequences = new Map();
-        sniffSequencesByFrame.set(frameId, sequences);
-      }
-      for (const url of urls) {
-        const key = videoUrlIdentityKey(url, saved, frameId);
-        if (!sequences.has(key) && !sequences.has(urlPathKey(url))) {
-          sequences.set(key, ++sniffSequence);
-        }
-      }
-    }
-  }
-
   const sniffTimesByFrame = restoreFrameMap(saved, "sniffTimes", (frameId, entries) => {
     const times = restoreKeyedValues(
       entries.slice(0, MAX_MANIFESTS_PER_FRAME + MAX_MEDIA_SNIFFS_PER_FRAME),
@@ -2505,28 +2439,11 @@ function restoreSniffMetadata(saved, sniffedByFrame, mediaByFrame) {
     );
     return times.size ? times : null;
   });
-  // Older v2 snapshots have no observation times. Treat those sniffed
-  // entries as older than future lifecycle events.
-  for (const [frameId, sequences] of sniffSequencesByFrame) {
-    let times = sniffTimesByFrame.get(frameId);
-    if (!times) {
-      times = new Map();
-      sniffTimesByFrame.set(frameId, times);
-    }
-    for (const key of sequences.keys()) {
-      if (!times.has(key)) times.set(key, 0);
-    }
-  }
-
   const sniffFirstSeenByFrame = restoreFrameMap(saved, "sniffFirstSeen", (frameId, entries) => {
     const available = new Set([
       ...(sniffedByFrame.get(frameId) || []),
       ...(mediaByFrame.get(frameId) || []),
-    ].flatMap((url) => [
-      urlPathKey(url),
-      videoUrlIdentityKey(url, saved, frameId),
-      videoUrlLegacyIdentityKey(url, saved, frameId),
-    ]));
+    ].map((url) => videoUrlIdentityKey(url, saved, frameId)));
     const times = restoreKeyedValues(
       entries.slice(0, MAX_MANIFESTS_PER_FRAME + MAX_MEDIA_SNIFFS_PER_FRAME),
       MAX_MANIFESTS_PER_FRAME + MAX_MEDIA_SNIFFS_PER_FRAME,
@@ -2561,27 +2478,6 @@ function restoreRetiredFrames(saved, sniffSequence) {
         : 0,
       previousVideos: normalizeVideoReport(pair[1].previousVideos),
       expired: pair[1].expired === true,
-    });
-  }
-  // PR #86 snapshots stored pausedFrames as [frameId, blobUrl]. Convert
-  // them to a retirement marker at the newest restored observation.
-  for (const pair of Array.isArray(saved.pausedFrames) ? saved.pausedFrames : []) {
-    if (
-      !Array.isArray(pair) ||
-      pair.length !== 2 ||
-      !Number.isInteger(pair[0]) ||
-      pair[0] < 0 ||
-      validBlobUrl(pair[1]) === null ||
-      retiredFrames.size >= MAX_VIDEO_FRAMES ||
-      retiredFrames.has(pair[0])
-    ) continue;
-    retiredFrames.set(pair[0], {
-      source: pair[1],
-      retiredAtSeq: sniffSequence,
-      retiredAt: Date.now(),
-      videoCount: 1,
-      previousVideos: [],
-      expired: false,
     });
   }
   return retiredFrames;
@@ -2631,25 +2527,22 @@ async function restoreVideoFinds(tabId) {
       const result = await chrome.storage.session.get(key);
       if (restoredVideoFinds.has(tabId)) return;
       const rawSaved = result && result[key];
-      const saved = rawSaved && typeof rawSaved === "object" && rawSaved.version === 3
-        ? expandCompactVideoSnapshot(rawSaved)
-        : rawSaved;
-      if (saved && typeof saved === "object" && saved.version === 2) {
-        const frames = restoreSavedVideoFrames(selectSavedFrames(saved));
-        const sniffMaps = restoreSniffMaps(saved);
-        const sniffMetadata = restoreSniffMetadata(
-          saved,
-          sniffMaps.sniffedByFrame,
-          sniffMaps.mediaByFrame,
-        );
-        const retiredFrames = restoreRetiredFrames(saved, sniffMetadata.sniffSequence);
-        publishRestoredVideoFinds(tabId, saved, {
-          frames,
-          ...sniffMaps,
-          ...sniffMetadata,
-          retiredFrames,
-        });
-      }
+      if (!rawSaved || typeof rawSaved !== "object" || rawSaved.version !== 3) return;
+      const saved = expandCompactVideoSnapshot(rawSaved);
+      const frames = restoreSavedVideoFrames(selectSavedFrames(saved));
+      const sniffMaps = restoreSniffMaps(saved);
+      const sniffMetadata = restoreSniffMetadata(
+        saved,
+        sniffMaps.sniffedByFrame,
+        sniffMaps.mediaByFrame,
+      );
+      const retiredFrames = restoreRetiredFrames(saved, sniffMetadata.sniffSequence);
+      publishRestoredVideoFinds(tabId, saved, {
+        frames,
+        ...sniffMaps,
+        ...sniffMetadata,
+        retiredFrames,
+      });
     } catch {
       // Session storage may be unavailable; fresh reports can still recover.
     } finally {
