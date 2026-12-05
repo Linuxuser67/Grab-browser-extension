@@ -4582,6 +4582,56 @@ describe("review hardening (1.5.8)", () => {
     assert.match(ctx.cookieWarning, /optional Cookies permission/);
   });
 
+  test("status checks coalesce, cache briefly, and support forced verification", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalNow = Date.now;
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const secret = chrome._local.pairingCode;
+    const requested = [];
+    let releaseHello;
+    let helloReleased = false;
+    const helloGate = new Promise((resolve) => {
+      releaseHello = resolve;
+    });
+    let now = originalNow();
+    Date.now = () => now;
+    globalThis.fetch = async (url, options = {}) => {
+      requested.push(url);
+      await helloGate;
+      return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
+    };
+
+    try {
+      const first = bg.grabStatus();
+      const second = bg.grabStatus();
+      for (let attempt = 0; attempt < 20 && requested.length === 0; attempt += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(requested.length, 1, "concurrent status checks share one handshake");
+      releaseHello();
+      helloReleased = true;
+
+      assert.deepEqual(await Promise.all([first, second]), [
+        { state: "verified" },
+        { state: "verified" },
+      ]);
+      await bg.grabStatus();
+      assert.equal(requested.length, 1, "polls within the cache window reuse status");
+
+      await bg.grabStatus({ force: true });
+      assert.equal(requested.length, 2, "explicit verification bypasses the cache");
+
+      now += 15_001;
+      await bg.grabStatus();
+      assert.equal(requested.length, 3, "expired status is probed again");
+    } finally {
+      if (!helloReleased) releaseHello();
+      Date.now = originalNow;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("popup status separates app reachability from pairing verification", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
@@ -4600,7 +4650,7 @@ describe("review hardening (1.5.8)", () => {
     const ask = (sender = optionsSender) =>
       new Promise((resolve) => {
         const kept = chrome._listeners["runtime.onMessage"](
-          { type: "grab-status" },
+          { type: "grab-status", force: true },
           sender,
           resolve,
         );
