@@ -120,6 +120,53 @@ async function waitForReport(reports, predicate = () => true, timeoutMs = 1000) 
 }
 
 describe("closed Shadow DOM observer", () => {
+  test("observes the document only after the first closed root is registered", () => {
+    const page = createPage();
+    installClosedShadowVideoSniffer(page);
+    assert.equal(page.document.observers.length, 0, "ordinary pages have no closed-root document observer");
+
+    new page.Element().attachShadow({ mode: "closed" });
+    assert.equal(page.document.observers.length, 1, "the first closed root enables host-connectivity tracking");
+
+    page.postMessage({ channel: CHANNEL, type: "disable" });
+    assert.equal(page.document.observers.length, 0, "disable disconnects the lazy observer");
+
+    page.postMessage({ channel: CHANNEL, type: "enable" });
+    assert.equal(page.document.observers.length, 1, "enable reconnects it while closed roots remain");
+  });
+
+  test("evicts empty and disconnected roots before a root containing a video", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+
+    const playerRoot = new page.Element().attachShadow({ mode: "closed" });
+    const player = makeVideo("https://cdn.example.test/retained-player.mp4");
+    playerRoot.videos.push(player);
+    playerRoot.dispatch("playing", player);
+    await waitForReport(reports, (report) =>
+      report.videos.some((video) => video.src === player.src)
+    );
+
+    for (let index = 0; index < 127; index += 1) {
+      new page.Element().attachShadow({ mode: "closed" });
+    }
+    new page.Element().attachShadow({ mode: "closed" });
+
+    const report = await waitForReport(reports, (next) =>
+      next.videos.some((video) => video.src === player.src)
+    );
+    assert.ok(
+      report.videos.some((video) => video.src === player.src),
+      "the active player's root survives the 128-root cap",
+    );
+  });
+
   test("reports active closed-root direct and blob videos but ignores open roots", async () => {
     const page = createPage();
     const reports = [];
