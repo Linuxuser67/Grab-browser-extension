@@ -7094,6 +7094,47 @@ describe("caption sniffing", () => {
   });
 });
 
+
+test("frame eviction preserves active players and chooses the least recent inactive frame", () => {
+  const bg = loadBackground(makeChrome());
+  const now = Date.now();
+  const activeVideo = { src: "https://cdn.example.com/player.mp4", blob: false };
+  const finds = {
+    frames: new Map([[1, [activeVideo]]]),
+    sniffTimesByFrame: new Map([
+      [2, new Map([["recent", now - 100]])],
+      [3, new Map([["stale", now - 5_000]])],
+    ]),
+  };
+
+  assert.equal(bg.evictOldestFrame(finds, 9), true);
+  assert.deepEqual(finds.frames.get(1), [activeVideo]);
+  assert.equal(finds.sniffTimesByFrame.has(3), false);
+  assert.equal(finds.sniffTimesByFrame.has(2), true);
+});
+
+test("tracked-frame pruning retains active players before stale high-id frames", () => {
+  const bg = loadBackground(makeChrome());
+  const now = Date.now();
+  const activeVideo = { src: "https://cdn.example.com/player.mp4", blob: false };
+  const frames = new Map([[0, []], [1, [activeVideo]]]);
+  const timesByFrame = new Map();
+
+  for (let frameId = 2; frameId <= bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    frames.set(frameId, []);
+    timesByFrame.set(frameId, new Map([["observed", now - frameId * 1_000]]));
+  }
+  frames.set(200, []);
+  timesByFrame.set(200, new Map([["observed", now - 100_000]]));
+  const finds = { frames, sniffTimesByFrame: timesByFrame };
+
+  bg.pruneTrackedFrames(finds);
+
+  assert.equal(finds.frames.size, bg.MAX_VIDEO_FRAMES);
+  assert.deepEqual(finds.frames.get(1), [activeVideo]);
+  assert.equal(finds.frames.has(200), false);
+});
+
 test("video lifecycle values are allowlisted", () => {
   const bg = loadBackground(makeChrome());
   assert.equal(bg.normalizeVideoLifecycle("pause"), "pause");
