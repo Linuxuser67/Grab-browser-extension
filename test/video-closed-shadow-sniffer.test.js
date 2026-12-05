@@ -232,6 +232,36 @@ describe("closed Shadow DOM observer", () => {
     assert.equal((await waitForReport(reports)).videos.length, 1);
   });
 
+  test("removing one closed-root player retires its source while another remains active", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const removedRoot = new page.Element().attachShadow({ mode: "closed" });
+    const activeRoot = new page.Element().attachShadow({ mode: "closed" });
+    const removed = makeVideo("https://cdn.example.test/removed.mp4");
+    const active = makeVideo("https://cdn.example.test/active.mp4");
+    removedRoot.videos.push(removed);
+    activeRoot.videos.push(active);
+    removedRoot.dispatch("playing", removed);
+    activeRoot.dispatch("playing", active);
+    assert.equal((await waitForReport(reports)).videos.length, 2);
+
+    removedRoot.videos.splice(0, 1);
+    for (const observer of removedRoot.observers) {
+      observer.trigger([{ addedNodes: [], removedNodes: [removed] }]);
+    }
+    const report = await waitForReport(reports);
+    assert.equal(report.videos.length, 1);
+    assert.equal(report.videos[0].src, active.src);
+    assert.equal(report.lifecycle, "reset");
+    assert.equal(report.lifecycleSource, removed.src);
+  });
+
   test("reconnected hosts retain their closed-root observer", async () => {
     const page = createPage();
     const reports = [];
