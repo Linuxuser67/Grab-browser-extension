@@ -34,6 +34,93 @@ function isBlobVideo(video) {
   return typeof s === "string" && s.startsWith("blob:");
 }
 
+const MAX_CLOSED_SHADOW_VIDEO_ITEMS = 50;
+const CLOSED_SHADOW_VIDEO_ID_MIN = 900_000_000;
+const CLOSED_SHADOW_VIDEO_ID_MAX = 999_999_999;
+const CLOSED_SHADOW_VIDEO_CHANNEL = "grab-video-response-sniffer-v1";
+
+function normalizeClosedShadowVideoReport(rawVideos) {
+  if (!Array.isArray(rawVideos)) return [];
+  const out = [];
+  const seen = new Set();
+
+  for (const raw of rawVideos.slice(0, MAX_CLOSED_SHADOW_VIDEO_ITEMS)) {
+    if (!raw || typeof raw !== "object") continue;
+    let src = null;
+    if (typeof raw.src === "string" && raw.src.length > 0 && raw.src.length <= 8192) {
+      try {
+        const parsed = new URL(raw.src);
+        if (
+          (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+          parsed.hostname &&
+          !parsed.username &&
+          !parsed.password
+        ) src = parsed.href;
+      } catch {
+        // Page-originated source URLs are untrusted.
+      }
+    }
+
+    let blobUrl = null;
+    if (raw.blob === true && typeof raw.blobUrl === "string" &&
+        raw.blobUrl.length > 5 && raw.blobUrl.length <= 8192) {
+      try {
+        const parsed = new URL(raw.blobUrl);
+        if (parsed.protocol === "blob:") blobUrl = parsed.href;
+      } catch {
+        // Invalid blob identities are discarded.
+      }
+    }
+    if (!src && !blobUrl) continue;
+
+    const identity = src || blobUrl;
+    if (seen.has(identity)) continue;
+    if (
+      !Number.isSafeInteger(raw.elementId) ||
+      raw.elementId < CLOSED_SHADOW_VIDEO_ID_MIN ||
+      raw.elementId > CLOSED_SHADOW_VIDEO_ID_MAX
+    ) continue;
+    seen.add(identity);
+
+    const item = { src, blob: !src && blobUrl !== null };
+    if (blobUrl) item.blobUrl = blobUrl;
+    if (Number.isFinite(raw.height) && raw.height > 0) item.height = raw.height;
+    if (typeof raw.title === "string" && raw.title.trim()) {
+      item.title = raw.title.replace(/\s+/g, " ").trim().slice(0, 512);
+    }
+    item.elementId = raw.elementId;
+    if (
+      Number.isFinite(raw.loadStartedAt) &&
+      raw.loadStartedAt >= 0 &&
+      raw.loadStartedAt <= Date.now() + 60_000
+    ) item.loadStartedAt = raw.loadStartedAt;
+    out.push(item);
+  }
+
+  return out;
+}
+
+/// Merge the separately observed closed roots into the complete content-script
+/// snapshot. The existing DOM/open-root observation owns duplicate source URLs.
+function mergeClosedShadowVideoSnapshot(openVideos, closedVideos) {
+  const merged = [];
+  const seen = new Set();
+  for (const video of [
+    ...(Array.isArray(openVideos) ? openVideos : []),
+    ...(Array.isArray(closedVideos) ? closedVideos : []),
+  ]) {
+    if (!video || typeof video !== "object") continue;
+    const identity = typeof video.src === "string" && video.src
+      ? video.src
+      : (video.blob === true && typeof video.blobUrl === "string" ? video.blobUrl : null);
+    if (!identity || seen.has(identity)) continue;
+    seen.add(identity);
+    merged.push(video);
+    if (merged.length >= MAX_CLOSED_SHADOW_VIDEO_ITEMS) break;
+  }
+  return merged;
+}
+
 function isBigEnough(video) {
   if ((video.videoWidth || 0) >= MIN_VIDEO_PX) return true;
   if ((video.videoHeight || 0) >= MIN_VIDEO_PX) return true;
@@ -222,6 +309,8 @@ if (
   const videoLoadStartedAt = new WeakMap();
   let nextVideoId = 0;
   const frameLifecyclePriority = { pause: 1, ended: 2, reset: 3 };
+  let closedShadowVideos = [];
+  const closedShadowWindow = document.defaultView;
 
   function currentVideoSource(video) {
     const direct = usableVideoSrc(video);
@@ -275,6 +364,7 @@ if (
       videoReportMetadata,
       deep ? null : knownShadowRoots(),
     );
+    const videosWithClosedRoots = mergeClosedShadowVideoSnapshot(videos, closedShadowVideos);
     const title = pageVideoTitle(document);
     const mergedLifecycle = mergeFrameLifecycle(
       {
@@ -296,12 +386,12 @@ if (
     const replaceFrame = lifecycle !== null;
     // The title is part of the snapshot: an SPA can change it with no new
     // video, and the menu labels must follow.
-    const snapshot = JSON.stringify([videos, title]);
+    const snapshot = JSON.stringify([videosWithClosedRoots, title]);
     if (snapshot === lastSent && !replaceFrame) return;
     lastSent = snapshot;
     const message = {
       type: "grab-videos-detected",
-      videos,
+      videos: videosWithClosedRoots,
       title,
       replaceFrame,
     };
@@ -330,6 +420,36 @@ if (
     pendingFrameLifecycleAt = mergedLifecycle.at;
     if (timer) clearTimeout(timer);
     timer = setTimeout(report, 400);
+  }
+
+  function onClosedShadowVideoSnapshot(event) {
+    const message = event && event.data;
+    if (
+      !closedShadowWindow ||
+      event.source !== closedShadowWindow ||
+      !message ||
+      message.channel !== CLOSED_SHADOW_VIDEO_CHANNEL ||
+      message.type !== "closed-shadow-videos"
+    ) return;
+    closedShadowVideos = normalizeClosedShadowVideoReport(message.videos);
+    scheduleReport();
+  }
+
+  function requestClosedShadowVideoSnapshot() {
+    if (!closedShadowWindow || typeof closedShadowWindow.postMessage !== "function") return;
+    try {
+      closedShadowWindow.postMessage({
+        channel: CLOSED_SHADOW_VIDEO_CHANNEL,
+        type: "closed-shadow-snapshot-request",
+      }, "*");
+    } catch {
+      // Closed-shadow observation is supplementary; the regular DOM detector remains active.
+    }
+  }
+
+  if (closedShadowWindow && typeof closedShadowWindow.addEventListener === "function") {
+    closedShadowWindow.addEventListener("message", onClosedShadowVideoSnapshot);
+    requestClosedShadowVideoSnapshot();
   }
 
   function onPlay(e) {
@@ -570,6 +690,7 @@ if (
     // tabs to report again after a restart or a tab switch.
     if (msg && msg.type === "grab-rescan") {
       lastSent = "";
+      requestClosedShadowVideoSnapshot();
       // The worker only rescans after a new playlist path or a worker restart:
       // look for shadow roots that mounted since the last deep walk.
       report({ deep: true });
@@ -581,5 +702,13 @@ if (
 
 // Test hook for node:test.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { collectVideos, usableVideoSrc, MIN_VIDEO_PX, pageVideoTitle, isActiveVideo };
+  module.exports = {
+    collectVideos,
+    usableVideoSrc,
+    MIN_VIDEO_PX,
+    pageVideoTitle,
+    isActiveVideo,
+    normalizeClosedShadowVideoReport,
+    mergeClosedShadowVideoSnapshot,
+  };
 }
