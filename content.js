@@ -136,24 +136,26 @@ function emptyVideoSnapshotRetirement(previousSources, currentVideos, lifecycle)
 }
 
 function normalizeClosedShadowVideoLifecycle(message) {
-  if (
-    !message ||
-    !["pause", "ended", "reset"].includes(message.lifecycle) ||
-    typeof message.lifecycleSource !== "string" ||
-    message.lifecycleSource.length === 0 ||
-    message.lifecycleSource.length > 8192
-  ) return null;
+  if (!message || !["pause", "ended", "reset"].includes(message.lifecycle)) return null;
+  const at = Number.isFinite(message.lifecycleAt) &&
+    message.lifecycleAt >= 0 &&
+    message.lifecycleAt <= Date.now() + 60_000
+    ? message.lifecycleAt
+    : null;
+  if (at === null) return null;
+
+  if (message.lifecycleSource == null) {
+    return { lifecycle: message.lifecycle, source: null, at };
+  }
+  if (typeof message.lifecycleSource !== "string" ||
+      message.lifecycleSource.length === 0 ||
+      message.lifecycleSource.length > 8192) return null;
 
   try {
     const source = new URL(message.lifecycleSource);
     const validHttp = (source.protocol === "http:" || source.protocol === "https:") &&
       source.hostname && !source.username && !source.password;
     if (!validHttp && source.protocol !== "blob:") return null;
-    const at = Number.isFinite(message.lifecycleAt) &&
-      message.lifecycleAt >= 0 &&
-      message.lifecycleAt <= Date.now() + 60_000
-      ? message.lifecycleAt
-      : null;
     return { lifecycle: message.lifecycle, source: source.href, at };
   } catch {
     return null;
