@@ -7135,6 +7135,50 @@ test("tracked-frame pruning retains active players before stale high-id frames",
   assert.equal(finds.frames.has(200), false);
 });
 
+
+test("video reports stay within the frame budget when every existing frame is active", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
+  const tabId = 733;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
+
+  for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: `https://cdn.example.com/frame-${frameId}.mp4`,
+          blob: false,
+        }],
+      },
+      sender(frameId),
+    );
+  }
+
+  const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+  await listener(
+    {
+      type: "grab-videos-detected",
+      videos: [{
+        src: `https://cdn.example.com/frame-${newcomerFrame}.mp4`,
+        blob: false,
+      }],
+    },
+    sender(newcomerFrame),
+  );
+
+  const findings = bg._videoFinds.get(tabId);
+  assert.equal(findings.frames.size, bg.MAX_VIDEO_FRAMES);
+  assert.equal(findings.frames.has(newcomerFrame), false);
+  for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    assert.equal(findings.frames.has(frameId), true, `active frame ${frameId} remains tracked`);
+  }
+});
+
 test("video lifecycle values are allowlisted", () => {
   const bg = loadBackground(makeChrome());
   assert.equal(bg.normalizeVideoLifecycle("pause"), "pause");
