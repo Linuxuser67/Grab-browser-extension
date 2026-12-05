@@ -4198,6 +4198,50 @@ describe("detection wiring", () => {
     assert.deepEqual(await bg.resolvedVideoUrls(tabId), []);
   });
 
+  test("compact snapshot restore reserves the shared manifest budget for frame zero", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 1761;
+    const observations = [];
+    let sequence = 0;
+
+    for (const frameId of [1, 2, 3]) {
+      const records = Array.from({ length: 20 }, (_, index) => {
+        const url = `https://cdn.example.com/frame-${frameId}/manifest-${index}.m3u8`;
+        sequence += 1;
+        const observedAt = 1_700_000_000_000 + sequence;
+        return [url, 1, "hls", sequence, observedAt, observedAt, 0];
+      });
+      observations.push([frameId, records]);
+    }
+
+    const topFrameManifest = "https://cdn.example.com/top/master.m3u8";
+    sequence += 1;
+    const topFrameAt = 1_700_000_000_000 + sequence;
+    observations.push([0, [[topFrameManifest, 1, "hls", sequence, topFrameAt, topFrameAt, 0]]]);
+
+    chrome._session.set(`videoFinds:v2:${tabId}`, {
+      version: 3,
+      frames: [],
+      observations,
+      captions: [],
+      sniffSequence: sequence,
+      retiredFrames: [],
+      rotatingQueryParams: [],
+      title: "Top frame",
+      savedAt: Date.now(),
+    });
+
+    await bg._restoreVideoFinds(tabId);
+
+    const finds = bg._videoFinds.get(tabId);
+    assert.deepEqual(
+      finds.sniffedByFrame.get(0),
+      [topFrameManifest],
+      "frame zero must retain its manifest even when child frames fill the shared restore budget",
+    );
+  });
+
   test("retirement marker and sequence/time maps survive restore; legacy v2 restores", async () => {
     const shared = {};
     const chrome = makeChrome(shared);
