@@ -7072,6 +7072,51 @@ describe("caption sniffing", () => {
     );
   });
 
+  test("per-frame caption retention keeps the newest observations by timestamp", async () => {
+    const shared = {};
+    const bg = loadBackground(makeChrome(shared));
+    const tabId = 1763;
+    const captions = [
+      [0, 1_000],
+      [1, 5_000],
+      [2, 2_000],
+      [3, 6_000],
+      [4, 3_000],
+      [5, 4_000],
+    ].map(([index, observedAt]) => ({
+      url: `https://subs.example.com/out-of-order-${index}.vtt`,
+      observedAt,
+    }));
+
+    for (const caption of captions) {
+      assert.equal(
+        bg.noteCaption(tabId, 0, caption.url, "text/vtt", caption.observedAt, "en"),
+        true,
+      );
+    }
+
+    const expected = [
+      captions[4].url,
+      captions[5].url,
+      captions[1].url,
+      captions[3].url,
+    ];
+    assert.deepEqual(
+      bg.captionCandidatesForFrame(tabId, 0).map((caption) => caption.url),
+      expected,
+      "the per-frame cap must retain the four greatest observedAt values, in chronological order",
+    );
+
+    await bg._persistVideoFinds(tabId);
+    const restarted = loadBackground(makeChrome(shared));
+    await restarted._restoreVideoFinds(tabId);
+    assert.deepEqual(
+      restarted.captionCandidatesForFrame(tabId, 0).map((caption) => caption.url),
+      expected,
+      "snapshot and restore must apply the same timestamp-based retention policy",
+    );
+  });
+
   test("language comes from the filename, falling back to Content-Language", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
