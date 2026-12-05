@@ -7252,6 +7252,54 @@ test("lifecycle-only reports use the least-recently-updated frame slot", async (
   assert.equal(trackedFrames.has(newcomerFrame), true);
 });
 
+test("caption-only observations use the shared least-recently-updated frame budget", () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const tabId = 735;
+  const originalNow = Date.now;
+  let now = 1_800_000_000_000;
+  Date.now = () => now;
+  try {
+    for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+      now += 1_000;
+      bg.noteCaption(
+        tabId,
+        frameId,
+        `https://subs.example.com/frame-${frameId}.vtt`,
+        "text/vtt",
+        now,
+        "en",
+      );
+    }
+
+    now += 1_000;
+    const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+    assert.equal(
+      bg.noteCaption(
+        tabId,
+        newcomerFrame,
+        "https://subs.example.com/new-frame.vtt",
+        "text/vtt",
+        now,
+        "en",
+      ),
+      true,
+    );
+
+    const findings = bg._videoFinds.get(tabId);
+    const trackedFrames = new Set();
+    for (const key of bg.FRAME_MAP_KEYS) {
+      for (const frameId of findings[key].keys()) trackedFrames.add(frameId);
+    }
+    assert.equal(trackedFrames.size, bg.MAX_VIDEO_FRAMES);
+    assert.equal(findings.captionsByFrame.has(newcomerFrame), true);
+    assert.equal(findings.captionsByFrame.has(1), false, "the least-recently-updated caption frame is evicted");
+    assert.equal(findings.captionsByFrame.has(0), true, "the top frame remains protected");
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
 test("video lifecycle values are allowlisted", () => {
   const bg = loadBackground(makeChrome());
   assert.equal(bg.normalizeVideoLifecycle("pause"), "pause");
