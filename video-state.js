@@ -1488,6 +1488,8 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
   const f = getOrCreateFinds(tabId);
   if (!(f.captionsByFrame instanceof Map)) f.captionsByFrame = new Map();
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
+  if (!ensureTrackedFrameCapacity(f, sourceFrame)) return false;
+  noteFrameActivity(f, sourceFrame, entry.observedAt);
   let entries = f.captionsByFrame.get(sourceFrame);
   if (!Array.isArray(entries)) f.captionsByFrame.set(sourceFrame, entries = []);
   const index = entries.findIndex((candidate) => candidate.url === entry.url);
@@ -1502,6 +1504,7 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
     entries.push(entry);
   }
   boundCaptionsByFrame(f.captionsByFrame);
+  pruneUntrackedFrameActivity(f);
   return changed;
 }
 
