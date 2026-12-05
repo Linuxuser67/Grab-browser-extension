@@ -1725,7 +1725,7 @@ function snapshotCaptionEntries(_frameId, entries) {
   return out;
 }
 
-function snapshotVideoFindsV2(finds) {
+function snapshotExpandedVideoFinds(finds) {
   const videoSnapshot = snapshotFrameMap(finds.frames, snapshotVideoEntries, MAX_VIDEO_ITEMS);
   const sniffedSnapshot = snapshotFrameMap(
     finds.sniffedByFrame,
@@ -1752,7 +1752,6 @@ function snapshotVideoFindsV2(finds) {
   );
 
   return {
-    version: 2,
     frames: videoSnapshot.frames,
     sniffedFrames: sniffedSnapshot.frames,
     mediaFrames: mediaSnapshot.frames,
@@ -2064,28 +2063,27 @@ function snapshotVideoFinds(finds) {
   for (const frameId of trackedFrameIds(finds)) {
     pruneExpiredAdaptiveQueryMarkers(finds, frameId);
   }
-  const legacy = snapshotVideoFindsV2(finds);
+  const expanded = snapshotExpandedVideoFinds(finds);
   const snapshot = {
     version: 3,
-    frames: legacy.frames,
+    frames: expanded.frames,
     observations: compactVideoObservations(legacy, finds),
-    captions: legacy.captionsFrames,
-    sniffSequence: legacy.sniffSequence,
-    retiredFrames: legacy.retiredFrames,
+    captions: expanded.captionsFrames,
+    sniffSequence: expanded.sniffSequence,
+    retiredFrames: expanded.retiredFrames,
     rotatingQueryParams: snapshotRotatingQueryParams(finds),
-    title: legacy.title,
+    title: expanded.title,
     savedAt: Date.now(),
   };
   return fitVideoStateSnapshot(snapshot);
 }
 
-/// Expand and validate v3 observations into the v2 in-memory representation.
-/// The existing restore pipeline then applies its established per-frame,
-/// per-item, URL and metadata validation before publishing state.
+/// Expand v3 observations into the internal frame-map shape used by restore.
+/// The existing restore pipeline then applies its per-frame, per-item, URL,
+/// and metadata validation before publishing state.
 function expandCompactVideoSnapshot(saved) {
   const expanded = {
     ...saved,
-    version: 2,
     rotatingQueryParamsByFrame: restoreRotatingQueryParams(saved.rotatingQueryParams),
     sniffedFrames: [],
     mediaFrames: [],
