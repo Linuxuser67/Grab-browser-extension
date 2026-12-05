@@ -14,7 +14,11 @@ async function claimDownload(id) {
 }
 
 async function unclaimDownload(id) {
-  await chrome.storage.session.remove(claimKey(id));
+  try {
+    await chrome.storage.session.remove(claimKey(id));
+  } catch {
+    // The claim expires with the browser session; cleanup is best effort.
+  }
 }
 
 async function isClaimed(id) {
@@ -42,6 +46,25 @@ async function removeBrowserCopy(id) {
   } catch {
     // Already gone.
   }
+}
+
+/// Finish the browser-side cleanup for a handoff that Grab already accepted.
+async function finishClaimedDownload(id) {
+  let current;
+  try {
+    [current] = await chrome.downloads.search({ id });
+  } catch {
+    // Grab has the accepted copy; continue cleanup even if state lookup fails.
+  }
+  if (!current || current.state !== "complete") {
+    try {
+      await chrome.downloads.cancel(id);
+    } catch {
+      // Already gone; the onChanged guard below still cleans up.
+    }
+  }
+  await removeBrowserCopy(id);
+  await unclaimDownload(id);
 }
 
 async function interceptDownload(item) {
@@ -95,28 +118,8 @@ async function interceptDownload(item) {
     // Continue: the cancel below still stops the browser copy. Only the
     // onChanged cleanup for a tiny finished download may be missed.
   }
-  // A tiny download can finish while the handoff is in flight, before the
-  // claim exists, so onChanged skipped it: clean up here instead.
-  let current;
-  try {
-    [current] = await chrome.downloads.search({ id: item.id });
-  } catch {
-    // Grab already accepted the download. If the browser state cannot be read,
-    // continue with cancellation rather than leave a second copy running.
-  }
-  if (!current || current.state !== "complete") {
-    try {
-      await chrome.downloads.cancel(item.id);
-    } catch {
-      // Already gone; the onChanged guard below still cleans up.
-    }
-  }
-  // A successful interception replaces the browser's copy entirely: remove
-  // its partial file and erase the history entry. Do not rely on onChanged to
-  // release the session claim: the cancel transition can race with cleanup or
-  // be absent after a restart.
-  await removeBrowserCopy(item.id);
-  await unclaimDownload(item.id);
+  // Finish the browser-side half even when onChanged raced the handoff.
+  await finishClaimedDownload(item.id);
 }
 
 // Downloads parked while waiting for metadata needed by the interception
@@ -128,6 +131,7 @@ async function interceptDownload(item) {
 // wake the worker). After a restart, the next onChanged or alarm re-reads
 // the pending set and decides.
 const pendingKey = (id) => `pendingSize:${id}`;
+const pendingHandoffAttemptKey = (id) => `pendingHandoffAttempt:${id}`;
 const alarmName = (id) => `size-wait:${id}`;
 
 /// Wait for the browser's target filename whenever a skip list is configured.
@@ -177,7 +181,10 @@ async function parkForSize(item, deadline = Date.now() + SIZE_WAIT_MS) {
 async function dropPending(id) {
   await chrome.alarms.clear(alarmName(id)).catch(() => {});
   try {
-    await chrome.storage.session.remove(pendingKey(id));
+    await chrome.storage.session.remove([
+      pendingKey(id),
+      pendingHandoffAttemptKey(id),
+    ]);
   } catch {
     // The pending entry is already inert when session storage is unavailable.
   }
@@ -222,6 +229,23 @@ async function decidePending(id) {
     const deadline = stored[pendingKey(id)];
     if (deadline === undefined) return;
 
+    // A claim proves Grab accepted the handoff; finish cleanup without POSTing
+    // again. An attempt marker without a claim is outcome-unknown: leave the
+    // browser copy alone rather than risk a duplicate handoff.
+    const persisted = await chrome.storage.session.get([
+      claimKey(id),
+      pendingHandoffAttemptKey(id),
+    ]);
+    if (persisted[claimKey(id)] === true) {
+      await finishClaimedDownload(id);
+      await dropPending(id);
+      return;
+    }
+    if (persisted[pendingHandoffAttemptKey(id)] === true) {
+      await dropPending(id);
+      return;
+    }
+
     const settings = await getSettings();
     const items = await chrome.downloads.search({ id });
     const item = items[0];
@@ -238,11 +262,21 @@ async function decidePending(id) {
       return;
     }
 
-    // Unknown size past the deadline: streams rarely report one, and they
-    // belong in Grab (see SIZE_WAIT_MS). Drop the pending entry AFTER the
-    // handoff starts, so a worker death in between doesn't lose the download.
-    await interceptDownload(item);
-    await dropPending(id);
+    // Persist before the POST. On restart, a marker without a claim is
+    // outcome-unknown, so leave the browser copy instead of replaying it.
+    try {
+      await chrome.storage.session.set({
+        [pendingHandoffAttemptKey(id)]: true,
+      });
+    } catch {
+      await dropPending(id);
+      return;
+    }
+    try {
+      await interceptDownload(item);
+    } finally {
+      await dropPending(id);
+    }
   } finally {
     deciding.delete(id);
   }
@@ -257,7 +291,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.downloads.onCreated.addListener(async (item) => {
   const settings = await getSettings();
-  if (!settings.interceptDownloads) return;
+  if (!settings.interceptDownloads || !(await getPairingCode())) return;
   // Ignore downloads from a previous browser session (Varia pattern):
   // onCreated can re-fire on startup for old downloads. Missing startTime
   // or a missing browserStartTime (no startup seen) is treated as new.
