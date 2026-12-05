@@ -7268,3 +7268,308 @@ test("video lifecycle values are allowlisted", () => {
     assert.equal(bg.normalizeVideoLifecycle(invalid), null);
   }
 });
+
+
+test("frame eviction preserves active players and chooses the least recent inactive frame", () => {
+  const bg = loadBackground(makeChrome());
+  const now = Date.now();
+  const activeVideo = { src: "https://cdn.example.com/player.mp4", blob: false, loadStartedAt: now - 50 };
+  const finds = {
+    frames: new Map([[1, [activeVideo]]]),
+    sniffTimesByFrame: new Map([
+      [2, new Map([["recent", now - 100]])],
+      [3, new Map([["stale", now - 5_000]])],
+    ]),
+  };
+
+  assert.equal(bg.evictOldestFrame(finds, 9), true);
+  assert.deepEqual(finds.frames.get(1), [activeVideo]);
+  assert.equal(finds.sniffTimesByFrame.has(3), false);
+  assert.equal(finds.sniffTimesByFrame.has(2), true);
+});
+
+
+test("frame eviction follows recency even when the oldest frame still has a player", () => {
+  const bg = loadBackground(makeChrome());
+  const now = Date.now();
+  const activeVideo = {
+    src: "https://cdn.example.com/player.mp4",
+    blob: false,
+    loadStartedAt: now - 5_000,
+  };
+  const finds = {
+    frames: new Map([[1, [activeVideo]]]),
+    sniffTimesByFrame: new Map([[2, new Map([["recent", now - 100]])]]),
+  };
+
+  assert.equal(bg.evictOldestFrame(finds, 9), true);
+  assert.equal(finds.frames.has(1), false, "the older active frame is evicted by LRU");
+  assert.equal(finds.sniffTimesByFrame.has(2), true, "the newer inactive frame is retained");
+});
+
+test("tracked-frame pruning retains recently updated players before stale high-id frames", () => {
+  const bg = loadBackground(makeChrome());
+  const now = Date.now();
+  const activeVideo = { src: "https://cdn.example.com/player.mp4", blob: false, loadStartedAt: now - 50 };
+  const frames = new Map([[0, []], [1, [activeVideo]]]);
+  const timesByFrame = new Map();
+
+  for (let frameId = 2; frameId <= bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    frames.set(frameId, []);
+    timesByFrame.set(frameId, new Map([["observed", now - frameId * 1_000]]));
+  }
+  frames.set(200, []);
+  timesByFrame.set(200, new Map([["observed", now - 100_000]]));
+  const finds = { frames, sniffTimesByFrame: timesByFrame };
+
+  bg.pruneTrackedFrames(finds);
+
+  assert.equal(finds.frames.size, bg.MAX_VIDEO_FRAMES);
+  assert.deepEqual(finds.frames.get(1), [activeVideo]);
+  assert.equal(finds.frames.has(200), false);
+});
+
+
+test("video reports admit a new frame by evicting the least recently updated active frame", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
+  const tabId = 733;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
+
+  for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: `https://cdn.example.com/frame-${frameId}.mp4`,
+          blob: false,
+        }],
+      },
+      sender(frameId),
+    );
+  }
+
+  const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+  await listener(
+    {
+      type: "grab-videos-detected",
+      videos: [{
+        src: `https://cdn.example.com/frame-${newcomerFrame}.mp4`,
+        blob: false,
+      }],
+    },
+    sender(newcomerFrame),
+  );
+
+  const findings = bg._videoFinds.get(tabId);
+  assert.equal(findings.frames.size, bg.MAX_VIDEO_FRAMES);
+  assert.deepEqual(
+    findings.frames.get(newcomerFrame).map((video) => video.src),
+    [`https://cdn.example.com/frame-${newcomerFrame}.mp4`],
+  );
+  assert.equal(findings.frames.has(1), false, "the least-recently-updated frame is evicted");
+  assert.equal(findings.frames.has(0), true, "the top frame remains protected");
+  for (let frameId = 2; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    assert.equal(findings.frames.has(frameId), true, `more recent frame ${frameId} remains tracked`);
+  }
+});
+
+
+test("lifecycle-only reports use the least-recently-updated frame slot", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
+  const tabId = 734;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
+
+  for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: `https://cdn.example.com/frame-${frameId}.mp4`,
+          blob: false,
+        }],
+      },
+      sender(frameId),
+    );
+  }
+
+  const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+  await listener(
+    {
+      type: "grab-videos-detected",
+      videos: [],
+      replaceFrame: true,
+      lifecycle: "pause",
+      lifecycleSource: `blob:https://example.com/player-${newcomerFrame}`,
+    },
+    sender(newcomerFrame),
+  );
+
+  const findings = bg._videoFinds.get(tabId);
+  assert.equal(findings.retiredFrames.has(newcomerFrame), true);
+  assert.equal(findings.retiredFrames.size, 1);
+  assert.equal(findings.frames.has(1), false, "the least-recently-updated frame is evicted");
+  assert.equal(findings.frames.size, bg.MAX_VIDEO_FRAMES - 1);
+  const trackedFrames = new Set();
+  for (const key of bg.FRAME_MAP_KEYS) {
+    for (const frameId of findings[key].keys()) trackedFrames.add(frameId);
+  }
+  assert.equal(trackedFrames.size, bg.MAX_VIDEO_FRAMES);
+  assert.equal(trackedFrames.has(newcomerFrame), true);
+});
+
+test("caption-only reports use the shared least-recently-updated frame budget", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
+  const tabId = 735;
+  const originalNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
+  try {
+    for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+      now += 1_000;
+      await listener(
+        {
+          type: "grab-videos-detected",
+          videos: [{
+            src: `https://cdn.example.com/frame-${frameId}.mp4`,
+            blob: false,
+          }],
+        },
+        sender(frameId),
+      );
+    }
+
+    now += 1_000;
+    const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+    assert.equal(
+      bg.noteCaption(
+        tabId,
+        newcomerFrame,
+        "https://subs.example.com/new-frame.vtt",
+        "text/vtt",
+        now,
+        "en",
+      ),
+      true,
+    );
+
+    const findings = bg._videoFinds.get(tabId);
+    const trackedFrames = new Set();
+    for (const key of bg.FRAME_MAP_KEYS) {
+      for (const frameId of findings[key].keys()) trackedFrames.add(frameId);
+    }
+    assert.equal(trackedFrames.size, bg.MAX_VIDEO_FRAMES);
+    assert.equal(findings.captionsByFrame.has(newcomerFrame), true);
+    assert.equal(findings.frames.has(1), false, "the least-recently-updated non-top frame is evicted");
+    assert.equal(findings.frames.has(0), true, "the top frame remains protected");
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("frame eviction clamps future persisted observation timestamps", () => {
+  const bg = loadBackground(makeChrome());
+  const originalNow = Date.now;
+  const now = 1_700_000_000_000;
+  let clock = now;
+  Date.now = () => clock++;
+  try {
+    const findings = {
+      captionsByFrame: new Map([
+        [2, [{ observedAt: now + 90_000 }]],
+      ]),
+      sniffTimesByFrame: new Map([
+        [1, new Map([["future", now + 365 * 24 * 60 * 60 * 1000]])],
+      ]),
+    };
+
+    assert.equal(bg.evictOldestFrame(findings, 9), true);
+    assert.equal(findings.sniffTimesByFrame.has(1), false);
+    assert.equal(findings.captionsByFrame.has(2), true);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("video reports refresh frame recency independently of player load time", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
+  const tabId = 736;
+  const originalNow = Date.now;
+  let now = 1_700_000_000_000;
+  const oldPlayerLoadTime = 1_600_000_000_000;
+  Date.now = () => now;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
+
+  try {
+    for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+      now += 1_000;
+      await listener(
+        {
+          type: "grab-videos-detected",
+          videos: [{
+            src: `https://cdn.example.com/frame-${frameId}.mp4`,
+            blob: false,
+            loadStartedAt: oldPlayerLoadTime,
+          }],
+        },
+        sender(frameId),
+      );
+    }
+
+    // This report refreshes frame 1 even though its player still has the same,
+    // much older load timestamp as every other retained player.
+    now += 1_000;
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: "https://cdn.example.com/frame-1.mp4",
+          blob: false,
+          loadStartedAt: oldPlayerLoadTime,
+        }],
+      },
+      sender(1),
+    );
+
+    now += 1_000;
+    const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: `https://cdn.example.com/frame-${newcomerFrame}.mp4`,
+          blob: false,
+          loadStartedAt: oldPlayerLoadTime,
+        }],
+      },
+      sender(newcomerFrame),
+    );
+
+    const findings = bg._videoFinds.get(tabId);
+    assert.equal(findings.frames.has(1), true, "the refreshed frame is retained");
+    assert.equal(findings.frames.has(2), false, "the least-recently-updated frame is evicted");
+    assert.equal(findings.frames.has(0), true, "the top frame remains protected");
+  } finally {
+    Date.now = originalNow;
+  }
+});
