@@ -25,7 +25,7 @@ const VIDEO_SNIFFER_BRIDGE_SCRIPT_DEFINITION = Object.freeze({
 const VIDEO_PAGE_SNIFFER_SCRIPT_DEFINITION = Object.freeze({
   id: VIDEO_PAGE_SNIFFER_SCRIPT_ID,
   matches: SHARED_PAGE_ORIGINS,
-  js: Object.freeze(["video-page-sniffer.js"]),
+  js: Object.freeze(["video-closed-shadow-sniffer.js", "video-page-sniffer.js"]),
   allFrames: true,
   runAt: "document_start",
   persistAcrossSessions: true,
