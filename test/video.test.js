@@ -4227,17 +4227,30 @@ describe("detection wiring", () => {
         0,
       );
     const liveFinds = bg._videoFinds.get(tabId);
-    assert.ok(
-      retainedCount(liveFinds) <= bg.MAX_VIDEO_ITEMS,
-      "retired previousVideos must share the tab-wide video-item budget",
+    assert.equal(
+      retainedCount(liveFinds),
+      bg.MAX_VIDEO_ITEMS,
+      "retired previousVideos must share the tab-wide budget without wasting available slots",
+    );
+    assert.equal(
+      liveFinds.retiredFrames.get(4).previousVideos.length,
+      20,
+      "the newest retired frame keeps its full context when older frames exceed the budget",
     );
 
     await bg._persistVideoFinds(tabId);
     const restarted = loadBackground(makeChrome(shared));
     await restarted._restoreVideoFinds(tabId);
-    assert.ok(
-      retainedCount(restarted._videoFinds.get(tabId)) <= bg.MAX_VIDEO_ITEMS,
-      "the aggregate bound must also hold after restoring persisted retired frames",
+    const restoredFinds = restarted._videoFinds.get(tabId);
+    assert.equal(
+      retainedCount(restoredFinds),
+      bg.MAX_VIDEO_ITEMS,
+      "the aggregate bound must hold after restoring persisted retired frames",
+    );
+    assert.equal(
+      restoredFinds.retiredFrames.get(4).previousVideos.length,
+      20,
+      "the newest retired frame keeps its full context after restoring",
     );
   });
 
