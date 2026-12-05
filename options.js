@@ -170,6 +170,11 @@ async function savePairing() {
     // must not leave an unhandled permission promise behind.
   }
   if (!saved) {
+    // The permission prompt starts before storage to preserve Firefox's user
+    // gesture. If storage fails, wait for its decision and release any access
+    // that was granted without a saved pairing code.
+    await cookiePermissionRequest;
+    await releaseUnusedPermissions();
     if (revision === pairingStatusRevision) {
       pairingEl.setAttribute("aria-invalid", "true");
       showPairingStatus("Could not save the pairing code.");
