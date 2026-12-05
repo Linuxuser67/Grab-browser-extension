@@ -1416,7 +1416,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   const times = sniffTimeMapForFrame(f, sourceFrame, true);
   times.set(key, validLifecycleTime(observedAt));
   const firstSeen = getOrCreateFrameMap(f, "sniffFirstSeenByFrame", sourceFrame);
-  // Do not reconstruct first-seen times for older v2 entries on refresh.
+  // A refresh cannot recover an earlier first-seen time when that metadata is absent.
   if (!hadPriorObservation && !firstSeen.has(key)) {
     firstSeen.set(key, validLifecycleTime(observedAt));
   }
