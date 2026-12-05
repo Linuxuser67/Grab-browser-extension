@@ -702,6 +702,11 @@
     function stop() {
       if (reportTimer !== null) clearTimeout(reportTimer);
       reportTimer = null;
+      lastSnapshot = "";
+      lastReportedSources.clear();
+      pendingLifecycle = null;
+      pendingLifecycleSource = null;
+      pendingLifecycleAt = null;
       if (documentObserver) documentObserver.disconnect();
       documentObserver = null;
       for (const [root, record] of roots) disconnectRoot(root, record);
