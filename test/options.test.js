@@ -79,6 +79,8 @@ function makeOptions({
   };
 
   const requests = [];
+  const permissionGestures = [];
+  let userGestureActive = false;
   let releaseCalls = 0;
   // Local storage holds the pairing code and the cookie-forwarding toggle.
   const local = { pairingCode: storedCode, forwardCookies };
@@ -93,6 +95,7 @@ function makeOptions({
     permissions: {
       request: async (query) => {
         requests.push(query);
+        permissionGestures.push(userGestureActive);
         return cookiePermission;
       },
       contains: async () => cookiePermission,
@@ -164,6 +167,10 @@ function makeOptions({
       return savedCode;
     },
     requests,
+    permissionGestures,
+    setUserGestureActive(active) {
+      userGestureActive = active;
+    },
     get releaseCalls() {
       return releaseCalls;
     },
@@ -286,10 +293,14 @@ test("pairing asks for the cookies permission together with page access", async 
   codeInput.value = VALID_CODE;
   codeInput.listeners.get("input")();
 
+  ui.setUserGestureActive(true);
   const savePromise = ui.elements.get("savePairing").listeners.get("click")();
+  ui.setUserGestureActive(false);
   await waitFor(() => ui.pendingMessages.length === 1, "saved code was not checked");
   ui.pendingMessages[0].resolve({ state: "verified" });
   await savePromise;
+
+  assert.deepEqual(ui.permissionGestures, [true], "Firefox permission request must run inside the click gesture");
 
   // cookies.getAll only works for sites the extension can access, so both are
   // requested in one prompt; neither is requested at install time.
