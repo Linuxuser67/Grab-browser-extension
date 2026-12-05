@@ -302,6 +302,7 @@
           closedShadowRoots.delete(oldest);
         }
         record = {
+          rootHost: root.host,
           connectedOnce: Boolean(root.host.isConnected),
           observer: null,
           wired: false,
