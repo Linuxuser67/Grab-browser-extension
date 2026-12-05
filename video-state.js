@@ -19,6 +19,9 @@ const MAX_CAPTION_LANGUAGE_LENGTH = 16;
 const ADAPTIVE_QUERY_VARIANT_WINDOW_MS = 30_000;
 const ADAPTIVE_QUERY_VARIANT_LIMIT = 3;
 const ADAPTIVE_QUERY_PARAMETER_LIMIT = 16;
+const ADAPTIVE_QUERY_SEMANTIC_PARAMETERS = new Set([
+  "res", "quality", "bitrate", "lang", "audio", "track", "variant",
+]);
 const MIN_WHOLE_VIDEO_MEDIA_BYTES = 1024 * 1024;
 const RETIRED_FRAME_TTL_MS = 5 * 60 * 1000;
 const videoFinds = new Map();
@@ -305,10 +308,10 @@ function attributedManifestUrlsForVideo(
   return attributed;
 }
 
-function queryParameterSignatures(url) {
+function queryParameterSignatures(url, parsedUrl = null) {
   const signatures = new Map();
   try {
-    const parsed = new URL(url);
+    const parsed = parsedUrl || new URL(url);
     for (const parameter of parsed.search.slice(1).split("&")) {
       if (!parameter) continue;
       const separator = parameter.indexOf("=");
@@ -316,7 +319,12 @@ function queryParameterSignatures(url) {
       let name;
       try { name = decodeURIComponent(rawName.replace(/\+/g, " ")); }
       catch { continue; }
-      if (!name || name.length > 128 || AUTH_QUERY_PARAMETER_NAME.test(name)) continue;
+      if (
+        !name ||
+        name.length > 128 ||
+        AUTH_QUERY_PARAMETER_NAME.test(name) ||
+        ADAPTIVE_QUERY_SEMANTIC_PARAMETERS.has(name.toLowerCase())
+      ) continue;
       const rawValue = separator < 0 ? "" : parameter.slice(separator + 1);
       let values = signatures.get(name);
       if (!values) signatures.set(name, values = []);
@@ -330,11 +338,15 @@ function queryParameterSignatures(url) {
 }
 
 function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
-  if (!isHlsPlaylistUrl(url)) return [];
   let parsed;
   try { parsed = new URL(url); } catch { return []; }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !/\.(?:m3u8|m3u)$/i.test(parsed.pathname)
+  ) return [];
+
   const pathKey = parsed.origin + parsed.pathname;
-  const signatures = queryParameterSignatures(url);
+  const signatures = queryParameterSignatures(url, parsed);
   if (signatures.size === 0) return [];
   const now = Date.now();
   const eventTime = Number.isFinite(observedAt) && observedAt >= 0
@@ -353,8 +365,36 @@ function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
   const times = finds.sniffTimesByFrame instanceof Map
     ? finds.sniffTimesByFrame.get(frameId)
     : null;
-  const promotedNames = [];
+  const candidates = [];
 
+  if (times instanceof Map) {
+    for (const candidate of existingUrls) {
+      let candidateUrl;
+      try { candidateUrl = new URL(candidate); } catch { continue; }
+      if (candidateUrl.origin + candidateUrl.pathname !== pathKey) continue;
+
+      const candidateSignatures = queryParameterSignatures(candidate, candidateUrl);
+      const identity = videoUrlIdentityKeyFromParsed(candidateUrl);
+      const frameIdentity = videoUrlIdentityKeyFromParsed(candidateUrl, finds, frameId);
+      const seenAt = times.get(identity) ?? times.get(frameIdentity);
+      let legacySeenAtByName = null;
+
+      // Older snapshots may key one-parameter observations by the path after
+      // the varying name was omitted. Resolve those rare keys before the main
+      // parameter loop, without reparsing the candidate URL there.
+      if (seenAt === undefined) {
+        legacySeenAtByName = new Map();
+        for (const name of candidateSignatures.keys()) {
+          const legacyIdentity = videoUrlIdentityKeyFromParsed(candidateUrl, null, null, name);
+          const legacySeenAt = times.get(legacyIdentity);
+          if (legacySeenAt !== undefined) legacySeenAtByName.set(name, legacySeenAt);
+        }
+      }
+      candidates.push({ signatures: candidateSignatures, seenAt, legacySeenAtByName });
+    }
+  }
+
+  const promotedNames = [];
   for (const [name, signature] of signatures) {
     const activeUntil = rotating.get(name) || 0;
     if (activeUntil > now) {
@@ -363,17 +403,10 @@ function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
     }
     if (activeUntil) rotating.delete(name);
     const variants = new Set([signature]);
-    for (const candidate of existingUrls) {
-      let other;
-      try { other = new URL(candidate); } catch { continue; }
-      if (other.origin + other.pathname !== pathKey) continue;
-      const candidateSignature = queryParameterSignatures(candidate).get(name);
+    for (const candidate of candidates) {
+      const candidateSignature = candidate.signatures.get(name);
       if (candidateSignature === undefined) continue;
-      const seenAt = times instanceof Map
-        ? times.get(videoUrlIdentityKey(candidate)) ??
-          times.get(videoUrlIdentityKey(candidate, finds, frameId)) ??
-          times.get(videoUrlIdentityKey(candidate, null, null, name))
-        : null;
+      const seenAt = candidate.seenAt ?? candidate.legacySeenAtByName?.get(name);
       if (
         !Number.isFinite(seenAt) ||
         seenAt < eventTime - ADAPTIVE_QUERY_VARIANT_WINDOW_MS ||
@@ -507,38 +540,57 @@ function collapseAdaptiveQueryPath(finds, frameId, pathKey, newlyRotatingNames) 
   );
 }
 
+function videoUrlIdentityKeyFromParsed(
+  parsed,
+  finds = null,
+  frameId = null,
+  ignoredParameterName = null,
+  additionallyIgnoredNames = null,
+) {
+  const pathKey = parsed.origin + parsed.pathname;
+  const paths = finds && finds.rotatingQueryParamsByFrame instanceof Map
+    ? finds.rotatingQueryParamsByFrame.get(frameId)
+    : null;
+  const markers = paths instanceof Map ? paths.get(pathKey) : null;
+  const rotatingNames = new Set();
+  if (markers instanceof Map) {
+    const now = Date.now();
+    for (const [name, expiresAt] of markers) {
+      if (Number.isFinite(expiresAt) && expiresAt > now) rotatingNames.add(name);
+    }
+  }
+  const retainedParameters = parsed.search
+    .slice(1)
+    .split("&")
+    .filter((parameter) => {
+      if (!parameter) return false;
+      const separator = parameter.indexOf("=");
+      const rawName = separator < 0 ? parameter : parameter.slice(0, separator);
+      let name;
+      try {
+        name = decodeURIComponent(rawName.replace(/\+/g, " "));
+      } catch {
+        return true;
+      }
+      return name !== ignoredParameterName &&
+        !(additionallyIgnoredNames instanceof Set && additionallyIgnoredNames.has(name)) &&
+        !AUTH_QUERY_PARAMETER_NAME.test(name) &&
+        !rotatingNames.has(name);
+    })
+    .sort()
+    .join("&");
+  return pathKey + (retainedParameters ? `?${retainedParameters}` : "");
+}
+
 function videoUrlIdentityKey(url, finds = null, frameId = null, ignoredParameterName = null, additionallyIgnoredNames = null) {
   try {
-    const parsed = new URL(url);
-    const pathKey = parsed.origin + parsed.pathname;
-    const paths = finds && finds.rotatingQueryParamsByFrame instanceof Map ? finds.rotatingQueryParamsByFrame.get(frameId) : null;
-    const markers = paths instanceof Map ? paths.get(pathKey) : null;
-    const rotatingNames = new Set();
-    if (markers instanceof Map) {
-      const now = Date.now();
-      for (const [name, expiresAt] of markers) if (Number.isFinite(expiresAt) && expiresAt > now) rotatingNames.add(name);
-    }
-    const retainedParameters = parsed.search
-      .slice(1)
-      .split("&")
-      .filter((parameter) => {
-        if (!parameter) return true;
-        const separator = parameter.indexOf("=");
-        const rawName = separator < 0 ? parameter : parameter.slice(0, separator);
-        let name;
-        try {
-          name = decodeURIComponent(rawName.replace(/\+/g, " "));
-        } catch {
-          return true;
-        }
-        return name !== ignoredParameterName &&
-          !(additionallyIgnoredNames instanceof Set && additionallyIgnoredNames.has(name)) &&
-          !AUTH_QUERY_PARAMETER_NAME.test(name) &&
-          !rotatingNames.has(name);
-      })
-      .join("&");
-    return pathKey +
-      (retainedParameters ? `?${retainedParameters}` : "");
+    return videoUrlIdentityKeyFromParsed(
+      new URL(url),
+      finds,
+      frameId,
+      ignoredParameterName,
+      additionallyIgnoredNames,
+    );
   } catch {
     return url;
   }
