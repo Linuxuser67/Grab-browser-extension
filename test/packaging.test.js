@@ -51,6 +51,29 @@ test("Firefox lint and Chrome/Firefox release staging use the same runtime file 
 
     const chromeFiles = filesUnder(chrome);
     const firefoxFiles = filesUnder(firefox);
+
+    const backgroundSource = fs.readFileSync(path.join(ROOT, "background.js"), "utf8");
+    const backgroundScriptsMatch = /const BACKGROUND_SCRIPTS = Object\.freeze\((\[[\s\S]*?\])\);/.exec(backgroundSource);
+    assert.ok(backgroundScriptsMatch, "the background runtime script list must be discoverable");
+    const backgroundScripts = JSON.parse(backgroundScriptsMatch[1].replace(/,\s*]/g, "]"));
+
+    const videoScriptsSource = fs.readFileSync(path.join(ROOT, "video-scripts.js"), "utf8");
+    const registeredScripts = [...videoScriptsSource.matchAll(/js:\s*Object\.freeze\((\[[^\]]*\])\)/g)]
+      .flatMap((match) => JSON.parse(match[1].replace(/,\s*]/g, "]")));
+    const htmlScripts = ["options.html", "popup.html"].flatMap((htmlFile) => {
+      const html = fs.readFileSync(path.join(ROOT, htmlFile), "utf8");
+      return [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map((match) => match[1]);
+    });
+    const firefoxManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.firefox.json"), "utf8"));
+    const requiredScripts = new Set([
+      ...backgroundScripts,
+      ...registeredScripts,
+      ...htmlScripts,
+      ...firefoxManifest.background.scripts,
+    ]);
+    for (const script of requiredScripts) {
+      assert.ok(chromeFiles.includes(script), `runtime script ${script} must be present in both release packages`);
+    }
     assert.deepEqual(
       firefoxFiles,
       chromeFiles,
@@ -73,6 +96,68 @@ test("Firefox lint and Chrome/Firefox release staging use the same runtime file 
   }
 });
 
+
+
+test("packager rejects filesystem root and home directory output paths", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-roots-"));
+  try {
+    const source = path.join(temporary, "repository");
+    fs.mkdirSync(source);
+    const python = [
+      "import importlib.util, sys",
+      "from pathlib import Path",
+      "module_path, source = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "module.ROOT = Path(source).resolve()",
+      "for output in (Path('/'), Path.home().resolve()):",
+      "    try:",
+      "        module.validate_output_destination(output)",
+      "    except ValueError:",
+      "        continue",
+      "    raise SystemExit(f'unsafe output accepted: {output}')",
+    ].join("\n");
+    execFileSync("python3", ["-c", python, PACKAGER, source]);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("packager refuses --force destinations that contain the source repository", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-ancestor-"));
+  try {
+    const source = path.join(temporary, "repository");
+    const sentinel = path.join(temporary, "sibling.txt");
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, "LICENSE"), "fixture license");
+    fs.writeFileSync(sentinel, "must survive");
+
+    const python = [
+      "import importlib.util, sys",
+      "from pathlib import Path",
+      "module_path, source, output = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "module.ROOT = Path(source).resolve()",
+      "module.assemble('chrome', Path(output), force=True)",
+    ].join("\n");
+
+    let failure;
+    try {
+      execFileSync("python3", ["-c", python, PACKAGER, source, temporary], { stdio: "pipe" });
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure, "an ancestor of the repository must be rejected");
+    assert.match(String(failure.stderr), /output directory must be outside the source repository/);
+    assert.ok(fs.existsSync(source), "the repository directory must remain intact");
+    assert.equal(fs.readFileSync(sentinel, "utf8"), "must survive");
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
 
 test("packager preserves existing output unless --force is explicit", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-force-"));
