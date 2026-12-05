@@ -229,6 +229,7 @@ describe("closed Shadow DOM observer", () => {
     for (const observer of root.observers) {
       observer.trigger([{ addedNodes: [video], removedNodes: [] }]);
     }
+    page.postMessage({ channel: CHANNEL, type: "closed-shadow-snapshot-request" });
     const detachedReport = await waitForReport(
       reports,
       (next) => next.videos.length === 0,
