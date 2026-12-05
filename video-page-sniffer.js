@@ -540,11 +540,14 @@
           .filter((source) => typeof source === "string" && source.length > 0),
       );
       if (pendingLifecycle === null) {
-        for (const source of lastReportedSources) {
-          if (!currentSources.has(source)) {
-            noteLifecycle("reset", source, Date.now());
-            break;
-          }
+        const removedSources = [...lastReportedSources]
+          .filter((source) => !currentSources.has(source));
+        if (removedSources.length > 0) {
+          noteLifecycle(
+            "reset",
+            removedSources.length === 1 ? removedSources[0] : null,
+            Date.now(),
+          );
         }
       }
 
