@@ -246,6 +246,7 @@ describe("closed Shadow DOM observer", () => {
     const reports = [];
 
     assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, reports);
 
     const closedRoot = new page.Element().attachShadow({ mode: "closed" });
     const direct = makeVideo("https://cdn.example.test/video.mp4?token=abc");
@@ -504,7 +505,6 @@ describe("closed Shadow DOM observer", () => {
     const page = createPage();
     const original = page.Element.prototype.attachShadow;
     installClosedShadowVideoSniffer(page);
-    connectClosedShadowReportBridge(page, reports);
     assert.notStrictEqual(page.Element.prototype.attachShadow, original);
 
     page.postMessage({ channel: CHANNEL, type: "disable" });
