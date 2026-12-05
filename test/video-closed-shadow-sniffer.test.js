@@ -4,6 +4,9 @@ const {
   installClosedShadowVideoSniffer,
 } = require("../video-page-sniffer.js");
 const {
+  installClosedShadowVideoBridge,
+} = require("../video-sniffer-bridge.js");
+const {
   normalizeClosedShadowVideoReport,
   mergeClosedShadowVideoSnapshot,
   emptyVideoSnapshotRetirement,
@@ -30,6 +33,36 @@ class FakeMutationObserver {
   }
   trigger(mutations) {
     if (this.target) this.callback(mutations);
+  }
+}
+
+class FakeMessagePort {
+  constructor() {
+    this.listeners = new Map();
+    this.peer = null;
+    this.closed = false;
+  }
+  addEventListener(type, listener) {
+    const entries = this.listeners.get(type) || [];
+    entries.push(listener);
+    this.listeners.set(type, entries);
+  }
+  postMessage(data) {
+    if (this.closed || !this.peer || this.peer.closed) return;
+    for (const listener of this.peer.listeners.get("message") || []) {
+      listener({ data });
+    }
+  }
+  start() {}
+  close() { this.closed = true; }
+}
+
+class FakeMessageChannel {
+  constructor() {
+    this.port1 = new FakeMessagePort();
+    this.port2 = new FakeMessagePort();
+    this.port1.peer = this.port2;
+    this.port2.peer = this.port1;
   }
 }
 
@@ -78,16 +111,33 @@ function createPage() {
     location: { href: "https://player.example/watch" },
     Element: createFakeElementClass(),
     MutationObserver: FakeMutationObserver,
+    MessageChannel: FakeMessageChannel,
     document,
-    addEventListener(type, listener) {
+    addEventListener(type, listener, options = false) {
       const current = listeners.get(type) || [];
-      current.push(listener);
+      current.push({ listener, capture: options === true || Boolean(options && options.capture) });
       listeners.set(type, current);
     },
-    postMessage(data) {
-      const event = { source: page, data };
-      for (const listener of listeners.get("message") || []) listener(event);
+    removeEventListener(type, listener) {
+      listeners.set(type, (listeners.get(type) || []).filter((entry) => entry.listener !== listener));
     },
+    postMessage(data, _targetOrigin, transfer = []) {
+      let stopped = false;
+      const event = {
+        source: page,
+        data,
+        ports: Array.isArray(transfer) ? transfer : [],
+        stopImmediatePropagation() { stopped = true; },
+      };
+      const entries = [...(listeners.get("message") || [])]
+        .sort((left, right) => Number(right.capture) - Number(left.capture));
+      for (const entry of entries) {
+        if (stopped) break;
+        entry.listener(event);
+      }
+    },
+    setInterval,
+    clearInterval,
   };
   return page;
 }
@@ -120,6 +170,49 @@ async function waitForReport(reports, predicate = () => true, timeoutMs = 1000) 
 }
 
 describe("closed Shadow DOM observer", () => {
+  test("closed-shadow snapshots cross into the isolated world only through a transferred port", async () => {
+    const page = createPage();
+    const pageVisibleMessages = [];
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (
+        event.data?.type === "closed-shadow-port" ||
+        event.data?.type === "closed-shadow-videos"
+      ) pageVisibleMessages.push(event.data);
+    });
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge, "the isolated-world bridge installs");
+
+    try {
+      bridge.subscribe((message) => reports.push(message));
+      const root = new page.Element().attachShadow({ mode: "closed" });
+      const video = makeVideo("https://cdn.example.test/private-token.mp4?token=secret");
+      root.videos.push(video);
+      root.dispatch("playing", video);
+
+      const deadline = performance.now() + 1000;
+      while (
+        (!reports.length || reports.at(-1).videos.length !== 1) &&
+        performance.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+
+      assert.ok(reports.length > 0, "the bridge receives the private snapshot");
+      assert.equal(reports.at(-1).videos[0].src, video.src);
+      assert.deepEqual(pageVisibleMessages, [], "page listeners never receive the port or video payload");
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   test("reports active closed-root direct and blob videos but ignores open roots", async () => {
     const page = createPage();
     const reports = [];
