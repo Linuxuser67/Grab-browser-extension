@@ -40,11 +40,33 @@ function makeClosedShadowVideo(src, overrides = {}) {
 function createClosedShadowPage() {
   const page = createPage();
 
+  class FakeMutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.target = null;
+    }
+    observe(target) {
+      this.target = target;
+      if (!target.mutationObservers) target.mutationObservers = [];
+      target.mutationObservers.push(this);
+    }
+    disconnect() {
+      if (this.target && this.target.mutationObservers) {
+        this.target.mutationObservers = this.target.mutationObservers.filter((observer) => observer !== this);
+      }
+      this.target = null;
+    }
+    trigger(mutations) {
+      if (this.target) this.callback(mutations);
+    }
+  }
+
   class FakeShadowRoot {
     constructor(host) {
       this.host = host;
       this.videos = [];
       this.listeners = new Map();
+      this.mutationObservers = [];
     }
     addEventListener(type, listener) {
       const listeners = this.listeners.get(type) || [];
@@ -78,6 +100,8 @@ function createClosedShadowPage() {
   }
 
   page.Element = FakeElement;
+  page.MutationObserver = FakeMutationObserver;
+  page.document = { defaultView: page, mutationObservers: [] };
   return { page, FakeElement };
 }
 
@@ -462,7 +486,8 @@ describe("page response observation", () => {
 });
 
 
-describe("closed Shadow DOM video observation", () => {  test("closed-root media events publish snapshots without a manual rescan", async () => {
+describe("closed Shadow DOM video observation", () => {
+  test("closed-root media events publish snapshots without a manual rescan", async () => {
     const { page, FakeElement } = createClosedShadowPage();
     const reports = [];
     page.addEventListener("message", (event) => {
@@ -482,6 +507,38 @@ describe("closed Shadow DOM video observation", () => {  test("closed-root media
     );
   });
 
+
+  test("finds a closed-root video inserted before its host connects", async () => {
+    const { page, FakeElement } = createClosedShadowPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    const host = new FakeElement();
+    host.isConnected = false;
+    const root = host.attachShadow({ mode: "closed" });
+    const video = makeClosedShadowVideo("https://cdn.example.com/deferred.mp4");
+    root.videos.push(video);
+
+    for (const observer of root.mutationObservers) {
+      observer.trigger([{ addedNodes: [video], removedNodes: [] }]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.ok(reports.every((report) => report.videos.length === 0));
+
+    host.isConnected = true;
+    for (const observer of page.document.mutationObservers) {
+      observer.trigger([{ addedNodes: [host], removedNodes: [] }]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.ok(
+      reports.some((report) => report.videos.length === 1),
+      "document mutations refresh roots whose hosts become connected",
+    );
+  });
 
   test("captures active videos from closed roots without replacing open-root handling", () => {
     const { page, FakeElement } = createClosedShadowPage();
