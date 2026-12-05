@@ -127,6 +127,7 @@ if (typeof module !== "undefined" && module.exports) {
     classifyStream,
     manifestProtocolHint,
     manifestHintForHandoff,
+    observeAdaptiveQueryVariants,
     captionLanguageFor,
     noteCaption,
     captionCandidatesForFrame,

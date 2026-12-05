@@ -7094,6 +7094,85 @@ describe("caption sniffing", () => {
   });
 });
 
+
+test("adaptive query observation parses each prior playlist once", () => {
+  const bg = loadBackground(makeChrome());
+  const base = "https://cdn.example.com/live/master.m3u8";
+  const parameterNames = Array.from({ length: 150 }, (_, index) => "p" + index);
+  const makeUrl = (value) =>
+    base + "?" + parameterNames.map((name) => name + "=" + value).join("&");
+  const now = Date.now();
+  const previousUrls = Array.from({ length: 20 }, (_, index) => makeUrl(index));
+  const times = new Map(previousUrls.map((url) => [bg.videoUrlIdentityKey(url), now]));
+  const finds = {
+    sniffedByFrame: new Map([[7, previousUrls]]),
+    sniffTimesByFrame: new Map([[7, times]]),
+    rotatingQueryParamsByFrame: new Map(),
+  };
+
+  const NativeURL = globalThis.URL;
+  let constructions = 0;
+  globalThis.URL = class extends NativeURL {
+    constructor(...args) {
+      super(...args);
+      constructions += 1;
+    }
+  };
+  try {
+    bg.observeAdaptiveQueryVariants(finds, 7, makeUrl("latest"), now);
+  } finally {
+    globalThis.URL = NativeURL;
+  }
+
+  assert.ok(
+    constructions <= 25,
+    `20 prior playlists should require a bounded number of URL parses, got ${constructions}`,
+  );
+});
+
+test("adaptive query detection does not merge semantic rendition selectors", () => {
+  const bg = loadBackground(makeChrome());
+  const selectors = ["res", "quality", "bitrate", "lang", "audio", "track", "variant"];
+  const base = "https://cdn.example.com/live/master.m3u8";
+  const now = Date.now();
+
+  for (const name of selectors) {
+    const urls = [];
+    const times = new Map();
+    const finds = {
+      sniffedByFrame: new Map([[0, urls]]),
+      sniffTimesByFrame: new Map([[0, times]]),
+      rotatingQueryParamsByFrame: new Map(),
+    };
+
+    for (let value = 1; value <= 4; value += 1) {
+      const url = `${base}?${name}=${value}`;
+      bg.observeAdaptiveQueryVariants(finds, 0, url, now + value);
+      urls.push(url);
+      times.set(bg.videoUrlIdentityKey(url), now + value);
+    }
+
+    assert.equal(
+      finds.rotatingQueryParamsByFrame.has(0),
+      false,
+      `${name} distinguishes renditions and must not be promoted as a rotating token`,
+    );
+    assert.equal(new Set(urls.map((url) => bg.videoUrlIdentityKey(url))).size, 4);
+  }
+});
+
+test("manifest identity ignores query ordering and empty components", () => {
+  const bg = loadBackground(makeChrome());
+  assert.equal(
+    bg.videoUrlIdentityKey("https://cdn.example.com/live/master.m3u8?b=2&a=1"),
+    bg.videoUrlIdentityKey("https://cdn.example.com/live/master.m3u8?a=1&b=2"),
+  );
+  assert.equal(
+    bg.videoUrlIdentityKey("https://cdn.example.com/live/master.m3u8?a=1&"),
+    bg.videoUrlIdentityKey("https://cdn.example.com/live/master.m3u8?a=1"),
+  );
+});
+
 test("video lifecycle values are allowlisted", () => {
   const bg = loadBackground(makeChrome());
   assert.equal(bg.normalizeVideoLifecycle("pause"), "pause");
