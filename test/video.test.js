@@ -7252,23 +7252,30 @@ test("lifecycle-only reports use the least-recently-updated frame slot", async (
   assert.equal(trackedFrames.has(newcomerFrame), true);
 });
 
-test("caption-only observations use the shared least-recently-updated frame budget", () => {
+test("caption-only reports use the shared least-recently-updated frame budget", async () => {
   const chrome = makeChrome();
   const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
   const tabId = 735;
   const originalNow = Date.now;
-  let now = 1_800_000_000_000;
+  let now = 1_700_000_000_000;
   Date.now = () => now;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
   try {
     for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
       now += 1_000;
-      bg.noteCaption(
-        tabId,
-        frameId,
-        `https://subs.example.com/frame-${frameId}.vtt`,
-        "text/vtt",
-        now,
-        "en",
+      await listener(
+        {
+          type: "grab-videos-detected",
+          videos: [{
+            src: `https://cdn.example.com/frame-${frameId}.mp4`,
+            blob: false,
+          }],
+        },
+        sender(frameId),
       );
     }
 
@@ -7293,8 +7300,31 @@ test("caption-only observations use the shared least-recently-updated frame budg
     }
     assert.equal(trackedFrames.size, bg.MAX_VIDEO_FRAMES);
     assert.equal(findings.captionsByFrame.has(newcomerFrame), true);
-    assert.equal(findings.captionsByFrame.has(1), false, "the least-recently-updated caption frame is evicted");
-    assert.equal(findings.captionsByFrame.has(0), true, "the top frame remains protected");
+    assert.equal(findings.frames.has(1), false, "the least-recently-updated non-top frame is evicted");
+    assert.equal(findings.frames.has(0), true, "the top frame remains protected");
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("frame eviction clamps future persisted observation timestamps", () => {
+  const bg = loadBackground(makeChrome());
+  const originalNow = Date.now;
+  const now = 1_700_000_000_000;
+  Date.now = () => now;
+  try {
+    const findings = {
+      captionsByFrame: new Map([
+        [1, [{ observedAt: now + 365 * 24 * 60 * 60 * 1000 }]],
+      ]),
+      sniffTimesByFrame: new Map([
+        [2, new Map([["recent", now + 90_000]])],
+      ]),
+    };
+
+    assert.equal(bg.evictOldestFrame(findings, 9), true);
+    assert.equal(findings.captionsByFrame.has(1), false);
+    assert.equal(findings.sniffTimesByFrame.has(2), true);
   } finally {
     Date.now = originalNow;
   }
