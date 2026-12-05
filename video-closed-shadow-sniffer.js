@@ -38,7 +38,6 @@
     const roots = new Map();
     const elementIds = new WeakMap();
     const loadStartedAt = new WeakMap();
-    const lastSources = new WeakMap();
     const MutationObserverCtor = target.MutationObserver ||
       (target.document && target.document.defaultView &&
         target.document.defaultView.MutationObserver);
@@ -153,11 +152,12 @@
         if (!record.host || !record.host.isConnected) {
           if (record.connectedOnce) {
             disconnectRoot(root, record);
-            roots.delete(root);
+            record.connectedOnce = false;
           }
           continue;
         }
         record.connectedOnce = true;
+        connectRoot(root, record);
 
         let elements;
         try { elements = root.querySelectorAll("video"); } catch { continue; }
@@ -178,9 +178,6 @@
           if (!Number.isFinite(loadStartedAt.get(video))) {
             loadStartedAt.set(video, Date.now());
           }
-          const sourceIdentity = src || blobUrl;
-          lastSources.set(video, sourceIdentity);
-
           const entry = {
             src,
             blob: !src && blobUrl !== null,
