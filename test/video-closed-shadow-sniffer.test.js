@@ -345,7 +345,8 @@ describe("closed Shadow DOM observer", () => {
     page.postMessage({ channel: CHANNEL, type: "disable" });
     video.paused = false;
     page.postMessage({ channel: CHANNEL, type: "enable" });
-    const report = await waitForReport(reports, (next) => next.videos.length === 1);
+    const report = reports.at(-1);
+    assert.equal(report.videos.length, 1);
     assert.equal(report.lifecycle, undefined);
   });
 
