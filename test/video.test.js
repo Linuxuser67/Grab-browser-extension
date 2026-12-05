@@ -7179,6 +7179,48 @@ test("video reports stay within the frame budget when every existing frame is ac
   }
 });
 
+
+test("lifecycle-only reports cannot exceed the tracked-frame budget", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
+  const tabId = 734;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
+
+  for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: `https://cdn.example.com/frame-${frameId}.mp4`,
+          blob: false,
+        }],
+      },
+      sender(frameId),
+    );
+  }
+
+  const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+  await listener(
+    {
+      type: "grab-videos-detected",
+      videos: [],
+      replaceFrame: true,
+      lifecycle: "pause",
+      lifecycleSource: `blob:https://example.com/player-${newcomerFrame}`,
+    },
+    sender(newcomerFrame),
+  );
+
+  const findings = bg._videoFinds.get(tabId);
+  assert.equal(findings.retiredFrames.has(newcomerFrame), false);
+  assert.equal(findings.retiredFrames.size, 0);
+  assert.equal(findings.frames.size, bg.MAX_VIDEO_FRAMES);
+});
+
 test("video lifecycle values are allowlisted", () => {
   const bg = loadBackground(makeChrome());
   assert.equal(bg.normalizeVideoLifecycle("pause"), "pause");
