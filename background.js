@@ -236,6 +236,7 @@ if (typeof module !== "undefined" && module.exports) {
     GRAB_SCHEME,
     // Test hook: inspect per-tab detections.
     _videoFinds: videoFinds,
+    _frameActivityForFinds: (finds) => frameActivityByFinds.get(finds) || null,
     _setVideoMenuContext: (tabId) => {
       videoUi.activeTabId = tabId;
       videoUi.detectVideosOn = true;

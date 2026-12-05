@@ -1354,7 +1354,10 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   pruneExpiredRetiredFrames(f);
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
   pruneExpiredAdaptiveQueryMarkers(f, sourceFrame);
-  if (!ensureTrackedFrameCapacity(f, sourceFrame)) return false;
+  if (!ensureTrackedFrameCapacity(f, sourceFrame)) {
+    pruneUntrackedFrameActivity(f);
+    return false;
+  }
   noteFrameActivity(f, sourceFrame, observedAt);
   const promotedNames = observeAdaptiveQueryVariants(f, sourceFrame, url, observedAt);
   const identityForUrl = (candidate) => videoUrlIdentityKey(candidate, f, sourceFrame);
@@ -1413,7 +1416,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   const times = sniffTimeMapForFrame(f, sourceFrame, true);
   times.set(key, validLifecycleTime(observedAt));
   const firstSeen = getOrCreateFrameMap(f, "sniffFirstSeenByFrame", sourceFrame);
-  // Do not reconstruct first-seen times for older v2 entries on refresh.
+  // A refresh cannot recover an earlier first-seen time when that metadata is absent.
   if (!hadPriorObservation && !firstSeen.has(key)) {
     firstSeen.set(key, validLifecycleTime(observedAt));
   }
@@ -1449,6 +1452,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   if (times.size === 0) f.sniffTimesByFrame.delete(sourceFrame);
   if (firstSeen.size === 0) f.sniffFirstSeenByFrame.delete(sourceFrame);
   if (kinds.size === 0) f.kindsByFrame.delete(sourceFrame);
+  pruneUntrackedFrameActivity(f);
   return changed;
 }
 
