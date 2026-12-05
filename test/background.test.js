@@ -564,6 +564,103 @@ describe("size-wait interception", () => {
   const cancelled = (id) =>
     chrome._calls.some(([name, arg]) => name === "cancel" && arg === id);
 
+
+  test("does not park downloads while automatic interception is unpaired", async () => {
+    const unpairedChrome = makeChrome({
+      localSettings: {},
+      syncSettings: { interceptDownloads: true, minSizeMB: 100, skipTypes: "pdf" },
+    });
+    loadBackground(unpairedChrome);
+    const download = {
+      id: 92,
+      url: "https://example.com/download?id=92",
+      fileSize: -1,
+      state: "in_progress",
+    };
+    unpairedChrome._downloads.set(download.id, { ...download });
+
+    await unpairedChrome._listeners["downloads.onCreated"](download);
+
+    assert.equal(unpairedChrome._session.has("pendingSize:92"), false);
+    assert.equal(unpairedChrome._alarms.has("size-wait:92"), false);
+    assert.equal(
+      unpairedChrome._calls.some(([name]) => name === "handoff" || name === "cancel"),
+      false,
+      "unpaired users keep the browser download without pending state",
+    );
+  });
+
+  test("drops a pending handoff with an unresolved attempt marker after worker restart", async () => {
+    const id = 93;
+    const shared = {
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 1, skipTypes: "" },
+      session: new Map([
+        [`pendingSize:${id}`, Date.now() - 1],
+        [`pendingHandoffAttempt:${id}`, true],
+      ]),
+      downloads: new Map(),
+    };
+    const restartedChrome = makeChrome(shared);
+    restartedChrome._downloads.set(id, {
+      ...bigItem(id),
+      filename: "/downloads/big.iso",
+      fileSize: 200 * MiB,
+      state: "in_progress",
+    });
+    const restarted = loadBackground(restartedChrome);
+
+    await restarted.decidePending(id);
+
+    assert.equal(
+      restartedChrome._calls.some(([name]) => name === "handoff" || name === "cancel"),
+      false,
+      "an outcome-unknown handoff must not be replayed",
+    );
+    assert.equal(restartedChrome._session.has(`pendingSize:${id}`), false);
+    assert.equal(restartedChrome._session.has(`pendingHandoffAttempt:${id}`), false);
+    assert.equal(restartedChrome._downloads.get(id).state, "in_progress");
+  });
+
+  test("drops a pending handoff when a claim already exists", async () => {
+    const id = 94;
+    const shared = {
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 1, skipTypes: "" },
+      session: new Map([
+        [`pendingSize:${id}`, Date.now() - 1],
+        [`claimedDownload:${id}`, true],
+      ]),
+      downloads: new Map(),
+    };
+    const restartedChrome = makeChrome(shared);
+    restartedChrome._downloads.set(id, {
+      ...bigItem(id),
+      filename: "/downloads/big.iso",
+      fileSize: 200 * MiB,
+      state: "in_progress",
+    });
+    const restarted = loadBackground(restartedChrome);
+
+    await restarted.decidePending(id);
+
+    assert.equal(
+      restartedChrome._calls.some(([name]) => name === "handoff"),
+      false,
+      "a persisted claim must not cause another POST",
+    );
+    assert.ok(
+      restartedChrome._calls.some(([name, downloadId]) => name === "cancel" && downloadId === id),
+      "recovery cancels the browser copy already accepted by Grab",
+    );
+    assert.ok(restartedChrome._calls.some(([name, downloadId]) => name === "removeFile" && downloadId === id));
+    assert.ok(
+      restartedChrome._calls.some(([name, query]) => name === "erase" && query.id === id),
+    );
+    assert.equal(restartedChrome._session.has(`claimedDownload:${id}`), false);
+    assert.equal(restartedChrome._session.has(`pendingSize:${id}`), false);
+  });
+
   test("leaves a skipped download alone when only its filename shows the type", async () => {
     const shared = {
       localSettings: pairedLocal(),
