@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { test, describe } = require("node:test");
+const { test, describe, afterEach } = require("node:test");
 const {
   installClosedShadowVideoSniffer,
 } = require("../video-page-sniffer.js");
@@ -14,6 +14,25 @@ const {
 } = require("../content.js");
 
 const CHANNEL = "grab-video-response-sniffer-v1";
+const activeReportBridges = [];
+
+afterEach(() => {
+  for (const bridge of activeReportBridges) bridge.dispose();
+  activeReportBridges.length = 0;
+});
+
+function connectClosedShadowReportBridge(page, reports) {
+  const bridge = installClosedShadowVideoBridge(page, {
+    runtime: {
+      sendMessage() {},
+      onMessage: { addListener() {} },
+    },
+  });
+  assert.ok(bridge, "the isolated report bridge installs");
+  activeReportBridges.push(bridge);
+  bridge.subscribe((message) => reports.push(message));
+  return bridge;
+}
 
 class FakeMutationObserver {
   constructor(callback) {
@@ -225,11 +244,6 @@ describe("closed Shadow DOM observer", () => {
   test("reports active closed-root direct and blob videos but ignores open roots", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
 
     assert.equal(installClosedShadowVideoSniffer(page), true);
 
@@ -264,12 +278,8 @@ describe("closed Shadow DOM observer", () => {
   test("media events publish updates and retire paused and ended videos", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const root = new page.Element().attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/video.mp4");
     root.videos.push(video);
@@ -290,12 +300,8 @@ describe("closed Shadow DOM observer", () => {
   test("retires one closed-root player while preserving another active player", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const root = new page.Element().attachShadow({ mode: "closed" });
     const paused = makeVideo("https://cdn.example.test/paused.mp4");
     const active = makeVideo("https://cdn.example.test/active.mp4");
@@ -317,12 +323,8 @@ describe("closed Shadow DOM observer", () => {
   test("discovers a closed-root video when its detached host is later connected", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const host = new page.Element();
     host.isConnected = false;
     const root = host.attachShadow({ mode: "closed" });
@@ -346,12 +348,8 @@ describe("closed Shadow DOM observer", () => {
   test("different lifecycle priorities do not retain one player's source identity", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const root = new page.Element().attachShadow({ mode: "closed" });
     const paused = makeVideo("https://cdn.example.test/paused.mp4");
     const reset = makeVideo("https://cdn.example.test/reset.mp4");
@@ -378,12 +376,8 @@ describe("closed Shadow DOM observer", () => {
   test("emptied retires the previous source when the element already has a replacement src", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const root = new page.Element().attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/old.mp4");
     root.videos.push(video);
@@ -402,12 +396,8 @@ describe("closed Shadow DOM observer", () => {
   test("removing one closed-root player retires its source while another remains active", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const removedRoot = new page.Element().attachShadow({ mode: "closed" });
     const activeRoot = new page.Element().attachShadow({ mode: "closed" });
     const removed = makeVideo("https://cdn.example.test/removed.mp4");
@@ -432,12 +422,8 @@ describe("closed Shadow DOM observer", () => {
   test("coalesced removal of multiple closed-root players has no single source", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const rootA = new page.Element().attachShadow({ mode: "closed" });
     const rootB = new page.Element().attachShadow({ mode: "closed" });
     const activeRoot = new page.Element().attachShadow({ mode: "closed" });
@@ -471,12 +457,8 @@ describe("closed Shadow DOM observer", () => {
   test("reconnected hosts retain their closed-root observer", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const host = new page.Element();
     const root = host.attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/reconnected.mp4");
@@ -500,12 +482,8 @@ describe("closed Shadow DOM observer", () => {
   test("disable clears stale lifecycle and source state before re-enabling", async () => {
     const page = createPage();
     const reports = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "closed-shadow-videos") {
-        reports.push(event.data);
-      }
-    });
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     const root = new page.Element().attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/disabled.mp4");
     root.videos.push(video);
@@ -526,6 +504,7 @@ describe("closed Shadow DOM observer", () => {
     const page = createPage();
     const original = page.Element.prototype.attachShadow;
     installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
     assert.notStrictEqual(page.Element.prototype.attachShadow, original);
 
     page.postMessage({ channel: CHANNEL, type: "disable" });
