@@ -479,15 +479,8 @@ if (
     timer = setTimeout(report, 400);
   }
 
-  function onClosedShadowVideoSnapshot(event) {
-    const message = event && event.data;
-    if (
-      !closedShadowWindow ||
-      event.source !== closedShadowWindow ||
-      !message ||
-      message.channel !== CLOSED_SHADOW_VIDEO_CHANNEL ||
-      message.type !== "closed-shadow-videos"
-    ) return;
+  function onClosedShadowVideoSnapshot(message) {
+    if (!message || message.type !== "closed-shadow-videos") return;
     closedShadowVideos = normalizeClosedShadowVideoReport(message.videos);
     const lifecycle = normalizeClosedShadowVideoLifecycle(message);
     scheduleReport(
@@ -497,7 +490,19 @@ if (
     );
   }
 
+  // video-sniffer-bridge.js runs at document_start in the isolated world.
+  // Subscribe here so private closed-root payloads never cross window messages.
+  const closedShadowBridge = globalThis.__grabClosedShadowVideoBridge || null;
+  if (closedShadowBridge && typeof closedShadowBridge.subscribe === "function") {
+    closedShadowBridge.subscribe(onClosedShadowVideoSnapshot);
+  }
+
   function requestClosedShadowVideoSnapshot() {
+    if (closedShadowBridge && typeof closedShadowBridge.requestSnapshot === "function") {
+      closedShadowBridge.requestSnapshot();
+      return;
+    }
+    // This fallback asks for a snapshot only; the payload still uses the port.
     if (!closedShadowWindow || typeof closedShadowWindow.postMessage !== "function") return;
     try {
       closedShadowWindow.postMessage({
@@ -509,10 +514,7 @@ if (
     }
   }
 
-  if (closedShadowWindow && typeof closedShadowWindow.addEventListener === "function") {
-    closedShadowWindow.addEventListener("message", onClosedShadowVideoSnapshot);
-    requestClosedShadowVideoSnapshot();
-  }
+  requestClosedShadowVideoSnapshot();
 
   function onPlay(e) {
     const t = e && e.target;
