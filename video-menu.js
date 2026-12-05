@@ -2042,14 +2042,26 @@ function applyVideoReportState(finds, frameId, msg, classified) {
     // A pause/end report can be coalesced with another player's active report.
     // Apply the marker to that new snapshot immediately; reset reports stay
     // retired until a later non-lifecycle active report arrives.
-    if (
-      candidates.length > 0 &&
-      lifecycle !== "reset" &&
+    const sameLifecycleBlobIsActive =
       lifecycleSource !== null &&
-      !candidates.some((video) =>
+      candidates.some((video) =>
         video && video.blob === true &&
         validBlobUrl(video.blobUrl) === lifecycleSource
-      )
+      );
+    const hasMultiplePlayers =
+      previousVideos.length > 1 ||
+      candidates.length > 1 ||
+      Boolean(
+        retiredBeforeReport &&
+        Number.isInteger(retiredBeforeReport.videoCount) &&
+        retiredBeforeReport.videoCount > 1
+      );
+    const coalescedAmbiguousLifecycle =
+      lifecycleSource === null && hasMultiplePlayers && candidates.length > 0;
+    if (
+      candidates.length > 0 &&
+      !sameLifecycleBlobIsActive &&
+      (lifecycle !== "reset" || coalescedAmbiguousLifecycle)
     ) {
       if (resumeRetiredFrame(finds, frameId, candidates)) changed = true;
     }

@@ -3546,6 +3546,50 @@ describe("detection wiring", () => {
     assert.equal(finds.retiredFrames.has(0), false);
   });
 
+  test("ambiguous multi-player lifecycle reports keep remaining active players visible", async () => {
+    for (const lifecycle of ["pause", "ended", "reset"]) {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const L = chrome._listeners;
+      const tabId = 755;
+      const pausedVideo = {
+        src: null,
+        blob: true,
+        blobUrl: "blob:https://example.com/paused-" + lifecycle,
+        elementId: 900_000_001,
+      };
+      const activeVideo = {
+        src: null,
+        blob: true,
+        blobUrl: "blob:https://example.com/active-" + lifecycle,
+        elementId: 900_000_002,
+      };
+      const sender = { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 };
+
+      await L["runtime.onMessage"](
+        { type: "grab-videos-detected", videos: [pausedVideo, activeVideo] },
+        sender,
+      );
+      await L["runtime.onMessage"](
+        {
+          type: "grab-videos-detected",
+          videos: [activeVideo],
+          replaceFrame: true,
+          lifecycle,
+        },
+        sender,
+      );
+
+      const finds = bg._videoFinds.get(tabId);
+      assert.deepEqual(finds.frames.get(0), [activeVideo], lifecycle);
+      assert.equal(
+        finds.retiredFrames.has(0),
+        false,
+        lifecycle + " from an unknown player must not hide its active peer",
+      );
+    }
+  });
+
   test("an unrelated video reset does not clear the sole active blob player's manifest", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
