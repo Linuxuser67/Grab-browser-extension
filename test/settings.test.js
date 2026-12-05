@@ -88,6 +88,43 @@ function setup({
   return { state, elements, context, doc, chrome };
 }
 
+test("a settings page writes only the preference that changed", async () => {
+  const { state, elements, context, doc } = setup({
+    sync: {
+      interceptDownloads: false,
+      skipTypes: "zip",
+      showContextMenu: true,
+      detectVideos: false,
+      minSizeMB: 25,
+    },
+  });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  // Another page changes unrelated preferences while this form remains open.
+  state.sync.interceptDownloads = true;
+  state.sync.showContextMenu = false;
+  const skip = elements.get("skipTypes");
+  skip.value = "pdf";
+  await skip.listeners.get("change")();
+
+  assert.equal(state.sync.skipTypes, "pdf");
+  assert.equal(state.sync.interceptDownloads, true);
+  assert.equal(state.sync.showContextMenu, false);
+});
+
+test("getSettings normalizes corrupted stored skip lists before the worker uses them", async () => {
+  const { context } = setup({ sync: { skipTypes: ["zip", "pdf"] } });
+  const settings = await context.getSettings();
+
+  assert.equal(settings.skipTypes, "zip, pdf");
+  assert.equal(
+    context.isSkipped("https://example.com/report.pdf", settings.skipTypes),
+    true,
+  );
+});
+
 test("shared.js declares the optional page origins once", () => {
   const { context } = setup();
   // Top-level const is not a property of the context object; evaluate it.
