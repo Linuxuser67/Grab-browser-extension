@@ -243,7 +243,7 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
-  test("skips oversized XHR bodies before reading responseText", async () => {
+  test("sniffs XHR manifest prefixes when the body is larger than the prefix limit", async () => {
     let responseTextReads = 0;
     class FakeXhr {
       constructor() {
@@ -290,12 +290,61 @@ describe("page response observation", () => {
     xhr.send();
     await flushTasks();
 
-    assert.equal(
-      responseTextReads,
-      0,
-      "declared oversized responses must not materialize responseText",
-    );
-    assert.equal(candidates.length, 0);
+    assert.equal(responseTextReads, 1, "bounded XHR inspection reads the body prefix");
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].kind, "hls");
+  });
+
+  test("skips XHR bodies above the inspection limit before reading responseText", async () => {
+    const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
+    let responseTextReads = 0;
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://cdn.example.com/api/too-large";
+        Object.defineProperty(this, "responseText", {
+          get() {
+            responseTextReads += 1;
+            return "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+          },
+        });
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        if (name.toLowerCase() === "content-type") return "application/octet-stream";
+        if (name.toLowerCase() === "content-length") return String(MAX_XHR_INSPECTION_BYTES + 1);
+        return null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) listener.call(this);
+      }
+    }
+
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://cdn.example.com/api/too-large");
+    xhr.send();
+    await flushTasks();
+
+    assert.equal(responseTextReads, 0, "very large declared XHR bodies are not materialized");
+    assert.deepEqual(candidates, []);
   });
 
   test("sniffs XHR GET manifests but ignores POST", async () => {

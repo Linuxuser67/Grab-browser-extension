@@ -7,6 +7,9 @@
   const CHANNEL = "grab-video-response-sniffer-v1";
   const INSTALL_FLAG = "__grabVideoResponseSnifferV1";
   const MAX_PREFIX_BYTES = 16 * 1024;
+  // XHR exposes the entire responseText, unlike fetch's streamed prefix read.
+  // Bound that materialization separately from the smaller signature prefix.
+  const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
   const MAX_PENDING_CANDIDATES = 16;
   const MAX_SEEN_CANDIDATES = 128;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
@@ -51,7 +54,7 @@
 
   function declaredLengthExceedsLimit(value) {
     if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) return false;
-    return Number(value) > MAX_PREFIX_BYTES;
+    return Number(value) > MAX_XHR_INSPECTION_BYTES;
   }
 
   function normalizeHttpUrl(value, target) {
@@ -286,8 +289,10 @@
                 if (!genericContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeHttpUrl(this.responseURL || requestedUrl, target);
-                if (!url || typeof this.responseText !== "string") return;
-                inspectText(url, contentType, this.responseText.slice(0, MAX_PREFIX_BYTES));
+                if (!url) return;
+                const responseText = this.responseText;
+                if (typeof responseText !== "string") return;
+                inspectText(url, contentType, responseText.slice(0, MAX_PREFIX_BYTES));
               } catch {
                 // Accessing responseText is forbidden for non-text response types.
               }
