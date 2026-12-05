@@ -2067,7 +2067,7 @@ function snapshotVideoFinds(finds) {
   const snapshot = {
     version: 3,
     frames: expanded.frames,
-    observations: compactVideoObservations(legacy, finds),
+    observations: compactVideoObservations(expanded, finds),
     captions: expanded.captionsFrames,
     sniffSequence: expanded.sniffSequence,
     retiredFrames: expanded.retiredFrames,
