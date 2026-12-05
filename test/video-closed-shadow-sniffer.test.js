@@ -241,6 +241,48 @@ describe("closed Shadow DOM observer", () => {
     }
   });
 
+  test("does not suppress page listeners for an invalid closed-shadow connect request", () => {
+    const page = createPage();
+    installClosedShadowVideoSniffer(page);
+    const visibleMessages = [];
+    page.addEventListener("message", (event) => visibleMessages.push(event.data), true);
+    const forged = {
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "invalid",
+    };
+
+    page.postMessage(forged);
+    assert.deepEqual(visibleMessages, [forged]);
+  });
+
+  test("does not suppress page listeners or close a port for an invalid handoff token", () => {
+    const page = createPage();
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    const visibleMessages = [];
+    page.addEventListener("message", (event) => visibleMessages.push(event.data), true);
+    const forgedChannel = new page.MessageChannel();
+    const forged = {
+      channel: CHANNEL,
+      type: "closed-shadow-port",
+      requestId: "0".repeat(32),
+    };
+
+    try {
+      page.postMessage(forged, "*", [forgedChannel.port2]);
+      assert.deepEqual(visibleMessages, [forged]);
+      assert.equal(forgedChannel.port2.closed, false, "the bridge leaves unrelated page ports alone");
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   test("reports active closed-root direct and blob videos but ignores open roots", async () => {
     const page = createPage();
     const reports = [];
