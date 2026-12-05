@@ -469,6 +469,40 @@ describe("closed Shadow DOM report validation and merge", () => {
     assert.equal(videos[1].blobUrl, "blob:https://player.example/opaque");
   });
 
+  test("clamps closed-shadow decoded heights to the supported maximum", () => {
+    const normalized = normalizeClosedShadowVideoReport([
+      {
+        src: "https://cdn.example.test/oversized.mp4",
+        blob: false,
+        elementId: 900_000_010,
+        height: 12_000,
+      },
+      {
+        src: "https://cdn.example.test/fractional.mp4",
+        blob: false,
+        elementId: 900_000_011,
+        height: 1080.9,
+      },
+      {
+        src: "https://cdn.example.test/invalid.mp4",
+        blob: false,
+        elementId: 900_000_012,
+        height: Infinity,
+      },
+      {
+        src: "https://cdn.example.test/negative.mp4",
+        blob: false,
+        elementId: 900_000_013,
+        height: -1,
+      },
+    ]);
+
+    assert.equal(normalized[0].height, 8640);
+    assert.equal(normalized[1].height, 1080);
+    assert.equal("height" in normalized[2], false);
+    assert.equal("height" in normalized[3], false);
+  });
+
   test("merges closed-root videos without replacing regular DOM ownership", () => {
     const openVideo = { src: "https://cdn.example.test/shared.mp4", blob: false };
     const closed = normalizeClosedShadowVideoReport([
