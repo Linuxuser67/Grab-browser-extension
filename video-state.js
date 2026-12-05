@@ -2148,7 +2148,14 @@ function expandCompactVideoSnapshot(saved) {
   let remainingMedia = MAX_VIDEO_FRAMES * MAX_MEDIA_SNIFFS_PER_FRAME;
   let remainingWhole = MAX_VIDEO_FRAMES * MAX_MEDIA_SNIFFS_PER_FRAME;
   let remainingKinds = MAX_VIDEO_KIND_ENTRIES;
-  for (const pair of Array.isArray(saved.observations) ? saved.observations : []) {
+  // Keep the protected top frame ahead of child frames when applying the
+  // shared manifest budget. Preserve the saved order within each group.
+  const observationPairs = Array.isArray(saved.observations) ? saved.observations : [];
+  const orderedObservationPairs = [
+    ...observationPairs.filter((pair) => Array.isArray(pair) && pair[0] === 0),
+    ...observationPairs.filter((pair) => !Array.isArray(pair) || pair[0] !== 0),
+  ];
+  for (const pair of orderedObservationPairs) {
     if (
       !Array.isArray(pair) || pair.length !== 2 ||
       !Number.isInteger(pair[0]) || pair[0] < 0 ||
