@@ -120,7 +120,7 @@ test("getSettings normalizes corrupted stored skip lists before the worker uses 
 
   assert.equal(settings.skipTypes, "zip, pdf");
   assert.equal(
-    context.isSkipped("https://example.com/report.pdf", settings.skipTypes),
+    context.isSkipped("not-a-url", settings.skipTypes, "report.pdf"),
     true,
   );
 });
