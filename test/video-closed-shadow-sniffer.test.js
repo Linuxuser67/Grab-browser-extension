@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { test, describe } = require("node:test");
 const {
   installClosedShadowVideoSniffer,
-} = require("../video-closed-shadow-sniffer.js");
+} = require("../video-page-sniffer.js");
 const {
   normalizeClosedShadowVideoReport,
   mergeClosedShadowVideoSnapshot,
@@ -57,16 +57,18 @@ class FakeShadowRoot {
   }
 }
 
-class FakeElement {
-  constructor() {
-    this.isConnected = true;
-    this.shadowRoot = null;
-  }
-  attachShadow(options) {
-    const root = new FakeShadowRoot(this);
-    if (options && options.mode === "open") this.shadowRoot = root;
-    return root;
-  }
+function createFakeElementClass() {
+  return class FakeElement {
+    constructor() {
+      this.isConnected = true;
+      this.shadowRoot = null;
+    }
+    attachShadow(options) {
+      const root = new FakeShadowRoot(this);
+      if (options && options.mode === "open") this.shadowRoot = root;
+      return root;
+    }
+  };
 }
 
 function createPage() {
@@ -74,7 +76,7 @@ function createPage() {
   const document = { observers: [] };
   const page = {
     location: { href: "https://player.example/watch" },
-    Element: FakeElement,
+    Element: createFakeElementClass(),
     MutationObserver: FakeMutationObserver,
     document,
     addEventListener(type, listener) {
@@ -122,7 +124,7 @@ describe("closed Shadow DOM observer", () => {
 
     assert.equal(installClosedShadowVideoSniffer(page), true);
 
-    const closedRoot = new FakeElement().attachShadow({ mode: "closed" });
+    const closedRoot = new page.Element().attachShadow({ mode: "closed" });
     const direct = makeVideo("https://cdn.example.test/video.mp4?token=abc");
     const blob = makeVideo("blob:https://player.example/opaque");
     closedRoot.videos.push(direct, blob);
@@ -140,7 +142,7 @@ describe("closed Shadow DOM observer", () => {
       video.elementId <= 999_999_999
     ));
 
-    const openRoot = new FakeElement().attachShadow({ mode: "open" });
+    const openRoot = new page.Element().attachShadow({ mode: "open" });
     openRoot.videos.push(makeVideo("https://cdn.example.test/open.mp4"));
     page.postMessage({ channel: CHANNEL, type: "closed-shadow-snapshot-request" });
     assert.equal(
@@ -159,7 +161,7 @@ describe("closed Shadow DOM observer", () => {
       }
     });
     installClosedShadowVideoSniffer(page);
-    const root = new FakeElement().attachShadow({ mode: "closed" });
+    const root = new page.Element().attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/video.mp4");
     root.videos.push(video);
 
@@ -185,7 +187,7 @@ describe("closed Shadow DOM observer", () => {
       }
     });
     installClosedShadowVideoSniffer(page);
-    const root = new FakeElement().attachShadow({ mode: "closed" });
+    const root = new page.Element().attachShadow({ mode: "closed" });
     const paused = makeVideo("https://cdn.example.test/paused.mp4");
     const active = makeVideo("https://cdn.example.test/active.mp4");
     root.videos.push(paused, active);
@@ -212,7 +214,7 @@ describe("closed Shadow DOM observer", () => {
       }
     });
     installClosedShadowVideoSniffer(page);
-    const host = new FakeElement();
+    const host = new page.Element();
     host.isConnected = false;
     const root = host.attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/deferred.mp4");
@@ -239,7 +241,7 @@ describe("closed Shadow DOM observer", () => {
       }
     });
     installClosedShadowVideoSniffer(page);
-    const host = new FakeElement();
+    const host = new page.Element();
     const root = host.attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/reconnected.mp4");
     root.videos.push(video);
@@ -261,15 +263,15 @@ describe("closed Shadow DOM observer", () => {
 
   test("disable restores attachShadow and enable reinstalls the observer", () => {
     const page = createPage();
-    const original = FakeElement.prototype.attachShadow;
+    const original = page.Element.prototype.attachShadow;
     installClosedShadowVideoSniffer(page);
-    assert.notStrictEqual(FakeElement.prototype.attachShadow, original);
+    assert.notStrictEqual(page.Element.prototype.attachShadow, original);
 
     page.postMessage({ channel: CHANNEL, type: "disable" });
-    assert.strictEqual(FakeElement.prototype.attachShadow, original);
+    assert.strictEqual(page.Element.prototype.attachShadow, original);
 
     page.postMessage({ channel: CHANNEL, type: "enable" });
-    assert.notStrictEqual(FakeElement.prototype.attachShadow, original);
+    assert.notStrictEqual(page.Element.prototype.attachShadow, original);
   });
 });
 
