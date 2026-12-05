@@ -120,6 +120,47 @@ async function waitForReport(reports, predicate = () => true, timeoutMs = 1000) 
 }
 
 describe("closed Shadow DOM observer", () => {
+  test("a throwing mode getter cannot change a successful native attachShadow call", () => {
+    const page = createPage();
+    installClosedShadowVideoSniffer(page);
+    const host = new page.Element();
+    let reads = 0;
+    const options = {
+      get mode() {
+        reads += 1;
+        if (reads > 1) throw new Error("mode getter changed after native conversion");
+        return "closed";
+      },
+    };
+
+    let root;
+    assert.doesNotThrow(() => { root = host.attachShadow(options); });
+    assert.ok(root, "the native shadow root is returned");
+    assert.equal(reads, 2, "the native call and wrapper each access the mode getter");
+  });
+
+  test("a closed-root observation error cannot escape after native attachShadow succeeds", () => {
+    const page = createPage();
+    const Element = createFakeElementClass();
+    const originalAttachShadow = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (options) {
+      const root = Reflect.apply(originalAttachShadow, this, [options]);
+      Object.defineProperty(root, "querySelectorAll", {
+        configurable: true,
+        get() { throw new Error("injected root observation failure"); },
+      });
+      return root;
+    };
+    page.Element = Element;
+    installClosedShadowVideoSniffer(page);
+
+    let root;
+    assert.doesNotThrow(() => {
+      root = new page.Element().attachShadow({ mode: "closed" });
+    });
+    assert.ok(root, "the native root survives optional instrumentation failure");
+  });
+
   test("reports active closed-root direct and blob videos but ignores open roots", async () => {
     const page = createPage();
     const reports = [];
