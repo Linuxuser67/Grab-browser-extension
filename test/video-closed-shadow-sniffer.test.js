@@ -256,7 +256,7 @@ describe("closed Shadow DOM observer", () => {
     assert.deepEqual(visibleMessages, [forged]);
   });
 
-  test("does not suppress page listeners or close a port for an invalid handoff token", () => {
+  test("does not suppress page listeners or close a page port after the private handoff completes", () => {
     const page = createPage();
     const bridge = installClosedShadowVideoBridge(page, {
       runtime: {
@@ -265,6 +265,12 @@ describe("closed Shadow DOM observer", () => {
       },
     });
     assert.ok(bridge);
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    // The bridge's first request can precede the MAIN-world sniffer. Retry now
+    // that its listener is installed, then verify the private port is active.
+    bridge.requestSnapshot();
+    assert.equal(bridge.requestSnapshot(), true);
+
     const visibleMessages = [];
     page.addEventListener("message", (event) => visibleMessages.push(event.data), true);
     const forgedChannel = new page.MessageChannel();
