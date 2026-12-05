@@ -2353,7 +2353,7 @@ function restoreSavedVideoFrames(savedFrames) {
       if (title) item.title = title;
       if (blobUrl) item.blobUrl = blobUrl;
       const height = normalizedVideoHeight(video.height);
-    if (height > 0) item.height = height;
+      if (height > 0) item.height = height;
       if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
         item.elementId = video.elementId;
       }
