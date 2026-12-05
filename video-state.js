@@ -22,6 +22,7 @@ const ADAPTIVE_QUERY_PARAMETER_LIMIT = 16;
 const MIN_WHOLE_VIDEO_MEDIA_BYTES = 1024 * 1024;
 const RETIRED_FRAME_TTL_MS = 5 * 60 * 1000;
 const videoFinds = new Map();
+const frameActivityByFinds = new WeakMap();
 const VIDEO_LIFECYCLE_VALUES = Object.freeze(["pause", "ended", "reset"]);
 
 function normalizeVideoLifecycle(value) {
@@ -732,30 +733,91 @@ function trackedFrameIds(f) {
   return ids;
 }
 
-/// Drop every trace of a frame. Chrome's frame ids grow with the frame, so
-/// the smallest id is the oldest one.
+/// Record recent frame activity without expanding the persisted snapshot format.
+function noteFrameActivity(f, frameId, observedAt = Date.now()) {
+  let activity = frameActivityByFinds.get(f);
+  if (!activity) {
+    activity = new Map();
+    frameActivityByFinds.set(f, activity);
+  }
+  const now = Date.now();
+  const eventTime = Number.isFinite(observedAt) && observedAt >= 0
+    ? Math.min(observedAt, now + 60_000)
+    : now;
+  activity.set(frameId, Math.max(activity.get(frameId) || 0, eventTime));
+}
+
+/// Use live activity first, then persisted observations and player start times
+/// as a conservative recency estimate after a worker has restarted.
+function frameLastActivityAt(f, frameId) {
+  const activity = frameActivityByFinds.get(f);
+  let latest = activity instanceof Map ? activity.get(frameId) || 0 : 0;
+  const sniffTimes = f.sniffTimesByFrame instanceof Map
+    ? f.sniffTimesByFrame.get(frameId)
+    : null;
+  if (sniffTimes instanceof Map) {
+    for (const observedAt of sniffTimes.values()) {
+      if (Number.isFinite(observedAt) && observedAt >= 0) latest = Math.max(latest, observedAt);
+    }
+  }
+  const captions = f.captionsByFrame instanceof Map ? f.captionsByFrame.get(frameId) : null;
+  if (Array.isArray(captions)) {
+    for (const caption of captions) {
+      if (caption && Number.isFinite(caption.observedAt) && caption.observedAt >= 0) {
+        latest = Math.max(latest, caption.observedAt);
+      }
+    }
+  }
+  const retired = f.retiredFrames instanceof Map ? f.retiredFrames.get(frameId) : null;
+  if (retired && Number.isFinite(retired.retiredAt) && retired.retiredAt >= 0) {
+    latest = Math.max(latest, retired.retiredAt);
+  }
+  const videos = f.frames instanceof Map ? f.frames.get(frameId) : null;
+  if (Array.isArray(videos)) {
+    for (const video of videos) {
+      if (video && Number.isFinite(video.loadStartedAt) && video.loadStartedAt >= 0) {
+        latest = Math.max(latest, video.loadStartedAt);
+      }
+    }
+  }
+  return latest;
+}
+
+function hasActiveFrameVideos(f, frameId) {
+  const videos = f.frames instanceof Map ? f.frames.get(frameId) : null;
+  return Array.isArray(videos) && videos.length > 0;
+}
+
+/// Compare frames oldest-first; active players sort after inactive frames.
+function compareFramesOldestFirst(f, leftId, rightId) {
+  const activeDifference =
+    Number(hasActiveFrameVideos(f, leftId)) - Number(hasActiveFrameVideos(f, rightId));
+  if (activeDifference !== 0) return activeDifference;
+  return frameLastActivityAt(f, leftId) - frameLastActivityAt(f, rightId) || leftId - rightId;
+}
+
+/// Drop every trace of a frame, including its ephemeral recency record.
 function dropFrame(f, frameId) {
   for (const key of FRAME_MAP_KEYS) {
     const map = f[key];
     if (map instanceof Map) map.delete(frameId);
   }
+  const activity = frameActivityByFinds.get(f);
+  if (activity instanceof Map) activity.delete(frameId);
 }
 
-/// Evict the oldest tracked frame to free a slot. The top frame is kept
-/// (its title tracks SPA navigation), and so is `keepId`.
+/// Evict the least recently updated inactive frame; never discard an active player.
 function evictOldestFrame(f, keepId) {
   let victim = null;
   for (const id of trackedFrameIds(f)) {
-    if (id === 0 || id === keepId) continue;
-    if (victim === null || id < victim) victim = id;
+    if (id === 0 || id === keepId || hasActiveFrameVideos(f, id)) continue;
+    if (victim === null || compareFramesOldestFirst(f, id, victim) < 0) victim = id;
   }
   if (victim === null) return false;
   dropFrame(f, victim);
   return true;
 }
 
-/// Evict the oldest frames that hold videos until `needed` item slots are
-/// free, so a new detection is never dropped for lack of room.
 function freeVideoSlots(f, keepId, needed) {
   let freed = 0;
   while (freed < needed) {
@@ -763,7 +825,7 @@ function freeVideoSlots(f, keepId, needed) {
     for (const [id, videos] of f.frames) {
       if (id === 0 || id === keepId) continue;
       if (!videos || videos.length === 0) continue;
-      if (victim === null || id < victim) victim = id;
+      if (victim === null || compareFramesOldestFirst(f, id, victim) < 0) victim = id;
     }
     if (victim === null) return freed;
     freed += f.frames.get(victim).length;
@@ -772,6 +834,7 @@ function freeVideoSlots(f, keepId, needed) {
   return freed;
 }
 
+/// Videos retained for the tab, excluding one frame.
 /// Videos retained for the tab, excluding one frame.
 function countFrameVideos(f, excludeId) {
   let total = 0;
@@ -788,9 +851,10 @@ function pruneTrackedFrames(f) {
   const ids = trackedFrameIds(f);
   if (ids.size <= MAX_VIDEO_FRAMES) return;
   const keep = new Set([0]);
-  for (const id of [...ids].filter((id) => id !== 0).sort((a, b) => b - a).slice(0, MAX_VIDEO_FRAMES - 1)) {
-    keep.add(id);
-  }
+  const newestFirst = [...ids]
+    .filter((id) => id !== 0)
+    .sort((left, right) => compareFramesOldestFirst(f, right, left));
+  for (const id of newestFirst.slice(0, MAX_VIDEO_FRAMES - 1)) keep.add(id);
   for (const id of ids) {
     if (!keep.has(id)) dropFrame(f, id);
   }

@@ -1358,6 +1358,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   if (!tracked.has(sourceFrame) && tracked.size >= MAX_VIDEO_FRAMES) {
     if (!evictOldestFrame(f, sourceFrame)) return false;
   }
+  noteFrameActivity(f, sourceFrame, observedAt);
   const promotedNames = observeAdaptiveQueryVariants(f, sourceFrame, url, observedAt);
   const identityForUrl = (candidate) => videoUrlIdentityKey(candidate, f, sourceFrame);
   let changed = promotedNames.length > 0 && collapseAdaptiveQueryPath(
@@ -1996,14 +1997,17 @@ function applyVideoReportState(finds, frameId, msg, classified) {
     coalescedSameBlobResume,
   } = classified;
   let changed = false;
-
-  if (candidates.length > 0) {
-    // Bound frame state before accepting reports. Preserve the top frame when
-    // replacing an older entry because its title tracks SPA navigation.
+  const needsFrameSlot = candidates.length > 0 || replaceFrame;
+  if (needsFrameSlot) {
     const tracked = trackedFrameIds(finds);
     if (!tracked.has(frameId) && tracked.size >= MAX_VIDEO_FRAMES) {
-      if (evictOldestFrame(finds, frameId)) changed = true;
+      if (!evictOldestFrame(finds, frameId)) return false;
+      changed = true;
     }
+    noteFrameActivity(finds, frameId, msg.lifecycleAt);
+  }
+
+  if (candidates.length > 0) {
     const otherVideoCount = countFrameVideos(finds, frameId);
     const overflow = otherVideoCount + candidates.length - MAX_VIDEO_ITEMS;
     if (overflow > 0) {
