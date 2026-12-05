@@ -44,6 +44,8 @@ function makeOptions({
   cookiePermission = true,
   delayInitialLoad = false,
   delayToggleLoad = false,
+  failSavePairing = false,
+  delayPermissionRequest = false,
 } = {}) {
   const elements = new Map();
   const pendingMessages = [];
@@ -80,6 +82,16 @@ function makeOptions({
 
   const requests = [];
   const permissionGestures = [];
+  let permissionRequestStartedResolve;
+  const permissionRequestStarted = new Promise((resolve) => {
+    permissionRequestStartedResolve = resolve;
+  });
+  let releasePermissionRequest;
+  const permissionRequestGate = delayPermissionRequest
+    ? new Promise((resolve) => {
+        releasePermissionRequest = resolve;
+      })
+    : null;
   let userGestureActive = false;
   let releaseCalls = 0;
   // Local storage holds the pairing code and the cookie-forwarding toggle.
@@ -96,6 +108,8 @@ function makeOptions({
       request: async (query) => {
         requests.push(query);
         permissionGestures.push(userGestureActive);
+        permissionRequestStartedResolve();
+        if (permissionRequestGate) await permissionRequestGate;
         return cookiePermission;
       },
       contains: async () => cookiePermission,
@@ -144,6 +158,7 @@ function makeOptions({
       return savedCode;
     },
     async savePairingCode(raw) {
+      if (failSavePairing) throw new Error("storage unavailable");
       const code = normalizePairingCode(raw);
       if (code !== "" && !pairingCodePattern.test(code)) return false;
       savedCode = code;
@@ -162,6 +177,8 @@ function makeOptions({
     releaseInitialRead,
     toggleReadStarted,
     releaseToggleRead,
+    permissionRequestStarted,
+    releasePermissionRequest,
     local,
     get savedCode() {
       return savedCode;
@@ -387,6 +404,31 @@ test("a toggle change during pairing verification refreshes the cookie status", 
 
   await waitFor(() => status.textContent.startsWith("Verified"));
   assert.match(status.textContent, /Cookie forwarding is off/);
+});
+
+test("a failed pairing save releases a permission granted by its pending prompt", async () => {
+  const ui = makeOptions({
+    storedCode: "",
+    cookiePermission: true,
+    failSavePairing: true,
+    delayPermissionRequest: true,
+  });
+  const codeInput = ui.elements.get("pairingCode");
+  const saveButton = ui.elements.get("savePairing");
+
+  await waitFor(() => ui.elements.get("pairingStatus").textContent === "Not paired: links only");
+  codeInput.value = VALID_CODE;
+  codeInput.listeners.get("input")();
+
+  const savePromise = saveButton.listeners.get("click")();
+  await ui.permissionRequestStarted;
+  assert.equal(ui.releaseCalls, 0, "cleanup waits until the permission prompt has settled");
+
+  ui.releasePermissionRequest();
+  await savePromise;
+
+  assert.equal(ui.savedCode, "", "the failed storage write did not pair the extension");
+  assert.equal(ui.releaseCalls, 1, "the newly granted but unused permission is released");
 });
 
 test("unpairing releases the optional permissions it no longer needs", async () => {
