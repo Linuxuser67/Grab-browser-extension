@@ -202,6 +202,35 @@ describe("closed Shadow DOM observer", () => {
     assert.equal((await waitForReport(reports)).videos.length, 1);
   });
 
+  test("reconnected hosts retain their closed-root observer", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const host = new FakeElement();
+    const root = host.attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/reconnected.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    assert.equal((await waitForReport(reports)).videos.length, 1);
+
+    host.isConnected = false;
+    for (const observer of page.document.observers) {
+      observer.trigger([{ addedNodes: [], removedNodes: [host] }]);
+    }
+    assert.deepEqual((await waitForReport(reports)).videos, []);
+
+    host.isConnected = true;
+    for (const observer of page.document.observers) {
+      observer.trigger([{ addedNodes: [host], removedNodes: [] }]);
+    }
+    assert.equal((await waitForReport(reports)).videos.length, 1);
+  });
+
   test("disable restores attachShadow and enable reinstalls the observer", () => {
     const page = createPage();
     const original = FakeElement.prototype.attachShadow;
