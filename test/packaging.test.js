@@ -98,6 +98,32 @@ test("Firefox lint and Chrome/Firefox release staging use the same runtime file 
 
 
 
+test("packager rejects filesystem root and home directory output paths", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-roots-"));
+  try {
+    const source = path.join(temporary, "repository");
+    fs.mkdirSync(source);
+    const python = [
+      "import importlib.util, sys",
+      "from pathlib import Path",
+      "module_path, source = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "module.ROOT = Path(source).resolve()",
+      "for output in (Path('/'), Path.home().resolve()):",
+      "    try:",
+      "        module.validate_output_destination(output)",
+      "    except ValueError:",
+      "        continue",
+      "    raise SystemExit(f'unsafe output accepted: {output}')",
+    ].join("\n");
+    execFileSync("python3", ["-c", python, PACKAGER, source]);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
 test("packager refuses --force destinations that contain the source repository", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-ancestor-"));
   try {
