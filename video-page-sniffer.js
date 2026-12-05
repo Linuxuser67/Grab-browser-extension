@@ -289,8 +289,10 @@
                 if (!genericContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeHttpUrl(this.responseURL || requestedUrl, target);
-                if (!url || typeof this.responseText !== "string") return;
-                inspectText(url, contentType, this.responseText.slice(0, MAX_PREFIX_BYTES));
+                if (!url) return;
+                const responseText = this.responseText;
+                if (typeof responseText !== "string") return;
+                inspectText(url, contentType, responseText.slice(0, MAX_PREFIX_BYTES));
               } catch {
                 // Accessing responseText is forbidden for non-text response types.
               }
