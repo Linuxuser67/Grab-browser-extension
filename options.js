@@ -42,7 +42,7 @@ function isCurrentPairingOperation(revision, code) {
 async function verifySavedPairing(code, cookieAccessStatus, revision) {
   let reply;
   try {
-    reply = await chrome.runtime.sendMessage({ type: "grab-status" });
+    reply = await chrome.runtime.sendMessage({ type: "grab-status", force: true });
   } catch {
     // The worker may be restarting or unavailable.
   }

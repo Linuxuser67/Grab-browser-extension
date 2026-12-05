@@ -105,7 +105,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       typeof extensionRoot !== "string" ||
       !sender.url.startsWith(extensionRoot)
     ) return false;
-    grabStatus().then(sendResponse);
+    grabStatus({ force: msg.force === true }).then(sendResponse);
     return true; // Keep the channel open for the async answer.
   }
   return onVideoReport(msg, sender);

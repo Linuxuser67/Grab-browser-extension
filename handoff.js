@@ -1282,8 +1282,11 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 
-async function grabStatus() {
-  const secret = await getPairingCode();
+const GRAB_STATUS_CACHE_TTL_MS = 15_000;
+let cachedGrabStatus = null;
+let pendingGrabStatus = null;
+
+async function readGrabStatus(secret) {
   let hello;
   try {
     hello = await fetchGrabHello();
@@ -1309,5 +1312,40 @@ async function grabStatus() {
   } catch {
     // Crypto/response failures are not proof that the app is stopped.
     return { state: "unverified" };
+  }
+}
+
+/// Popup polls every five seconds; a short cache bounds repeated /hello calls.
+/// Options can force a fresh probe after the user saves or verifies a code.
+async function grabStatus({ force = false } = {}) {
+  const secret = await getPairingCode();
+  const now = Date.now();
+  if (
+    !force &&
+    cachedGrabStatus &&
+    cachedGrabStatus.secret === secret &&
+    now - cachedGrabStatus.checkedAt < GRAB_STATUS_CACHE_TTL_MS
+  ) {
+    return cachedGrabStatus.result;
+  }
+
+  if (pendingGrabStatus && pendingGrabStatus.secret === secret) {
+    return pendingGrabStatus.promise;
+  }
+
+  const request = { secret, promise: null };
+  request.promise = (async () => {
+    const result = await readGrabStatus(secret);
+    if (pendingGrabStatus === request) {
+      cachedGrabStatus = { secret, result, checkedAt: Date.now() };
+    }
+    return result;
+  })();
+  pendingGrabStatus = request;
+
+  try {
+    return await request.promise;
+  } finally {
+    if (pendingGrabStatus === request) pendingGrabStatus = null;
   }
 }
