@@ -783,16 +783,8 @@ function frameLastActivityAt(f, frameId) {
   return latest;
 }
 
-function hasActiveFrameVideos(f, frameId) {
-  const videos = f.frames instanceof Map ? f.frames.get(frameId) : null;
-  return Array.isArray(videos) && videos.length > 0;
-}
-
-/// Compare frames oldest-first; active players sort after inactive frames.
+/// Compare frames by their most recent observed activity; frame ID breaks ties.
 function compareFramesOldestFirst(f, leftId, rightId) {
-  const activeDifference =
-    Number(hasActiveFrameVideos(f, leftId)) - Number(hasActiveFrameVideos(f, rightId));
-  if (activeDifference !== 0) return activeDifference;
   return frameLastActivityAt(f, leftId) - frameLastActivityAt(f, rightId) || leftId - rightId;
 }
 
@@ -806,11 +798,11 @@ function dropFrame(f, frameId) {
   if (activity instanceof Map) activity.delete(frameId);
 }
 
-/// Evict the least recently updated inactive frame; never discard an active player.
+/// Evict the least recently updated frame; the top frame and keepId are protected.
 function evictOldestFrame(f, keepId) {
   let victim = null;
   for (const id of trackedFrameIds(f)) {
-    if (id === 0 || id === keepId || hasActiveFrameVideos(f, id)) continue;
+    if (id === 0 || id === keepId) continue;
     if (victim === null || compareFramesOldestFirst(f, id, victim) < 0) victim = id;
   }
   if (victim === null) return false;
@@ -847,6 +839,7 @@ function countFrameVideos(f, excludeId) {
 
 /// Keep the tracked-frame set inside the budget: the top frame plus the
 /// newest frames.
+/// Keep the top frame plus the most recently updated frames within the shared budget.
 function pruneTrackedFrames(f) {
   const ids = trackedFrameIds(f);
   if (ids.size <= MAX_VIDEO_FRAMES) return;
@@ -860,8 +853,6 @@ function pruneTrackedFrames(f) {
   }
 }
 
-/// The v2 key drops old tab-wide sniffed URLs: after an upgrade there is no
-/// reliable way to determine which frame created them.
 const videoStateKey = (tabId) => "videoFinds:v2:" + tabId;
 function videoStateTabId(key) {
   const match = /^videoFinds:(?:v2:)?([0-9]+)$/.exec(key);
