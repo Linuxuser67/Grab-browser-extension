@@ -1498,13 +1498,25 @@ function normalizeCaptionEntry(entry) {
   };
 }
 
+/// Keep the newest unique caption URLs and return them in chronological order.
+function newestCaptionEntries(entries, limit = MAX_CAPTIONS_PER_FRAME) {
+  const byUrl = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const valid = normalizeCaptionEntry(entry);
+    if (!valid) continue;
+    const previous = byUrl.get(valid.url);
+    if (!previous || valid.observedAt >= previous.observedAt) byUrl.set(valid.url, valid);
+  }
+  return [...byUrl.values()]
+    .sort((left, right) => left.observedAt - right.observedAt)
+    .slice(-limit);
+}
+
 /// Enforce both caption budgets in place, evicting the oldest observation
 /// first. Shared by live sniffing and the defensive snapshot restore.
 function boundCaptionsByFrame(captionsByFrame) {
   for (const [frameId, entries] of [...captionsByFrame]) {
-    const valid = Array.isArray(entries)
-      ? entries.slice(-MAX_CAPTIONS_PER_FRAME).map(normalizeCaptionEntry).filter(Boolean)
-      : [];
+    const valid = newestCaptionEntries(entries, MAX_CAPTIONS_PER_FRAME);
     if (valid.length) captionsByFrame.set(frameId, valid);
     else captionsByFrame.delete(frameId);
   }
@@ -1569,7 +1581,7 @@ function captionCandidatesForFrame(tabId, frameId = 0) {
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
   const entries = f.captionsByFrame.get(sourceFrame);
   if (!Array.isArray(entries)) return [];
-  return entries.slice(-MAX_CAPTIONS_PER_FRAME).map(normalizeCaptionEntry).filter(Boolean);
+  return newestCaptionEntries(entries, MAX_CAPTIONS_PER_FRAME);
 }
 
 /// Snapshot a per-frame map with shared frame and entry budgets. The mapper
@@ -1748,13 +1760,7 @@ function snapshotRetiredFrames(finds) {
 }
 
 function snapshotCaptionEntries(_frameId, entries) {
-  const out = [];
-  for (const entry of entries) {
-    const valid = normalizeCaptionEntry(entry);
-    if (valid && !out.some((item) => item.url === valid.url)) out.push(valid);
-    if (out.length >= MAX_CAPTIONS_PER_FRAME) break;
-  }
-  return out;
+  return newestCaptionEntries(entries, MAX_CAPTIONS_PER_FRAME);
 }
 
 function snapshotVideoFindsV2(finds) {
@@ -2437,13 +2443,9 @@ function restoreSniffMaps(saved) {
     return sizes.size ? sizes : null;
   });
 
-  const captionsByFrame = restoreFrameMap(saved, "captions", (frameId, entries) => {
-    const out = [];
-    for (const entry of entries.slice(-MAX_CAPTIONS_PER_FRAME)) {
-      const valid = normalizeCaptionEntry(entry);
-      if (valid && !out.some((item) => item.url === valid.url)) out.push(valid);
-    }
-    return out.length ? out : null;
+  const captionsByFrame = restoreFrameMap(saved, "captions", (_frameId, entries) => {
+    const captions = newestCaptionEntries(entries, MAX_CAPTIONS_PER_FRAME);
+    return captions.length ? captions : null;
   });
   boundCaptionsByFrame(captionsByFrame);
 
