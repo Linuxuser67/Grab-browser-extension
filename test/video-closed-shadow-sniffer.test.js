@@ -326,20 +326,17 @@ describe("closed Shadow DOM report validation and merge", () => {
   });
 
   test("closed-root lifecycle metadata accepts only known source identities", () => {
+    const timestamp = Date.now();
     assert.deepEqual(
       normalizeClosedShadowVideoLifecycle({
         lifecycle: "pause",
         lifecycleSource: "https://cdn.example.test/video.mp4?token=abc",
-        lifecycleAt: Date.now(),
+        lifecycleAt: timestamp,
       }),
       {
         lifecycle: "pause",
         source: "https://cdn.example.test/video.mp4?token=abc",
-        at: normalizeClosedShadowVideoLifecycle({
-          lifecycle: "pause",
-          lifecycleSource: "https://cdn.example.test/video.mp4?token=abc",
-          lifecycleAt: Date.now(),
-        }).at,
+        at: timestamp,
       },
     );
     assert.equal(
