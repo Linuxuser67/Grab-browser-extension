@@ -354,6 +354,7 @@
     const elementIds = new WeakMap();
     const loadStartedAt = new WeakMap();
     const lastSources = new WeakMap();
+    const lastReportedSources = new Set();
     const lifecyclePriority = { pause: 1, ended: 2, reset: 3 };
     let pendingLifecycle = null;
     let pendingLifecycleSource = null;
@@ -530,6 +531,19 @@
         }
       }
 
+      const currentSources = new Set(
+        videos.map((video) => video.src || video.blobUrl)
+          .filter((source) => typeof source === "string" && source.length > 0),
+      );
+      if (pendingLifecycle === null) {
+        for (const source of lastReportedSources) {
+          if (!currentSources.has(source)) {
+            noteLifecycle("reset", source, Date.now());
+            break;
+          }
+        }
+      }
+
       const snapshot = JSON.stringify(videos);
       if (!force && snapshot === lastSnapshot && pendingLifecycle === null) return;
       lastSnapshot = snapshot;
@@ -547,6 +561,8 @@
       }
       try {
         target.postMessage(message, "*");
+        lastReportedSources.clear();
+        for (const source of currentSources) lastReportedSources.add(source);
         pendingLifecycle = null;
         pendingLifecycleSource = null;
         pendingLifecycleAt = null;
