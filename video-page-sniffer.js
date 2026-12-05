@@ -712,7 +712,11 @@
       try {
         wrappedAttachShadow = function (...args) {
           const root = Reflect.apply(originalAttachShadow, this, args);
-          if (active && args[0] && args[0].mode === "closed") observeRoot(root);
+          try {
+            if (active && args[0] && args[0].mode === "closed") observeRoot(root);
+          } catch {
+            // Optional instrumentation must not change a successful native call.
+          }
           return root;
         };
         Object.defineProperty(prototype, "attachShadow", {
