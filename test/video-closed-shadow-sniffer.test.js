@@ -135,6 +135,27 @@ describe("closed Shadow DOM observer", () => {
     assert.equal(page.document.observers.length, 1, "enable reconnects it while closed roots remain");
   });
 
+  test("evicts a disconnected host before older connected player roots", () => {
+    const page = createPage();
+    installClosedShadowVideoSniffer(page);
+
+    const playerRoot = new page.Element().attachShadow({ mode: "closed" });
+    playerRoot.videos.push(makeVideo("https://cdn.example.test/old-player.mp4"));
+    for (let index = 0; index < 126; index += 1) {
+      new page.Element().attachShadow({ mode: "closed" });
+    }
+
+    const detachedHost = new page.Element();
+    detachedHost.isConnected = false;
+    const detachedRoot = detachedHost.attachShadow({ mode: "closed" });
+    assert.equal(detachedRoot.listeners.get("play").length, 1);
+
+    new page.Element().attachShadow({ mode: "closed" });
+
+    assert.equal(detachedRoot.listeners.get("play").length, 0, "disconnected root listeners are released first");
+    assert.equal(playerRoot.listeners.get("play").length, 1, "the older connected player remains wired");
+  });
+
   test("evicts empty and disconnected roots before a root containing a video", async () => {
     const page = createPage();
     const reports = [];
