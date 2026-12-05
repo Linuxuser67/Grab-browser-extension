@@ -121,6 +121,20 @@ function mergeClosedShadowVideoSnapshot(openVideos, closedVideos) {
   return merged;
 }
 
+function emptyVideoSnapshotRetirement(previousSources, currentVideos, lifecycle) {
+  if (
+    lifecycle !== null ||
+    !Array.isArray(previousSources) ||
+    previousSources.length === 0 ||
+    !Array.isArray(currentVideos) ||
+    currentVideos.length > 0
+  ) return null;
+  return {
+    lifecycle: "reset",
+    source: previousSources.length === 1 ? previousSources[0] : null,
+  };
+}
+
 function isBigEnough(video) {
   if ((video.videoWidth || 0) >= MIN_VIDEO_PX) return true;
   if ((video.videoHeight || 0) >= MIN_VIDEO_PX) return true;
@@ -304,6 +318,7 @@ if (
   let pendingFrameLifecycleSource = null;
   let pendingFrameLifecycleAt = null;
   let lastSent = "";
+  let lastReportedVideoSources = [];
   const lastVideoSource = new WeakMap();
   const videoIds = new WeakMap();
   const videoLoadStartedAt = new WeakMap();
@@ -383,7 +398,17 @@ if (
     pendingFrameLifecycle = null;
     pendingFrameLifecycleSource = null;
     pendingFrameLifecycleAt = null;
-    const replaceFrame = lifecycle !== null;
+    const automaticRetirement = emptyVideoSnapshotRetirement(
+      lastReportedVideoSources,
+      videosWithClosedRoots,
+      lifecycle,
+    );
+    const reportLifecycle = lifecycle || (automaticRetirement && automaticRetirement.lifecycle);
+    const reportLifecycleSource = lifecycleSource ||
+      (automaticRetirement && automaticRetirement.source);
+    const reportLifecycleAt = lifecycleAt ||
+      (automaticRetirement ? Date.now() : null);
+    const replaceFrame = reportLifecycle !== null && reportLifecycle !== undefined;
     // The title is part of the snapshot: an SPA can change it with no new
     // video, and the menu labels must follow.
     const snapshot = JSON.stringify([videosWithClosedRoots, title]);
@@ -395,9 +420,14 @@ if (
       title,
       replaceFrame,
     };
-    if (lifecycle) message.lifecycle = lifecycle;
-    if (typeof lifecycleSource === "string") message.lifecycleSource = lifecycleSource;
-    if (Number.isFinite(lifecycleAt)) message.lifecycleAt = lifecycleAt;
+    if (reportLifecycle) message.lifecycle = reportLifecycle;
+    if (typeof reportLifecycleSource === "string") {
+      message.lifecycleSource = reportLifecycleSource;
+    }
+    if (Number.isFinite(reportLifecycleAt)) message.lifecycleAt = reportLifecycleAt;
+    lastReportedVideoSources = videosWithClosedRoots
+      .map((video) => video.src || video.blobUrl)
+      .filter((source) => typeof source === "string" && source.length > 0);
     const sent = chrome.runtime.sendMessage(message);
     // Rejects when no receiver is listening (worker restarting, or a stale
     // script after an extension update). Nothing to recover.
@@ -710,5 +740,6 @@ if (typeof module !== "undefined" && module.exports) {
     isActiveVideo,
     normalizeClosedShadowVideoReport,
     mergeClosedShadowVideoSnapshot,
+    emptyVideoSnapshotRetirement,
   };
 }
