@@ -329,6 +329,45 @@ describe("closed Shadow DOM observer", () => {
     assert.equal(report.lifecycleSource, removed.src);
   });
 
+  test("coalesced removal of multiple closed-root players has no single source", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const rootA = new page.Element().attachShadow({ mode: "closed" });
+    const rootB = new page.Element().attachShadow({ mode: "closed" });
+    const activeRoot = new page.Element().attachShadow({ mode: "closed" });
+    const removedA = makeVideo("https://cdn.example.test/removed-a.mp4");
+    const removedB = makeVideo("https://cdn.example.test/removed-b.mp4");
+    const active = makeVideo("https://cdn.example.test/active.mp4");
+    rootA.videos.push(removedA);
+    rootB.videos.push(removedB);
+    activeRoot.videos.push(active);
+    rootA.dispatch("playing", removedA);
+    rootB.dispatch("playing", removedB);
+    activeRoot.dispatch("playing", active);
+    await waitForReport(reports, (next) => next.videos.length === 3);
+
+    rootA.videos.length = 0;
+    rootB.videos.length = 0;
+    for (const observer of rootA.observers) {
+      observer.trigger([{ addedNodes: [], removedNodes: [removedA] }]);
+    }
+    for (const observer of rootB.observers) {
+      observer.trigger([{ addedNodes: [], removedNodes: [removedB] }]);
+    }
+    const report = await waitForReport(
+      reports,
+      (next) => next.videos.length === 1 && next.lifecycle === "reset",
+    );
+    assert.equal(report.videos[0].src, active.src);
+    assert.equal(report.lifecycleSource, undefined);
+  });
+
   test("reconnected hosts retain their closed-root observer", async () => {
     const page = createPage();
     const reports = [];
