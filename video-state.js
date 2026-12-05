@@ -35,9 +35,9 @@ function normalizeVideoLifecycle(value) {
 /// Bound menu creation and per-tab DOM snapshots while retaining many videos.
 const MAX_VIDEO_ITEMS = 50;
 
-function isHlsPlaylistUrl(value) {
+function isHlsPlaylistUrl(value, parsedUrl = null) {
   try {
-    const url = new URL(value);
+    const url = parsedUrl || new URL(value);
     return (url.protocol === "http:" || url.protocol === "https:") &&
       /\.(?:m3u8|m3u)$/i.test(url.pathname);
   } catch {
@@ -340,10 +340,7 @@ function queryParameterSignatures(url, parsedUrl = null) {
 function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
   let parsed;
   try { parsed = new URL(url); } catch { return []; }
-  if (
-    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-    !/\.(?:m3u8|m3u)$/i.test(parsed.pathname)
-  ) return [];
+  if (!isHlsPlaylistUrl(url, parsed)) return [];
 
   const pathKey = parsed.origin + parsed.pathname;
   const signatures = queryParameterSignatures(url, parsed);
