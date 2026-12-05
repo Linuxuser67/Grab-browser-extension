@@ -108,8 +108,15 @@ function makeVideo(source, overrides = {}) {
   };
 }
 
-function waitForReport(reports) {
-  return new Promise((resolve) => setTimeout(() => resolve(reports.at(-1)), 90));
+async function waitForReport(reports, predicate = () => true, timeoutMs = 1000) {
+  const previousCount = reports.length;
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    const report = reports.at(-1);
+    if (reports.length > previousCount && report && predicate(report)) return report;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out waiting for the next closed-shadow video report");
 }
 
 describe("closed Shadow DOM observer", () => {
@@ -130,7 +137,7 @@ describe("closed Shadow DOM observer", () => {
     closedRoot.videos.push(direct, blob);
     closedRoot.dispatch("playing", direct);
     closedRoot.dispatch("loadedmetadata", blob);
-    const report = await waitForReport(reports);
+    const report = await waitForReport(reports, (next) => next.videos.length === 2);
 
     assert.equal(report.videos.length, 2);
     assert.equal(report.videos[0].src, direct.src);
@@ -166,16 +173,16 @@ describe("closed Shadow DOM observer", () => {
     root.videos.push(video);
 
     root.dispatch("playing", video);
-    assert.equal((await waitForReport(reports)).videos.length, 1);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos.length, 1);
 
     video.paused = true;
     root.dispatch("pause", video);
-    assert.deepEqual((await waitForReport(reports)).videos, []);
+    assert.deepEqual((await waitForReport(reports, (next) => next.videos.length === 0)).videos, []);
 
     video.paused = false;
     video.ended = true;
     root.dispatch("ended", video);
-    assert.deepEqual((await waitForReport(reports)).videos, []);
+    assert.deepEqual((await waitForReport(reports, (next) => next.videos.length === 0)).videos, []);
   });
 
   test("retires one closed-root player while preserving another active player", async () => {
@@ -193,11 +200,11 @@ describe("closed Shadow DOM observer", () => {
     root.videos.push(paused, active);
     root.dispatch("playing", paused);
     root.dispatch("playing", active);
-    assert.equal((await waitForReport(reports)).videos.length, 2);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 2)).videos.length, 2);
 
     paused.paused = true;
     root.dispatch("pause", paused);
-    const report = await waitForReport(reports);
+    const report = await waitForReport(reports, (next) => next.videos.length === 1 && next.lifecycle === "pause");
     assert.equal(report.videos.length, 1);
     assert.equal(report.videos[0].src, active.src);
     assert.equal(report.lifecycle, "pause");
@@ -222,14 +229,17 @@ describe("closed Shadow DOM observer", () => {
     for (const observer of root.observers) {
       observer.trigger([{ addedNodes: [video], removedNodes: [] }]);
     }
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    assert.ok(reports.every((report) => report.videos.length === 0));
+    const detachedReport = await waitForReport(
+      reports,
+      (next) => next.videos.length === 0,
+    );
+    assert.deepEqual(detachedReport.videos, []);
 
     host.isConnected = true;
     for (const observer of page.document.observers) {
       observer.trigger([{ addedNodes: [host], removedNodes: [] }]);
     }
-    assert.equal((await waitForReport(reports)).videos.length, 1);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos.length, 1);
   });
 
   test("emptied retires the previous source when the element already has a replacement src", async () => {
@@ -245,13 +255,13 @@ describe("closed Shadow DOM observer", () => {
     const video = makeVideo("https://cdn.example.test/old.mp4");
     root.videos.push(video);
     root.dispatch("playing", video);
-    assert.equal((await waitForReport(reports)).videos[0].src, "https://cdn.example.test/old.mp4");
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos[0].src, "https://cdn.example.test/old.mp4");
 
     video.currentSrc = "";
     video.src = "https://cdn.example.test/new.mp4";
     video.paused = true;
     root.dispatch("emptied", video);
-    const report = await waitForReport(reports);
+    const report = await waitForReport(reports, (next) => next.lifecycle === "reset" && next.lifecycleSource === "https://cdn.example.test/old.mp4");
     assert.equal(report.lifecycle, "reset");
     assert.equal(report.lifecycleSource, "https://cdn.example.test/old.mp4");
   });
@@ -273,13 +283,13 @@ describe("closed Shadow DOM observer", () => {
     activeRoot.videos.push(active);
     removedRoot.dispatch("playing", removed);
     activeRoot.dispatch("playing", active);
-    assert.equal((await waitForReport(reports)).videos.length, 2);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 2)).videos.length, 2);
 
     removedRoot.videos.splice(0, 1);
     for (const observer of removedRoot.observers) {
       observer.trigger([{ addedNodes: [], removedNodes: [removed] }]);
     }
-    const report = await waitForReport(reports);
+    const report = await waitForReport(reports, (next) => next.videos.length === 1 && next.lifecycle === "reset");
     assert.equal(report.videos.length, 1);
     assert.equal(report.videos[0].src, active.src);
     assert.equal(report.lifecycle, "reset");
@@ -300,19 +310,19 @@ describe("closed Shadow DOM observer", () => {
     const video = makeVideo("https://cdn.example.test/reconnected.mp4");
     root.videos.push(video);
     root.dispatch("playing", video);
-    assert.equal((await waitForReport(reports)).videos.length, 1);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos.length, 1);
 
     host.isConnected = false;
     for (const observer of page.document.observers) {
       observer.trigger([{ addedNodes: [], removedNodes: [host] }]);
     }
-    assert.deepEqual((await waitForReport(reports)).videos, []);
+    assert.deepEqual((await waitForReport(reports, (next) => next.videos.length === 0)).videos, []);
 
     host.isConnected = true;
     for (const observer of page.document.observers) {
       observer.trigger([{ addedNodes: [host], removedNodes: [] }]);
     }
-    assert.equal((await waitForReport(reports)).videos.length, 1);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos.length, 1);
   });
 
   test("disable restores attachShadow and enable reinstalls the observer", () => {
