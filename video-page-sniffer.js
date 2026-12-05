@@ -24,21 +24,6 @@
     "binary/octet-stream",
   ]);
 
-  const MAX_CLOSED_SHADOW_ROOTS = 128;
-  const MAX_CLOSED_SHADOW_VIDEOS = 50;
-  const CLOSED_SHADOW_VIDEO_ID_MIN = 900_000_000;
-  const CLOSED_SHADOW_VIDEO_ID_MAX = 999_999_999;
-  const CLOSED_SHADOW_VIDEO_EVENTS = Object.freeze([
-    "loadstart",
-    "play",
-    "playing",
-    "pause",
-    "ended",
-    "emptied",
-    "loadedmetadata",
-    "resize",
-  ]);
-
   function stripXmlPreamble(value) {
     let text = String(value || "").replace(/^\uFEFF/, "").trimStart();
     while (text.startsWith("<?") || text.startsWith("<!--")) {
@@ -106,330 +91,6 @@
     const pending = [];
     const seen = new Map();
 
-    // Retain ShadowRoot references only for closed roots created through the
-    // page's attachShadow API. Open roots remain owned by the isolated content
-    // script, avoiding duplicate reports.
-    const closedShadowRoots = new Map();
-    const closedShadowVideoIds = new WeakMap();
-    const closedShadowVideoLoadStartedAt = new WeakMap();
-    let nextClosedShadowVideoId = CLOSED_SHADOW_VIDEO_ID_MIN;
-    let closedShadowReportTimer = null;
-    let closedShadowDocumentObserver = null;
-    const closedShadowMutationObserver = target.MutationObserver ||
-      (target.document && target.document.defaultView && target.document.defaultView.MutationObserver);
-    const elementPrototype = target.Element && target.Element.prototype;
-    const attachShadowDescriptor = elementPrototype &&
-      Object.getOwnPropertyDescriptor(elementPrototype, "attachShadow");
-    const originalAttachShadow = attachShadowDescriptor && attachShadowDescriptor.value;
-    let wrappedAttachShadow = null;
-
-    function removeClosedShadowRootListeners(root, record) {
-      if (!record || !record.wired) return;
-      for (const eventName of CLOSED_SHADOW_VIDEO_EVENTS) {
-        try { root.removeEventListener(eventName, record.onMediaEvent, true); } catch {}
-      }
-      if (record.observer) record.observer.disconnect();
-      record.observer = null;
-      record.wired = false;
-    }
-
-    function nodeContainsVideo(node) {
-      if (!node) return false;
-      if (node.tagName === "VIDEO") return true;
-      try {
-        return typeof node.querySelector === "function" && Boolean(node.querySelector("video"));
-      } catch {
-        return false;
-      }
-    }
-
-    function scheduleClosedShadowVideoReport() {
-      if (!active || closedShadowReportTimer !== null) return;
-      closedShadowReportTimer = setTimeout(() => {
-        closedShadowReportTimer = null;
-        reportClosedShadowVideos();
-      }, 50);
-    }
-
-    function closedShadowVideoSource(video) {
-      const candidates = [];
-      if (typeof video.currentSrc === "string" && video.currentSrc) candidates.push(video.currentSrc);
-      if (typeof video.src === "string" && video.src) candidates.push(video.src);
-      let sources = [];
-      try {
-        sources = video.querySelectorAll ? video.querySelectorAll("source") : [];
-      } catch {
-        // A page-owned source list can be inaccessible in a hardened player.
-      }
-      for (const source of sources) {
-        if (source && typeof source.src === "string" && source.src) candidates.push(source.src);
-      }
-
-      let src = null;
-      for (const candidate of candidates) {
-        try {
-          const parsed = new URL(candidate, target.location && target.location.href);
-          if (
-            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-            parsed.hostname &&
-            !parsed.username &&
-            !parsed.password
-          ) {
-            src = parsed.href;
-            break;
-          }
-        } catch {
-          // Ignore non-HTTP source values.
-        }
-      }
-
-      const current = candidates[0] || "";
-      const blobUrl = typeof current === "string" && current.startsWith("blob:") &&
-        current.length <= 8192 ? current : null;
-      return { src, blobUrl };
-    }
-
-    function closedShadowVideoIsBigEnough(video) {
-      if ((video.videoWidth || 0) >= 120 || (video.videoHeight || 0) >= 120) return true;
-      try {
-        const rect = video.getBoundingClientRect && video.getBoundingClientRect();
-        return Boolean(rect && (rect.width >= 120 || rect.height >= 120));
-      } catch {
-        return false;
-      }
-    }
-
-    function closedShadowVideoTitle(video) {
-      if (!video || typeof video.getAttribute !== "function") return "";
-      for (const name of ["data-video-title", "data-title", "title", "aria-label"]) {
-        try {
-          const value = video.getAttribute(name);
-          if (typeof value !== "string") continue;
-          const title = value.replace(/\s+/g, " ").trim();
-          if (title && !/^(?:(?:video|media|player)(?:\s+(?:\d+|player|controls))?)$/i.test(title)) {
-            return title.slice(0, 512);
-          }
-        } catch {
-          // Optional labels never interfere with source observation.
-        }
-      }
-      return "";
-    }
-
-    function reportClosedShadowVideos(force = false) {
-      if (!active) return;
-      if (closedShadowReportTimer !== null) {
-        clearTimeout(closedShadowReportTimer);
-        closedShadowReportTimer = null;
-      }
-
-      const videos = [];
-      for (const [root, record] of [...closedShadowRoots]) {
-        const connected = Boolean(root.host && root.host.isConnected);
-        if (!connected) {
-          if (record.connectedOnce) {
-            removeClosedShadowRootListeners(root, record);
-            closedShadowRoots.delete(root);
-          }
-          continue;
-        }
-        record.connectedOnce = true;
-
-        let elements;
-        try {
-          elements = root.querySelectorAll("video");
-        } catch {
-          continue;
-        }
-        for (const video of elements) {
-          if (videos.length >= MAX_CLOSED_SHADOW_VIDEOS) break;
-          if (!video || video.tagName !== "VIDEO" || video.paused || video.ended) continue;
-          if (!closedShadowVideoIsBigEnough(video)) continue;
-          const { src, blobUrl } = closedShadowVideoSource(video);
-          if (!src && !blobUrl) continue;
-
-          let elementId = closedShadowVideoIds.get(video);
-          if (!Number.isSafeInteger(elementId)) {
-            if (nextClosedShadowVideoId > CLOSED_SHADOW_VIDEO_ID_MAX) {
-              nextClosedShadowVideoId = CLOSED_SHADOW_VIDEO_ID_MIN;
-            }
-            elementId = nextClosedShadowVideoId++;
-            closedShadowVideoIds.set(video, elementId);
-          }
-          if (!Number.isFinite(closedShadowVideoLoadStartedAt.get(video))) {
-            closedShadowVideoLoadStartedAt.set(video, Date.now());
-          }
-
-          const entry = {
-            src,
-            blob: !src && blobUrl !== null,
-            elementId,
-            loadStartedAt: closedShadowVideoLoadStartedAt.get(video),
-          };
-          if (blobUrl) entry.blobUrl = blobUrl;
-          if (Number.isFinite(video.videoHeight) && video.videoHeight > 0) {
-            entry.height = video.videoHeight;
-          }
-          const title = closedShadowVideoTitle(video);
-          if (title) entry.title = title;
-          videos.push(entry);
-        }
-      }
-
-      const snapshot = JSON.stringify(videos);
-      if (!force && snapshot === lastClosedShadowVideoSnapshot) return;
-      lastClosedShadowVideoSnapshot = snapshot;
-      try {
-        target.postMessage({
-          channel: CHANNEL,
-          type: "closed-shadow-videos",
-          videos,
-        }, "*");
-      } catch {
-        // A page messaging failure does not affect normal video or network sniffing.
-      }
-    }
-
-    let lastClosedShadowVideoSnapshot = "";
-
-    function observeClosedShadowRoot(root) {
-      if (!active || !root || !root.host || typeof root.querySelectorAll !== "function") return;
-      let record = closedShadowRoots.get(root);
-      if (!record) {
-        if (closedShadowRoots.size >= MAX_CLOSED_SHADOW_ROOTS) {
-          const oldest = closedShadowRoots.keys().next().value;
-          removeClosedShadowRootListeners(oldest, closedShadowRoots.get(oldest));
-          closedShadowRoots.delete(oldest);
-        }
-        record = {
-          rootHost: root.host,
-          connectedOnce: Boolean(root.host.isConnected),
-          observer: null,
-          wired: false,
-          onMediaEvent: null,
-        };
-        closedShadowRoots.set(root, record);
-      }
-      if (record.wired) return;
-
-      record.onMediaEvent = (event) => {
-        if (!active || !event || !event.target || event.target.tagName !== "VIDEO") return;
-        if (event.type === "loadstart") {
-          closedShadowVideoLoadStartedAt.set(event.target, Date.now());
-        } else if (!Number.isFinite(closedShadowVideoLoadStartedAt.get(event.target))) {
-          closedShadowVideoLoadStartedAt.set(event.target, Date.now());
-        }
-        scheduleClosedShadowVideoReport();
-      };
-      for (const eventName of CLOSED_SHADOW_VIDEO_EVENTS) {
-        try { root.addEventListener(eventName, record.onMediaEvent, true); } catch {}
-      }
-
-      if (closedShadowMutationObserver) {
-        try {
-          record.observer = new closedShadowMutationObserver((mutations) => {
-            if (mutations.some((mutation) =>
-              [...(mutation.addedNodes || []), ...(mutation.removedNodes || [])].some(nodeContainsVideo)
-            )) scheduleClosedShadowVideoReport();
-          });
-          record.observer.observe(root, { childList: true, subtree: true });
-        } catch {
-          if (record.observer) record.observer.disconnect();
-          record.observer = null;
-        }
-      }
-      record.wired = true;
-      scheduleClosedShadowVideoReport();
-    }
-
-    function observeClosedShadowDocument() {
-      const doc = target.document;
-      if (!active || !closedShadowMutationObserver || !doc || closedShadowDocumentObserver) return;
-      try {
-        closedShadowDocumentObserver = new closedShadowMutationObserver((mutations) => {
-          let changed = false;
-          for (const mutation of mutations) {
-            for (const node of [...(mutation.addedNodes || []), ...(mutation.removedNodes || [])]) {
-              for (const record of closedShadowRoots.values()) {
-                const host = record && record.rootHost;
-                if (!host) continue;
-                try {
-                  if (node === host || (node.contains && node.contains(host))) {
-                    changed = true;
-                    break;
-                  }
-                } catch {
-                  // Keep observing other root hosts.
-                }
-              }
-              if (changed) break;
-            }
-            if (changed) break;
-          }
-          if (changed) scheduleClosedShadowVideoReport();
-        });
-        closedShadowDocumentObserver.observe(doc, { childList: true, subtree: true });
-      } catch {
-        if (closedShadowDocumentObserver) closedShadowDocumentObserver.disconnect();
-        closedShadowDocumentObserver = null;
-      }
-    }
-
-    function installAttachShadowHook() {
-      if (
-        !elementPrototype ||
-        typeof originalAttachShadow !== "function" ||
-        !attachShadowDescriptor ||
-        elementPrototype.attachShadow === wrappedAttachShadow
-      ) return;
-      if (elementPrototype.attachShadow !== originalAttachShadow) return;
-      try {
-        wrappedAttachShadow = function (...args) {
-          const root = Reflect.apply(originalAttachShadow, this, args);
-          if (active && args[0] && args[0].mode === "closed") observeClosedShadowRoot(root);
-          return root;
-        };
-        Object.defineProperty(elementPrototype, "attachShadow", {
-          ...attachShadowDescriptor,
-          value: wrappedAttachShadow,
-        });
-      } catch {
-        wrappedAttachShadow = null;
-      }
-    }
-
-    function restoreAttachShadowHook() {
-      if (!elementPrototype || !wrappedAttachShadow ||
-          elementPrototype.attachShadow !== wrappedAttachShadow) return;
-      try {
-        Object.defineProperty(elementPrototype, "attachShadow", attachShadowDescriptor);
-      } catch {
-        // Do not overwrite a page change when restoration is not possible.
-      }
-    }
-
-    function stopClosedShadowObservation() {
-      if (closedShadowReportTimer !== null) clearTimeout(closedShadowReportTimer);
-      closedShadowReportTimer = null;
-      if (closedShadowDocumentObserver) closedShadowDocumentObserver.disconnect();
-      closedShadowDocumentObserver = null;
-      for (const [root, record] of closedShadowRoots) {
-        removeClosedShadowRootListeners(root, record);
-      }
-    }
-
-    function startClosedShadowObservation() {
-      installAttachShadowHook();
-      observeClosedShadowDocument();
-      for (const [root, record] of closedShadowRoots) {
-        if (record) {
-          record.wired = false;
-          observeClosedShadowRoot(root);
-        }
-      }
-      reportClosedShadowVideos(true);
-    }
-
     function postCandidate(rawUrl, kind) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
       const url = normalizeHttpUrl(rawUrl, target);
@@ -451,10 +112,6 @@
 
     target.addEventListener("message", (event) => {
       if (event.source !== target || !event.data || event.data.channel !== CHANNEL) return;
-      if (event.data.type === "closed-shadow-snapshot-request") {
-        reportClosedShadowVideos(true);
-        return;
-      }
       if (event.data.type === "enable") {
         if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
         active = true;
@@ -463,15 +120,12 @@
         if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
         bridgeReady = false;
         attempts = 0;
-        startClosedShadowObservation();
         if (handshakeTimer === null) handshakeTimer = setInterval(ping, 50);
         ping();
         return;
       }
       if (event.data.type === "disable") {
         active = false;
-        stopClosedShadowObservation();
-        restoreAttachShadowHook();
         if (handshakeTimer !== null) clearInterval(handshakeTimer);
         handshakeTimer = null;
         for (const reader of activeReaders) {
@@ -598,8 +252,6 @@
         // Read-only detection is optional; preserve the page fetch implementation.
       }
     }
-
-    startClosedShadowObservation();
 
     const Xhr = target.XMLHttpRequest;
     const prototype = Xhr && Xhr.prototype;
