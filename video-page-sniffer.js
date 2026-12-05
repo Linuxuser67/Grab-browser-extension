@@ -589,7 +589,7 @@
               : null;
         if (lifecycle) {
           const current = sourceFor(video);
-          const source = current.src || current.blobUrl || lastSources.get(video) || null;
+          const source = lastSources.get(video) || current.src || current.blobUrl || null;
           if (source) noteLifecycle(lifecycle, source, now);
         }
         scheduleReport();
