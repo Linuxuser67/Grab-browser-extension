@@ -242,6 +242,38 @@ describe("closed Shadow DOM observer", () => {
     assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos.length, 1);
   });
 
+  test("different lifecycle priorities do not retain one player's source identity", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const paused = makeVideo("https://cdn.example.test/paused.mp4");
+    const reset = makeVideo("https://cdn.example.test/reset.mp4");
+    const active = makeVideo("https://cdn.example.test/active.mp4");
+    root.videos.push(paused, reset, active);
+    root.dispatch("playing", paused);
+    root.dispatch("playing", reset);
+    root.dispatch("playing", active);
+    await waitForReport(reports, (next) => next.videos.length === 3);
+
+    paused.paused = true;
+    root.dispatch("pause", paused);
+    reset.currentSrc = "";
+    reset.paused = true;
+    root.dispatch("emptied", reset);
+    const report = await waitForReport(
+      reports,
+      (next) => next.videos.length === 1 && next.lifecycle === "reset",
+    );
+    assert.equal(report.videos[0].src, active.src);
+    assert.equal(report.lifecycleSource, undefined);
+  });
+
   test("emptied retires the previous source when the element already has a replacement src", async () => {
     const page = createPage();
     const reports = [];
