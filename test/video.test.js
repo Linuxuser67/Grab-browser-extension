@@ -7316,16 +7316,16 @@ test("frame eviction clamps future persisted observation timestamps", () => {
   try {
     const findings = {
       captionsByFrame: new Map([
-        [1, [{ observedAt: now + 365 * 24 * 60 * 60 * 1000 }]],
+        [2, [{ observedAt: now + 90_000 }]],
       ]),
       sniffTimesByFrame: new Map([
-        [2, new Map([["recent", now + 90_000]])],
+        [1, new Map([["future", now + 365 * 24 * 60 * 60 * 1000]])],
       ]),
     };
 
     assert.equal(bg.evictOldestFrame(findings, 9), true);
-    assert.equal(findings.captionsByFrame.has(1), false);
-    assert.equal(findings.sniffTimesByFrame.has(2), true);
+    assert.equal(findings.sniffTimesByFrame.has(1), false);
+    assert.equal(findings.captionsByFrame.has(2), true);
   } finally {
     Date.now = originalNow;
   }
