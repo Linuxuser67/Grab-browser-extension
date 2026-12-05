@@ -1,0 +1,297 @@
+const assert = require("node:assert/strict");
+const { test, describe } = require("node:test");
+const {
+  installClosedShadowVideoSniffer,
+} = require("../video-closed-shadow-sniffer.js");
+const {
+  normalizeClosedShadowVideoReport,
+  mergeClosedShadowVideoSnapshot,
+  emptyVideoSnapshotRetirement,
+} = require("../content.js");
+
+const CHANNEL = "grab-video-response-sniffer-v1";
+
+class FakeMutationObserver {
+  constructor(callback) {
+    this.callback = callback;
+    this.target = null;
+  }
+  observe(target) {
+    this.target = target;
+    target.observers ||= [];
+    target.observers.push(this);
+  }
+  disconnect() {
+    if (this.target && this.target.observers) {
+      this.target.observers = this.target.observers.filter((observer) => observer !== this);
+    }
+    this.target = null;
+  }
+  trigger(mutations) {
+    if (this.target) this.callback(mutations);
+  }
+}
+
+class FakeShadowRoot {
+  constructor(host) {
+    this.host = host;
+    this.videos = [];
+    this.listeners = new Map();
+    this.observers = [];
+  }
+  addEventListener(type, listener) {
+    const listeners = this.listeners.get(type) || [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+  }
+  removeEventListener(type, listener) {
+    const listeners = this.listeners.get(type) || [];
+    this.listeners.set(type, listeners.filter((entry) => entry !== listener));
+  }
+  querySelectorAll(selector) {
+    return selector === "video" ? this.videos : [];
+  }
+  dispatch(type, target) {
+    for (const listener of this.listeners.get(type) || []) listener({ type, target });
+  }
+}
+
+class FakeElement {
+  constructor() {
+    this.isConnected = true;
+    this.shadowRoot = null;
+  }
+  attachShadow(options) {
+    const root = new FakeShadowRoot(this);
+    if (options && options.mode === "open") this.shadowRoot = root;
+    return root;
+  }
+}
+
+function createPage() {
+  const listeners = new Map();
+  const document = { observers: [] };
+  const page = {
+    location: { href: "https://player.example/watch" },
+    Element: FakeElement,
+    MutationObserver: FakeMutationObserver,
+    document,
+    addEventListener(type, listener) {
+      const current = listeners.get(type) || [];
+      current.push(listener);
+      listeners.set(type, current);
+    },
+    postMessage(data) {
+      const event = { source: page, data };
+      for (const listener of listeners.get("message") || []) listener(event);
+    },
+  };
+  return page;
+}
+
+function makeVideo(source, overrides = {}) {
+  return {
+    tagName: "VIDEO",
+    currentSrc: source,
+    src: source,
+    paused: false,
+    ended: false,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    getBoundingClientRect() { return { width: 1920, height: 1080 }; },
+    querySelectorAll() { return []; },
+    getAttribute(name) { return name === "title" ? "Closed player" : null; },
+    ...overrides,
+  };
+}
+
+function waitForReport(reports) {
+  return new Promise((resolve) => setTimeout(() => resolve(reports.at(-1)), 90));
+}
+
+describe("closed Shadow DOM observer", () => {
+  test("reports active closed-root direct and blob videos but ignores open roots", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+
+    const closedRoot = new FakeElement().attachShadow({ mode: "closed" });
+    const direct = makeVideo("https://cdn.example.test/video.mp4?token=abc");
+    const blob = makeVideo("blob:https://player.example/opaque");
+    closedRoot.videos.push(direct, blob);
+    closedRoot.dispatch("playing", direct);
+    closedRoot.dispatch("loadedmetadata", blob);
+    const report = await waitForReport(reports);
+
+    assert.equal(report.videos.length, 2);
+    assert.equal(report.videos[0].src, direct.src);
+    assert.equal(report.videos[1].blob, true);
+    assert.equal(report.videos[1].blobUrl, blob.src);
+    assert.ok(report.videos.every((video) =>
+      Number.isSafeInteger(video.elementId) &&
+      video.elementId >= 900_000_000 &&
+      video.elementId <= 999_999_999
+    ));
+
+    const openRoot = new FakeElement().attachShadow({ mode: "open" });
+    openRoot.videos.push(makeVideo("https://cdn.example.test/open.mp4"));
+    page.postMessage({ channel: CHANNEL, type: "closed-shadow-snapshot-request" });
+    assert.equal(
+      reports.at(-1).videos.length,
+      2,
+      "open roots remain owned by the isolated DOM detector",
+    );
+  });
+
+  test("media events publish updates and retire paused and ended videos", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const root = new FakeElement().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/video.mp4");
+    root.videos.push(video);
+
+    root.dispatch("playing", video);
+    assert.equal((await waitForReport(reports)).videos.length, 1);
+
+    video.paused = true;
+    root.dispatch("pause", video);
+    assert.deepEqual((await waitForReport(reports)).videos, []);
+
+    video.paused = false;
+    video.ended = true;
+    root.dispatch("ended", video);
+    assert.deepEqual((await waitForReport(reports)).videos, []);
+  });
+
+  test("discovers a closed-root video when its detached host is later connected", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const host = new FakeElement();
+    host.isConnected = false;
+    const root = host.attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/deferred.mp4");
+    root.videos.push(video);
+    for (const observer of root.observers) {
+      observer.trigger([{ addedNodes: [video], removedNodes: [] }]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.ok(reports.every((report) => report.videos.length === 0));
+
+    host.isConnected = true;
+    for (const observer of page.document.observers) {
+      observer.trigger([{ addedNodes: [host], removedNodes: [] }]);
+    }
+    assert.equal((await waitForReport(reports)).videos.length, 1);
+  });
+
+  test("disable restores attachShadow and enable reinstalls the observer", () => {
+    const page = createPage();
+    const original = FakeElement.prototype.attachShadow;
+    installClosedShadowVideoSniffer(page);
+    assert.notStrictEqual(FakeElement.prototype.attachShadow, original);
+
+    page.postMessage({ channel: CHANNEL, type: "disable" });
+    assert.strictEqual(FakeElement.prototype.attachShadow, original);
+
+    page.postMessage({ channel: CHANNEL, type: "enable" });
+    assert.notStrictEqual(FakeElement.prototype.attachShadow, original);
+  });
+});
+
+describe("closed Shadow DOM report validation and merge", () => {
+  test("accepts bounded HTTP(S) and blob metadata and rejects malformed records", () => {
+    const videos = normalizeClosedShadowVideoReport([
+      {
+        src: "https://cdn.example.test/video.mp4?token=abc",
+        blob: false,
+        elementId: 900_000_001,
+        loadStartedAt: Date.now(),
+        height: 1080,
+        title: "Direct video",
+      },
+      {
+        src: null,
+        blob: true,
+        blobUrl: "blob:https://player.example/opaque",
+        elementId: 900_000_002,
+      },
+      {
+        src: "https://user:secret@cdn.example.test/private.mp4",
+        blob: false,
+        elementId: 900_000_003,
+      },
+      { src: "file:///tmp/video.mp4", blob: false, elementId: 900_000_004 },
+      { src: "https://cdn.example.test/video.mp4?token=abc", blob: false, elementId: 900_000_005 },
+      { src: "https://cdn.example.test/invalid.mp4", blob: false, elementId: 12 },
+      { src: "https://cdn.example.test/invalid.mp4", blob: false, elementId: 1_000_000_001 },
+    ]);
+
+    assert.equal(videos.length, 2);
+    assert.equal(videos[0].src, "https://cdn.example.test/video.mp4?token=abc");
+    assert.equal(videos[0].title, "Direct video");
+    assert.equal(videos[1].blob, true);
+    assert.equal(videos[1].blobUrl, "blob:https://player.example/opaque");
+  });
+
+  test("merges closed-root videos without replacing regular DOM ownership", () => {
+    const openVideo = { src: "https://cdn.example.test/shared.mp4", blob: false };
+    const closed = normalizeClosedShadowVideoReport([
+      { src: openVideo.src, blob: false, elementId: 900_000_001 },
+      {
+        src: null,
+        blob: true,
+        blobUrl: "blob:https://player.example/opaque",
+        elementId: 900_000_002,
+      },
+    ]);
+    const merged = mergeClosedShadowVideoSnapshot([openVideo], closed);
+    assert.equal(merged.length, 2);
+    assert.strictEqual(merged[0], openVideo);
+    assert.equal(merged[1].blobUrl, "blob:https://player.example/opaque");
+  });
+
+  test("empty full-frame snapshots retire old entries but keep remaining active players", () => {
+    assert.deepEqual(
+      emptyVideoSnapshotRetirement(["https://cdn.example.test/old.mp4"], [], null),
+      { lifecycle: "reset", source: "https://cdn.example.test/old.mp4" },
+    );
+    assert.deepEqual(
+      emptyVideoSnapshotRetirement(
+        ["https://cdn.example.test/one.mp4", "https://cdn.example.test/two.mp4"],
+        [],
+        null,
+      ),
+      { lifecycle: "reset", source: null },
+    );
+    assert.equal(
+      emptyVideoSnapshotRetirement(
+        ["https://cdn.example.test/old.mp4"],
+        [{ src: "https://cdn.example.test/still-playing.mp4", blob: false }],
+        null,
+      ),
+      null,
+    );
+    assert.equal(
+      emptyVideoSnapshotRetirement(["https://cdn.example.test/old.mp4"], [], "pause"),
+      null,
+    );
+  });
+});
