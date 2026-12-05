@@ -179,12 +179,23 @@ describe("closed Shadow DOM observer", () => {
     }
     new page.Element().attachShadow({ mode: "closed" });
 
-    const report = await waitForReport(reports, (next) =>
-      next.videos.some((video) => video.src === player.src)
+    player.paused = true;
+    playerRoot.dispatch("pause", player);
+    const pausedReport = await waitForReport(
+      reports,
+      (next) => next.videos.length === 0 && next.lifecycle === "pause",
+    );
+    assert.deepEqual(pausedReport.videos, [], "the retained root still observes pause events");
+
+    player.paused = false;
+    playerRoot.dispatch("playing", player);
+    const resumedReport = await waitForReport(
+      reports,
+      (next) => next.videos.some((video) => video.src === player.src),
     );
     assert.ok(
-      report.videos.some((video) => video.src === player.src),
-      "the active player's root survives the 128-root cap",
+      resumedReport.videos.some((video) => video.src === player.src),
+      "the active player's root remains wired after empty roots are evicted",
     );
   });
 

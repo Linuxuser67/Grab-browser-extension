@@ -445,6 +445,15 @@
       }
     }
 
+    function rootContainsVideo(root) {
+      try {
+        const videos = root.querySelectorAll("video");
+        return Boolean(videos && videos.length > 0);
+      } catch {
+        return false;
+      }
+    }
+
     function scheduleReport() {
       if (!active || reportTimer !== null) return;
       reportTimer = setTimeout(() => {
@@ -622,15 +631,25 @@
       record.wired = true;
     }
 
+    function selectRootForEviction() {
+      for (const [candidate, record] of roots) {
+        if (!record || !record.host || !record.host.isConnected) return candidate;
+      }
+      for (const candidate of roots.keys()) {
+        if (!rootContainsVideo(candidate)) return candidate;
+      }
+      return roots.keys().next().value;
+    }
+
     function observeRoot(root) {
       if (!active || !root || !root.host ||
           typeof root.querySelectorAll !== "function") return;
       let record = roots.get(root);
       if (!record) {
         if (roots.size >= CLOSED_SHADOW_MAX_ROOTS) {
-          const oldest = roots.keys().next().value;
-          disconnectRoot(oldest, roots.get(oldest));
-          roots.delete(oldest);
+          const evictionRoot = selectRootForEviction();
+          disconnectRoot(evictionRoot, roots.get(evictionRoot));
+          roots.delete(evictionRoot);
         }
         record = {
           host: root.host,
@@ -641,6 +660,8 @@
         };
         roots.set(root, record);
       }
+      // Track host removal and reinsertion only while a closed root exists.
+      observeDocument();
       connectRoot(root, record);
       scheduleReport();
     }
@@ -722,7 +743,7 @@
 
     function start() {
       installHook();
-      observeDocument();
+      if (roots.size > 0) observeDocument();
       for (const [root, record] of roots) connectRoot(root, record);
       reportSnapshot(true);
     }
