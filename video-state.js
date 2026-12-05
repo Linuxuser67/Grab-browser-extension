@@ -818,6 +818,7 @@ function evictOldestFrame(f, keepId) {
   return true;
 }
 
+/// Free video-item slots by dropping the least recently updated video frame.
 function freeVideoSlots(f, keepId, needed) {
   let freed = 0;
   while (freed < needed) {
@@ -834,7 +835,6 @@ function freeVideoSlots(f, keepId, needed) {
   return freed;
 }
 
-/// Videos retained for the tab, excluding one frame.
 /// Videos retained for the tab, excluding one frame.
 function countFrameVideos(f, excludeId) {
   let total = 0;
