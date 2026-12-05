@@ -1354,10 +1354,8 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   pruneExpiredRetiredFrames(f);
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
   pruneExpiredAdaptiveQueryMarkers(f, sourceFrame);
-  const tracked = trackedFrameIds(f);
-  if (!tracked.has(sourceFrame) && tracked.size >= MAX_VIDEO_FRAMES) {
-    if (!evictOldestFrame(f, sourceFrame)) return false;
-  }
+  if (!ensureTrackedFrameCapacity(f, sourceFrame)) return false;
+  noteFrameActivity(f, sourceFrame, observedAt);
   const promotedNames = observeAdaptiveQueryVariants(f, sourceFrame, url, observedAt);
   const identityForUrl = (candidate) => videoUrlIdentityKey(candidate, f, sourceFrame);
   let changed = promotedNames.length > 0 && collapseAdaptiveQueryPath(
@@ -1996,14 +1994,15 @@ function applyVideoReportState(finds, frameId, msg, classified) {
     coalescedSameBlobResume,
   } = classified;
   let changed = false;
+  const needsFrameSlot = candidates.length > 0 || replaceFrame;
+  if (needsFrameSlot) {
+    const tracked = trackedFrameIds(finds);
+    if (!tracked.has(frameId) && tracked.size >= MAX_VIDEO_FRAMES) changed = true;
+    if (!ensureTrackedFrameCapacity(finds, frameId)) return false;
+    noteFrameActivity(finds, frameId, msg.lifecycleAt);
+  }
 
   if (candidates.length > 0) {
-    // Bound frame state before accepting reports. Preserve the top frame when
-    // replacing an older entry because its title tracks SPA navigation.
-    const tracked = trackedFrameIds(finds);
-    if (!tracked.has(frameId) && tracked.size >= MAX_VIDEO_FRAMES) {
-      if (evictOldestFrame(finds, frameId)) changed = true;
-    }
     const otherVideoCount = countFrameVideos(finds, frameId);
     const overflow = otherVideoCount + candidates.length - MAX_VIDEO_ITEMS;
     if (overflow > 0) {

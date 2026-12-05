@@ -25,6 +25,7 @@ const ADAPTIVE_QUERY_SEMANTIC_PARAMETERS = new Set([
 const MIN_WHOLE_VIDEO_MEDIA_BYTES = 1024 * 1024;
 const RETIRED_FRAME_TTL_MS = 5 * 60 * 1000;
 const videoFinds = new Map();
+const frameActivityByFinds = new WeakMap();
 const VIDEO_LIFECYCLE_VALUES = Object.freeze(["pause", "ended", "reset"]);
 
 function normalizeVideoLifecycle(value) {
@@ -800,20 +801,93 @@ function trackedFrameIds(f) {
 
 /// Drop every trace of a frame. Chrome's frame ids grow with the frame, so
 /// the smallest id is the oldest one.
+function boundedFrameActivityAt(value, now = Date.now()) {
+  return Number.isFinite(value) && value >= 0
+    ? Math.min(value, now + 60_000)
+    : 0;
+}
+
+function noteFrameActivity(f, frameId, observedAt = Date.now()) {
+  let activity = frameActivityByFinds.get(f);
+  if (!activity) {
+    activity = new Map();
+    frameActivityByFinds.set(f, activity);
+  }
+  const now = Date.now();
+  const eventTime = Number.isFinite(observedAt) && observedAt >= 0
+    ? boundedFrameActivityAt(observedAt, now)
+    : now;
+  activity.set(frameId, Math.max(activity.get(frameId) || 0, eventTime));
+}
+
+function frameLastActivityAt(f, frameId, now = Date.now()) {
+  const activity = frameActivityByFinds.get(f);
+  let latest = activity instanceof Map
+    ? boundedFrameActivityAt(activity.get(frameId), now)
+    : 0;
+  const sniffTimes = f.sniffTimesByFrame instanceof Map
+    ? f.sniffTimesByFrame.get(frameId)
+    : null;
+  if (sniffTimes instanceof Map) {
+    for (const observedAt of sniffTimes.values()) {
+      latest = Math.max(latest, boundedFrameActivityAt(observedAt, now));
+    }
+  }
+  const captions = f.captionsByFrame instanceof Map ? f.captionsByFrame.get(frameId) : null;
+  if (Array.isArray(captions)) {
+    for (const caption of captions) {
+      if (caption) latest = Math.max(latest, boundedFrameActivityAt(caption.observedAt, now));
+    }
+  }
+  const retired = f.retiredFrames instanceof Map ? f.retiredFrames.get(frameId) : null;
+  if (retired) latest = Math.max(latest, boundedFrameActivityAt(retired.retiredAt, now));
+  const videos = f.frames instanceof Map ? f.frames.get(frameId) : null;
+  if (Array.isArray(videos)) {
+    for (const video of videos) {
+      if (video) latest = Math.max(latest, boundedFrameActivityAt(video.loadStartedAt, now));
+    }
+  }
+  return latest;
+}
+
+function compareFramesOldestFirst(f, leftId, rightId, now) {
+  return frameLastActivityAt(f, leftId, now) - frameLastActivityAt(f, rightId, now) || leftId - rightId;
+}
+
+
 function dropFrame(f, frameId) {
   for (const key of FRAME_MAP_KEYS) {
     const map = f[key];
     if (map instanceof Map) map.delete(frameId);
   }
+  const activity = frameActivityByFinds.get(f);
+  if (activity instanceof Map) activity.delete(frameId);
 }
 
 /// Evict the oldest tracked frame to free a slot. The top frame is kept
 /// (its title tracks SPA navigation), and so is `keepId`.
+function pruneUntrackedFrameActivity(f) {
+  const activity = frameActivityByFinds.get(f);
+  if (!(activity instanceof Map)) return;
+  const tracked = trackedFrameIds(f);
+  for (const frameId of activity.keys()) {
+    if (!tracked.has(frameId)) activity.delete(frameId);
+  }
+}
+
+function ensureTrackedFrameCapacity(f, frameId) {
+  const tracked = trackedFrameIds(f);
+  if (tracked.has(frameId) || tracked.size < MAX_VIDEO_FRAMES) return true;
+  return evictOldestFrame(f, frameId);
+}
+
+
 function evictOldestFrame(f, keepId) {
+  const now = Date.now();
   let victim = null;
   for (const id of trackedFrameIds(f)) {
     if (id === 0 || id === keepId) continue;
-    if (victim === null || id < victim) victim = id;
+    if (victim === null || compareFramesOldestFirst(f, id, victim, now) < 0) victim = id;
   }
   if (victim === null) return false;
   dropFrame(f, victim);
@@ -825,11 +899,12 @@ function evictOldestFrame(f, keepId) {
 function freeVideoSlots(f, keepId, needed) {
   let freed = 0;
   while (freed < needed) {
+    const now = Date.now();
     let victim = null;
     for (const [id, videos] of f.frames) {
       if (id === 0 || id === keepId) continue;
       if (!videos || videos.length === 0) continue;
-      if (victim === null || id < victim) victim = id;
+      if (victim === null || compareFramesOldestFirst(f, id, victim, now) < 0) victim = id;
     }
     if (victim === null) return freed;
     freed += f.frames.get(victim).length;
@@ -854,9 +929,11 @@ function pruneTrackedFrames(f) {
   const ids = trackedFrameIds(f);
   if (ids.size <= MAX_VIDEO_FRAMES) return;
   const keep = new Set([0]);
-  for (const id of [...ids].filter((id) => id !== 0).sort((a, b) => b - a).slice(0, MAX_VIDEO_FRAMES - 1)) {
-    keep.add(id);
-  }
+  const now = Date.now();
+  const newestFirst = [...ids]
+    .filter((id) => id !== 0)
+    .sort((left, right) => compareFramesOldestFirst(f, right, left, now));
+  for (const id of newestFirst.slice(0, MAX_VIDEO_FRAMES - 1)) keep.add(id);
   for (const id of ids) {
     if (!keep.has(id)) dropFrame(f, id);
   }
