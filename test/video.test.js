@@ -2654,80 +2654,51 @@ describe("detection wiring", () => {
     assert.equal(saved.frames[0][1].length, 10, "all active videos survive worker persistence");
   });
 
-  test("legacy sniffed and media URLs receive sequences in the original order", async () => {
+  test("compact restore does not synthesize missing observation metadata", async () => {
     const chrome = makeChrome();
     const tabId = 1220;
-    const manifest = "https://legacy.example.com/live/master.m3u8";
-    const media = "https://legacy.example.com/video/full.mp4";
-    chrome._session.set("videoFinds:v2:" + tabId, {
-      version: 2,
+    const manifest = "https://cdn.example.com/current/master.m3u8";
+    chrome._session.set(`videoFinds:v2:${tabId}`, {
+      version: 3,
       frames: [],
-      sniffedFrames: [[0, [manifest]]],
-      mediaFrames: [[0, [media]]],
-      wholeMediaFrames: [],
-      mediaSizesFrames: [],
-      kindsFrames: [],
+      observations: [[0, [[manifest, 1, "hls", null, null, null, 0]]]],
       captions: [],
-      sniffSequences: [],
-      sniffTimes: [],
-      sniffFirstSeen: [],
       sniffSequence: 0,
       retiredFrames: [],
-      title: "legacy sequence restore",
+      rotatingQueryParams: [],
+      title: "compact metadata validation",
+      savedAt: Date.now(),
     });
 
     const bg = loadBackground(chrome);
     await bg._restoreVideoFinds(tabId);
     const finds = bg._videoFinds.get(tabId);
-    const sequences = finds.sniffSequencesByFrame.get(0);
-    const manifestKey = bg.videoUrlIdentityKey(manifest, finds, 0);
-    const mediaKey = bg.videoUrlIdentityKey(media, finds, 0);
-
-    assert.equal(sequences.get(manifestKey), 1);
-    assert.equal(sequences.get(mediaKey), 2);
-    assert.equal(finds.sniffSequence, 2);
+    assert.deepEqual(finds.sniffedByFrame.get(0), [manifest]);
+    assert.equal(finds.sniffSequencesByFrame.has(0), false);
+    assert.equal(finds.sniffTimesByFrame.has(0), false);
   });
 
-  test("restore keeps legacy first-seen keys when HLS query order is canonicalized", async () => {
+  test("restore ignores obsolete v2 snapshot payloads", async () => {
     const chrome = makeChrome();
     const tabId = 1221;
-    const manifest = "https://legacy.example.com/live/master.m3u8?b=2&a=1";
-    const legacyIdentity = "https://legacy.example.com/live/master.m3u8?b=2&a=1";
-    const canonicalIdentity = "https://legacy.example.com/live/master.m3u8?a=1&b=2";
-    const firstSeenAt = 1_700_000_000_000;
-    chrome._session.set("videoFinds:v2:" + tabId, {
+    chrome._session.set(`videoFinds:v2:${tabId}`, {
       version: 2,
-      frames: [],
-      sniffedFrames: [[0, [manifest]]],
-      mediaFrames: [],
-      wholeMediaFrames: [],
-      mediaSizesFrames: [],
-      kindsFrames: [],
-      captions: [],
-      sniffSequences: [[0, [[legacyIdentity, 7]]]],
-      sniffTimes: [[0, [[legacyIdentity, firstSeenAt + 500]]]],
-      sniffFirstSeen: [[0, [[legacyIdentity, firstSeenAt]]]],
-      sniffSequence: 7,
-      retiredFrames: [],
-      title: "legacy query order",
+      frames: [[0, [{ src: "https://cdn.example.com/old.mp4", blob: false }]]],
+      sniffedFrames: [[0, ["https://cdn.example.com/old/master.m3u8"]]],
+      pausedFrames: [[0, "blob:https://example.com/old-player"]],
+      title: "obsolete",
     });
 
     const bg = loadBackground(chrome);
     await bg._restoreVideoFinds(tabId);
-    const finds = bg._videoFinds.get(tabId);
-
-    assert.equal(
-      finds.sniffFirstSeenByFrame.get(0).get(canonicalIdentity),
-      firstSeenAt,
-      "legacy first-seen metadata migrates to the canonical HLS identity",
-    );
+    assert.equal(bg._videoFinds.has(tabId), false);
   });
 
-  test("restoring oversized legacy video state caps frames and entries", async () => {
+  test("restoring oversized compact video state caps frames and entries", async () => {
     const chrome = makeChrome();
     const tabId = 122;
     chrome._session.set("videoFinds:v2:" + tabId, {
-      version: 2,
+      version: 3,
       frames: Array.from({ length: 128 }, (_, frameId) => [
         frameId,
         Array.from({ length: 8 }, (_, index) => ({
@@ -2735,8 +2706,11 @@ describe("detection wiring", () => {
           blob: false,
         })),
       ]),
-      sniffedFrames: [],
-      kindsFrames: [],
+      observations: [],
+      captions: [],
+      sniffSequence: 0,
+      retiredFrames: [],
+      rotatingQueryParams: [],
       title: "persisted".repeat(500),
     });
     const bg = loadBackground(chrome);
@@ -2888,20 +2862,15 @@ describe("detection wiring", () => {
     assert.equal(snapshot.frames[0][1][2].blobUrl, "blob:https://example.com/player-identity");
 
     chrome._session.set("videoFinds:v2:" + tabId, {
-      version: 2,
+      version: 3,
       frames: [[0, entries]],
-      sniffedFrames: [],
-      kindsFrames: [],
-      mediaFrames: [],
-      wholeMediaFrames: [],
-      mediaSizesFrames: [],
+      observations: [],
       captions: [],
-      sniffSequences: [],
-      sniffTimes: [],
-      sniffFirstSeen: [],
       sniffSequence: 0,
       retiredFrames: [],
+      rotatingQueryParams: [],
       title: "restore validation",
+      savedAt: Date.now(),
     });
     await bg._restoreVideoFinds(tabId);
     const restoredFinds = bg._videoFinds.get(tabId);
@@ -4299,7 +4268,7 @@ describe("detection wiring", () => {
   });
 
 
-  test("retirement marker and sequence/time maps survive restore; legacy v2 restores", async () => {
+  test("retirement marker and sequence/time maps survive compact restore", async () => {
     const shared = {};
     const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
@@ -4353,23 +4322,6 @@ describe("detection wiring", () => {
     assert.equal(restored.retiredFrames.has(0), false);
     assert.deepEqual(await restoredBg.resolvedBlobVideoUrlForFrame(tabId, 0), manifest);
 
-    const legacyShared = {
-      session: new Map([["videoFinds:v2:167", {
-        version: 2,
-        frames: [[0, [video]]],
-        sniffedFrames: [[0, [manifest]]],
-        kindsFrames: [[0, [[manifest, "manifest"]]]],
-        pausedFrames: [[0, video.blobUrl]],
-        title: "Legacy",
-      }]]),
-    };
-    const legacyBg = loadBackground(makeChrome(legacyShared));
-    await legacyBg._restoreVideoFinds(167);
-    const legacy = legacyBg._videoFinds.get(167);
-    assert.deepEqual(legacy.sniffedByFrame.get(0), [manifest]);
-    assert.equal(legacy.sniffSequence, 1);
-    assert.equal(legacy.retiredFrames.get(0).source, video.blobUrl);
-    assert.equal(legacy.retiredFrames.get(0).retiredAtSeq, 1);
   });
 
   test("per-element identity and load-start timing survive a session round trip", async () => {
@@ -4499,7 +4451,7 @@ describe("detection wiring", () => {
   });
 
 
-  test("disabling detection clears legacy and v2 snapshots from inactive tabs", async () => {
+  test("disabling detection clears obsolete snapshot keys from inactive tabs", async () => {
     const shared = {
       session: new Map([
         ["videoFinds:99", { frames: [], sniffed: [] }],
