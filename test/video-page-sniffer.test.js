@@ -243,6 +243,61 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("skips oversized XHR bodies before reading responseText", async () => {
+    let responseTextReads = 0;
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://cdn.example.com/api/large";
+        Object.defineProperty(this, "responseText", {
+          get() {
+            responseTextReads += 1;
+            return "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+          },
+        });
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        if (name.toLowerCase() === "content-type") return "application/octet-stream";
+        if (name.toLowerCase() === "content-length") return String(16 * 1024 + 1);
+        return null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) listener.call(this);
+      }
+    }
+
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://cdn.example.com/api/large");
+    xhr.send();
+    await flushTasks();
+
+    assert.equal(
+      responseTextReads,
+      0,
+      "declared oversized responses must not materialize responseText",
+    );
+    assert.equal(candidates.length, 0);
+  });
+
   test("sniffs XHR GET manifests but ignores POST", async () => {
     class FakeXhr {
       constructor() {

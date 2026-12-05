@@ -49,6 +49,11 @@
     return GENERIC_CONTENT_TYPES.has(contentType);
   }
 
+  function declaredLengthExceedsLimit(value) {
+    if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) return false;
+    return Number(value) > MAX_PREFIX_BYTES;
+  }
+
   function normalizeHttpUrl(value, target) {
     if (typeof value !== "string" || value.length === 0 || value.length > 8192) return null;
     try {
@@ -279,6 +284,7 @@
                 ) return;
                 const contentType = this.getResponseHeader("content-type") || "";
                 if (!genericContentType(contentType)) return;
+                if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeHttpUrl(this.responseURL || requestedUrl, target);
                 if (!url || typeof this.responseText !== "string") return;
                 inspectText(url, contentType, this.responseText.slice(0, MAX_PREFIX_BYTES));
