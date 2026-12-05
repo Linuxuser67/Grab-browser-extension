@@ -7454,3 +7454,71 @@ test("frame eviction clamps future persisted observation timestamps", () => {
     Date.now = originalNow;
   }
 });
+
+test("video reports refresh frame recency independently of player load time", async () => {
+  const chrome = makeChrome();
+  const bg = loadBackground(chrome);
+  const listener = chrome._listeners["runtime.onMessage"];
+  const tabId = 736;
+  const originalNow = Date.now;
+  let now = 1_700_000_000_000;
+  const oldPlayerLoadTime = 1_600_000_000_000;
+  Date.now = () => now;
+  const sender = (frameId) => ({
+    tab: { id: tabId, url: "https://example.com/" },
+    frameId,
+  });
+
+  try {
+    for (let frameId = 0; frameId < bg.MAX_VIDEO_FRAMES; frameId += 1) {
+      now += 1_000;
+      await listener(
+        {
+          type: "grab-videos-detected",
+          videos: [{
+            src: `https://cdn.example.com/frame-${frameId}.mp4`,
+            blob: false,
+            loadStartedAt: oldPlayerLoadTime,
+          }],
+        },
+        sender(frameId),
+      );
+    }
+
+    // This report refreshes frame 1 even though its player still has the same,
+    // much older load timestamp as every other retained player.
+    now += 1_000;
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: "https://cdn.example.com/frame-1.mp4",
+          blob: false,
+          loadStartedAt: oldPlayerLoadTime,
+        }],
+      },
+      sender(1),
+    );
+
+    now += 1_000;
+    const newcomerFrame = bg.MAX_VIDEO_FRAMES;
+    await listener(
+      {
+        type: "grab-videos-detected",
+        videos: [{
+          src: `https://cdn.example.com/frame-${newcomerFrame}.mp4`,
+          blob: false,
+          loadStartedAt: oldPlayerLoadTime,
+        }],
+      },
+      sender(newcomerFrame),
+    );
+
+    const findings = bg._videoFinds.get(tabId);
+    assert.equal(findings.frames.has(1), true, "the refreshed frame is retained");
+    assert.equal(findings.frames.has(2), false, "the least-recently-updated frame is evicted");
+    assert.equal(findings.frames.has(0), true, "the top frame remains protected");
+  } finally {
+    Date.now = originalNow;
+  }
+});

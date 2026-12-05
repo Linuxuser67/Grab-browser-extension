@@ -1999,7 +1999,6 @@ function applyVideoReportState(finds, frameId, msg, classified) {
     const tracked = trackedFrameIds(finds);
     if (!tracked.has(frameId) && tracked.size >= MAX_VIDEO_FRAMES) changed = true;
     if (!ensureTrackedFrameCapacity(finds, frameId)) return false;
-    noteFrameActivity(finds, frameId, msg.lifecycleAt);
   }
 
   if (candidates.length > 0) {
@@ -2064,6 +2063,10 @@ function applyVideoReportState(finds, frameId, msg, classified) {
   ) {
     changed = true;
   }
+  if (needsFrameSlot && trackedFrameIds(finds).has(frameId)) {
+    noteFrameActivity(finds, frameId, msg.lifecycleAt);
+  }
+  pruneUntrackedFrameActivity(finds);
   return changed;
 }
 
