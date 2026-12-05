@@ -6562,7 +6562,10 @@ describe("opt-in video access", () => {
     assert.equal(bridge.allFrames, true);
     assert.equal(bridge.world ?? "ISOLATED", "ISOLATED");
     assert.equal(pageSniffer.id, "grab-video-page-sniffer");
-    assert.deepEqual(pageSniffer.js, ["video-page-sniffer.js"]);
+    assert.deepEqual(pageSniffer.js, [
+      "video-closed-shadow-sniffer.js",
+      "video-page-sniffer.js",
+    ]);
     assert.equal(pageSniffer.runAt, "document_start");
     assert.equal(pageSniffer.world, "MAIN");
     assert.equal(pageSniffer.allFrames, true);
