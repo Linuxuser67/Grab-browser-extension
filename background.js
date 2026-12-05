@@ -185,6 +185,8 @@ if (typeof module !== "undefined" && module.exports) {
     manifestMenuRows,
     directMenuRow,
     videoUrlIdentityKey,
+    hasManifestSniffedAfter,
+    removeFrameSniffsAtOrBefore,
     manifestKind,
     buildVideoEntry,
     uniqueLabels,
