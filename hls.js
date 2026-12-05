@@ -5,7 +5,7 @@ const HLS_INSPECTION_CONTEXT = "grab-inspect-hls\u0000";
 
 /// Paired HLS inspection is read-only and returns only path keys.
 const HLS_INSPECT_TIMEOUT_MS = 5_000;
-const MAX_HLS_VARIANT_HEIGHT = 8640;
+const MAX_HLS_VARIANT_HEIGHT = MAX_VIDEO_HEIGHT;
 const HLS_INSPECTION_HANDSHAKE_MAX_AGE_MS = 2_000;
 const MAX_HLS_INSPECT_RESPONSE_BYTES = 16 * 1024;
 const MAX_HLS_INSPECT_CHILDREN = 256;

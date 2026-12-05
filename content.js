@@ -35,6 +35,12 @@ function isBlobVideo(video) {
 }
 
 const MAX_CLOSED_SHADOW_VIDEO_ITEMS = 50;
+const MAX_CLOSED_SHADOW_VIDEO_HEIGHT = 8640;
+
+function normalizedClosedShadowVideoHeight(height) {
+  if (!Number.isFinite(height) || height <= 0) return 0;
+  return Math.min(MAX_CLOSED_SHADOW_VIDEO_HEIGHT, Math.floor(height));
+}
 const CLOSED_SHADOW_VIDEO_ID_MIN = 900_000_000;
 const CLOSED_SHADOW_VIDEO_ID_MAX = 999_999_999;
 const CLOSED_SHADOW_VIDEO_CHANNEL = "grab-video-response-sniffer-v1";
@@ -84,7 +90,8 @@ function normalizeClosedShadowVideoReport(rawVideos) {
 
     const item = { src, blob: !src && blobUrl !== null };
     if (blobUrl) item.blobUrl = blobUrl;
-    if (Number.isFinite(raw.height) && raw.height > 0) item.height = raw.height;
+    const height = normalizedClosedShadowVideoHeight(raw.height);
+    if (height > 0) item.height = height;
     if (typeof raw.title === "string" && raw.title.trim()) {
       item.title = raw.title.replace(/\s+/g, " ").trim().slice(0, 512);
     }
