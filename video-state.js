@@ -799,8 +799,7 @@ function trackedFrameIds(f) {
   return ids;
 }
 
-/// Drop every trace of a frame. Chrome's frame ids grow with the frame, so
-/// the smallest id is the oldest one.
+/// Clamp timestamps from persisted or live observations to the accepted future window.
 function boundedFrameActivityAt(value, now = Date.now()) {
   return Number.isFinite(value) && value >= 0
     ? Math.min(value, now + 60_000)
@@ -864,8 +863,7 @@ function dropFrame(f, frameId) {
   if (activity instanceof Map) activity.delete(frameId);
 }
 
-/// Evict the oldest tracked frame to free a slot. The top frame is kept
-/// (its title tracks SPA navigation), and so is `keepId`.
+/// Remove ephemeral activity records after caption bounds discard their last frame state.
 function pruneUntrackedFrameActivity(f) {
   const activity = frameActivityByFinds.get(f);
   if (!(activity instanceof Map)) return;
@@ -882,6 +880,7 @@ function ensureTrackedFrameCapacity(f, frameId) {
 }
 
 
+/// Evict the least-recently-updated frame; protect the top frame and incoming frame.
 function evictOldestFrame(f, keepId) {
   const now = Date.now();
   let victim = null;
@@ -894,8 +893,7 @@ function evictOldestFrame(f, keepId) {
   return true;
 }
 
-/// Evict the oldest frames that hold videos until `needed` item slots are
-/// free, so a new detection is never dropped for lack of room.
+/// Free video-item slots by evicting the least-recently-updated eligible frames.
 function freeVideoSlots(f, keepId, needed) {
   let freed = 0;
   while (freed < needed) {
@@ -923,8 +921,7 @@ function countFrameVideos(f, excludeId) {
   return total;
 }
 
-/// Keep the tracked-frame set inside the budget: the top frame plus the
-/// newest frames.
+/// Keep the top frame plus the most recently active frames within the shared budget.
 function pruneTrackedFrames(f) {
   const ids = trackedFrameIds(f);
   if (ids.size <= MAX_VIDEO_FRAMES) return;
