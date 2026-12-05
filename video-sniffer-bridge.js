@@ -54,22 +54,30 @@
         event.source !== target ||
         !event.data ||
         event.data.channel !== CHANNEL ||
-        event.data.type !== "closed-shadow-port"
+        event.data.type !== "closed-shadow-port" ||
+        port ||
+        disposed ||
+        requestId === null
       ) return;
+
+      const transferredPort = event.ports && event.ports[0];
+      if (!transferredPort) return;
+      // While the handoff is pending, even a mismatched transferred port may
+      // have been created by a forged connect request to MAIN. Keep it away
+      // from page listeners and close it unless it carries our private token.
+      if (event.data.requestId !== requestId) {
+        if (typeof event.stopImmediatePropagation === "function") {
+          event.stopImmediatePropagation();
+        }
+        if (typeof transferredPort.close === "function") transferredPort.close();
+        return;
+      }
 
       // This event carries the only reference to the private port. Stop it
       // before page listeners run, then keep the transferred endpoint here.
       if (typeof event.stopImmediatePropagation === "function") {
         event.stopImmediatePropagation();
       }
-      const transferredPort = event.ports && event.ports[0];
-      if (!transferredPort || port || disposed || event.data.requestId !== requestId) {
-        if (transferredPort && typeof transferredPort.close === "function") {
-          transferredPort.close();
-        }
-        return;
-      }
-
       port = transferredPort;
       port.addEventListener("message", onPortMessage);
       if (typeof port.start === "function") port.start();

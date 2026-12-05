@@ -735,10 +735,19 @@
     let pendingClosedShadowPort = null;
     let pendingClosedShadowPortTimer = null;
 
+    function canConnectClosedShadowPort(requestId) {
+      return Boolean(
+        active &&
+        !closedShadowPort &&
+        !pendingClosedShadowPort &&
+        typeof target.MessageChannel === "function" &&
+        typeof requestId === "string" &&
+        /^[0-9a-f]{32}$/.test(requestId)
+      );
+    }
+
     function connectClosedShadowPort(requestId) {
-      if (!active || closedShadowPort || pendingClosedShadowPort ||
-          typeof target.MessageChannel !== "function" ||
-          typeof requestId !== "string" || !/^[0-9a-f]{32}$/.test(requestId)) return;
+      if (!canConnectClosedShadowPort(requestId)) return;
       let channel = null;
       let port = null;
       try {
@@ -797,10 +806,11 @@
         event.source !== target ||
         !event.data ||
         event.data.channel !== CHANNEL ||
-        event.data.type !== "closed-shadow-connect-request"
+        event.data.type !== "closed-shadow-connect-request" ||
+        !canConnectClosedShadowPort(event.data.requestId)
       ) return;
-      // The request id is the bridge's secret handoff challenge. Hide it from
-      // page listeners before creating the transferred endpoint.
+      // Only suppress a valid handoff request when it can create the private
+      // channel; unrelated page messages must retain their normal listeners.
       if (typeof event.stopImmediatePropagation === "function") {
         event.stopImmediatePropagation();
       }
