@@ -7311,7 +7311,8 @@ test("frame eviction clamps future persisted observation timestamps", () => {
   const bg = loadBackground(makeChrome());
   const originalNow = Date.now;
   const now = 1_700_000_000_000;
-  Date.now = () => now;
+  let clock = now;
+  Date.now = () => clock++;
   try {
     const findings = {
       captionsByFrame: new Map([
