@@ -4198,6 +4198,49 @@ describe("detection wiring", () => {
     assert.deepEqual(await bg.resolvedVideoUrls(tabId), []);
   });
 
+  test("retired previous videos share one aggregate budget across frames", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+    const listener = chrome._listeners["runtime.onMessage"];
+    const tabId = 1762;
+    const sender = (frameId) => ({
+      tab: { id: tabId, url: "https://example.com/" },
+      frameId,
+    });
+
+    for (let frameId = 1; frameId <= 4; frameId += 1) {
+      const videos = Array.from({ length: 20 }, (_, index) => ({
+        src: `https://cdn.example.com/retired/frame-${frameId}/video-${index}.mp4`,
+        blob: false,
+      }));
+      await listener({ type: "grab-videos-detected", videos }, sender(frameId));
+      await listener(
+        { type: "grab-videos-detected", videos: [], replaceFrame: true, lifecycle: "reset" },
+        sender(frameId),
+      );
+    }
+
+    const retainedCount = (finds) =>
+      [...finds.retiredFrames.values()].reduce(
+        (total, retired) => total + retired.previousVideos.length,
+        0,
+      );
+    const liveFinds = bg._videoFinds.get(tabId);
+    assert.ok(
+      retainedCount(liveFinds) <= bg.MAX_VIDEO_ITEMS,
+      "retired previousVideos must share the tab-wide video-item budget",
+    );
+
+    await bg._persistVideoFinds(tabId);
+    const restarted = loadBackground(makeChrome(shared));
+    await restarted._restoreVideoFinds(tabId);
+    assert.ok(
+      retainedCount(restarted._videoFinds.get(tabId)) <= bg.MAX_VIDEO_ITEMS,
+      "the aggregate bound must also hold after restoring persisted retired frames",
+    );
+  });
+
   test("retirement marker and sequence/time maps survive restore; legacy v2 restores", async () => {
     const shared = {};
     const chrome = makeChrome(shared);
