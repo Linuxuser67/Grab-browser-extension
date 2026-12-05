@@ -37,6 +37,18 @@ RUNTIME_FILES = (
 )
 
 
+def validate_output_destination(destination: Path) -> None:
+    """Refuse output paths that could replace the checkout or a critical parent."""
+    if (
+        destination == ROOT
+        or ROOT in destination.parents
+        or destination in ROOT.parents
+        or destination == Path("/")
+        or destination == Path.home().resolve()
+    ):
+        raise ValueError("output directory must be outside the source repository")
+
+
 def assemble(target: str, output: Path, force: bool = False) -> None:
     if target not in {"chrome", "firefox"}:
         raise ValueError(f"unsupported package target: {target}")
@@ -46,8 +58,7 @@ def assemble(target: str, output: Path, force: bool = False) -> None:
         raise ValueError("output path must not be a symlink")
 
     destination = output.resolve()
-    if destination == ROOT or ROOT in destination.parents:
-        raise ValueError("output directory must be outside the source repository")
+    validate_output_destination(destination)
 
     if destination.exists():
         if destination.is_dir():
