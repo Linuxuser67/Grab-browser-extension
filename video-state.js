@@ -1329,6 +1329,7 @@ function recordRetiredFrame(
     if (!Array.isArray(existing.previousVideos) || existing.previousVideos.length === 0) {
       existing.previousVideos = normalizedPreviousVideos;
     }
+    boundRetiredPreviousVideos(finds.retiredFrames);
     return false;
   }
   const eventTime = validLifecycleTime(lifecycleAt);
@@ -1340,7 +1341,26 @@ function recordRetiredFrame(
     previousVideos: normalizedPreviousVideos,
     expired: false,
   });
+  boundRetiredPreviousVideos(finds.retiredFrames);
   return true;
+}
+
+/// Keep retired player snapshots within the shared tab-wide video-item budget.
+/// Newer frame retirements keep their context when the budget is exhausted.
+function boundRetiredPreviousVideos(retiredFrames) {
+  if (!(retiredFrames instanceof Map)) return;
+  const newestFirst = [...retiredFrames.values()]
+    .map((retired, index) => ({ retired, index }))
+    .sort((left, right) =>
+      (right.retired.retiredAt || 0) - (left.retired.retiredAt || 0) ||
+      right.index - left.index
+    );
+  let remaining = MAX_VIDEO_ITEMS;
+  for (const { retired } of newestFirst) {
+    const previousVideos = normalizeVideoReport(retired.previousVideos);
+    retired.previousVideos = previousVideos.slice(0, remaining);
+    remaining -= retired.previousVideos.length;
+  }
 }
 
 function videoResourceIdentity(video) {
@@ -1722,6 +1742,7 @@ function snapshotSniffTimes(_frameId, times) {
 }
 
 function snapshotRetiredFrames(finds) {
+  boundRetiredPreviousVideos(finds.retiredFrames);
   const out = [];
   for (const [frameId, retired] of finds.retiredFrames || []) {
     if (out.length >= MAX_VIDEO_FRAMES) break;
@@ -2575,6 +2596,7 @@ function restoreRetiredFrames(saved, sniffSequence) {
       expired: false,
     });
   }
+  boundRetiredPreviousVideos(retiredFrames);
   return retiredFrames;
 }
 
