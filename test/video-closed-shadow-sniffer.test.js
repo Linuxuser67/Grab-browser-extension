@@ -112,6 +112,12 @@ function createPage() {
     Element: createFakeElementClass(),
     MutationObserver: FakeMutationObserver,
     MessageChannel: FakeMessageChannel,
+    crypto: {
+      getRandomValues(bytes) {
+        bytes.forEach((_value, index) => { bytes[index] = index + 1; });
+        return bytes;
+      },
+    },
     document,
     addEventListener(type, listener, options = false) {
       const current = listeners.get(type) || [];
@@ -138,6 +144,8 @@ function createPage() {
     },
     setInterval,
     clearInterval,
+    setTimeout,
+    clearTimeout,
   };
   return page;
 }
@@ -176,6 +184,7 @@ describe("closed Shadow DOM observer", () => {
     const reports = [];
     page.addEventListener("message", (event) => {
       if (
+        event.data?.type === "closed-shadow-connect-request" ||
         event.data?.type === "closed-shadow-port" ||
         event.data?.type === "closed-shadow-videos"
       ) pageVisibleMessages.push(event.data);
