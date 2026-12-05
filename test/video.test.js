@@ -2776,6 +2776,48 @@ describe("detection wiring", () => {
     );
   });
 
+  test("video heights stay within the supported range at ingest, snapshot and restore", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+    const tabId = 1642;
+    const source = "https://cdn.example.com/oversized-video.mp4";
+    const sender = { tab: { id: tabId, url: "https://example.com/watch" }, frameId: 0 };
+
+    await chrome._listeners["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [{ src: source, blob: false, height: 12_000 }],
+      },
+      sender,
+    );
+    assert.equal(bg._videoFinds.get(tabId).frames.get(0)[0].height, 8640);
+
+    const finds = bg._videoFinds.get(tabId);
+    finds.frames.set(0, [{ src: source, blob: false, height: 15_000 }]);
+    const snapshot = bg.snapshotVideoFinds(finds);
+    assert.equal(snapshot.frames[0][1][0].height, 8640, "snapshot serialization clamps stored values");
+
+    const restoreTabId = tabId + 1;
+    chrome._session.set("videoFinds:v2:" + restoreTabId, {
+      version: 3,
+      frames: [[0, [{ src: source, blob: false, height: 20_000 }]]],
+      observations: [],
+      captions: [],
+      sniffSequence: 0,
+      retiredFrames: [],
+      rotatingQueryParams: [],
+      title: "height restore",
+      savedAt: Date.now(),
+    });
+    await bg._restoreVideoFinds(restoreTabId);
+    assert.equal(
+      bg._videoFinds.get(restoreTabId).frames.get(0)[0].height,
+      8640,
+      "restore validation clamps persisted values",
+    );
+  });
+
   test("video report ingestion accepts only absolute HTTP(S) sources", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);

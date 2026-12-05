@@ -35,6 +35,13 @@ function normalizeVideoLifecycle(value) {
 // Shared stream classification, URL identity and adaptive-query bookkeeping.
 /// Bound menu creation and per-tab DOM snapshots while retaining many videos.
 const MAX_VIDEO_ITEMS = 50;
+const MAX_VIDEO_HEIGHT = 8640;
+
+/// Normalize page-reported intrinsic height before it enters worker state.
+function normalizedVideoHeight(height) {
+  if (!Number.isFinite(height) || height <= 0) return 0;
+  return Math.min(MAX_VIDEO_HEIGHT, Math.floor(height));
+}
 
 function isHlsPlaylistUrl(value, parsedUrl = null) {
   try {
@@ -1453,7 +1460,8 @@ function normalizeVideoReport(rawVideos) {
     const title = boundedVideoTitle(video.title);
     if (title) item.title = title;
     if (blobUrl) item.blobUrl = blobUrl;
-    if (Number.isFinite(video.height) && video.height > 0) item.height = video.height;
+    const height = normalizedVideoHeight(video.height);
+    if (height > 0) item.height = height;
     if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
       item.elementId = video.elementId;
     }
@@ -1604,7 +1612,8 @@ function snapshotVideoEntries(_frameId, videos, remaining) {
     const title = boundedVideoTitle(video.title);
     if (title) saved.title = title;
     if (blobUrl) saved.blobUrl = blobUrl;
-    if (Number.isFinite(video.height) && video.height > 0) saved.height = video.height;
+    const height = normalizedVideoHeight(video.height);
+    if (height > 0) saved.height = height;
     if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
       saved.elementId = video.elementId;
     }
@@ -2343,7 +2352,8 @@ function restoreSavedVideoFrames(savedFrames) {
       const title = boundedVideoTitle(video.title);
       if (title) item.title = title;
       if (blobUrl) item.blobUrl = blobUrl;
-      if (Number.isFinite(video.height) && video.height > 0) item.height = video.height;
+      const height = normalizedVideoHeight(video.height);
+      if (height > 0) item.height = height;
       if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
         item.elementId = video.elementId;
       }

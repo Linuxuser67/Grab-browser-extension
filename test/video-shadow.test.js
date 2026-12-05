@@ -20,7 +20,7 @@ describe("shadow-root video detection (jsdom)", () => {
     }
   }
 
-  function loadContent(dom) {
+  function loadContent(dom, closedShadowBridge = null) {
     const messages = [];
     let messageListener = null;
     const chrome = {
@@ -46,10 +46,12 @@ describe("shadow-root video detection (jsdom)", () => {
       chrome: globalThis.chrome,
       document: globalThis.document,
       location: globalThis.location,
+      closedShadowBridge: globalThis.__grabClosedShadowVideoBridge,
     };
     globalThis.chrome = chrome;
     globalThis.document = g.document;
     globalThis.location = g.location;
+    globalThis.__grabClosedShadowVideoBridge = closedShadowBridge;
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
       enumerable: prevNavigator ? prevNavigator.enumerable : true,
@@ -65,6 +67,11 @@ describe("shadow-root video detection (jsdom)", () => {
       };
       globalThis.document = prev.document;
       globalThis.location = prev.location;
+      if (prev.closedShadowBridge === undefined) {
+        delete globalThis.__grabClosedShadowVideoBridge;
+      } else {
+        globalThis.__grabClosedShadowVideoBridge = prev.closedShadowBridge;
+      }
       if (prevNavigator) {
         Object.defineProperty(globalThis, "navigator", prevNavigator);
       } else {
@@ -268,6 +275,40 @@ describe("shadow-root video detection (jsdom)", () => {
       reports = messages.filter((message) => message.type === "grab-videos-detected");
       assert.equal(reports.at(-1).videos[0].height, 720);
       await new Promise((resolve) => setTimeout(resolve, 500));
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("closed-shadow snapshots supplied by the isolated bridge merge into content reports", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
+    let receiveSnapshot = null;
+    let requestedSnapshot = false;
+    const bridge = {
+      subscribe(listener) { receiveSnapshot = listener; return () => {}; },
+      requestSnapshot() { requestedSnapshot = true; return true; },
+    };
+    const { messages, cleanup } = loadContent(dom, bridge);
+    try {
+      assert.equal(requestedSnapshot, true, "content startup requests the private bridge snapshot");
+      messages.length = 0;
+      receiveSnapshot({
+        type: "closed-shadow-videos",
+        videos: [{
+          src: "https://cdn.example.com/closed-root.mp4",
+          blob: false,
+          elementId: 900_000_001,
+          height: 720,
+        }],
+      });
+
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.videos.some((video) => video.src === "https://cdn.example.com/closed-root.mp4")
+      ));
+      const report = messages.filter((message) => message.type === "grab-videos-detected").at(-1);
+      assert.equal(report.videos[0].src, "https://cdn.example.com/closed-root.mp4");
+      assert.equal(report.videos[0].height, 720);
     } finally {
       cleanup();
     }

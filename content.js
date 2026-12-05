@@ -35,6 +35,12 @@ function isBlobVideo(video) {
 }
 
 const MAX_CLOSED_SHADOW_VIDEO_ITEMS = 50;
+const MAX_CLOSED_SHADOW_VIDEO_HEIGHT = 8640;
+
+function normalizedClosedShadowVideoHeight(height) {
+  if (!Number.isFinite(height) || height <= 0) return 0;
+  return Math.min(MAX_CLOSED_SHADOW_VIDEO_HEIGHT, Math.floor(height));
+}
 const CLOSED_SHADOW_VIDEO_ID_MIN = 900_000_000;
 const CLOSED_SHADOW_VIDEO_ID_MAX = 999_999_999;
 const CLOSED_SHADOW_VIDEO_CHANNEL = "grab-video-response-sniffer-v1";
@@ -84,7 +90,8 @@ function normalizeClosedShadowVideoReport(rawVideos) {
 
     const item = { src, blob: !src && blobUrl !== null };
     if (blobUrl) item.blobUrl = blobUrl;
-    if (Number.isFinite(raw.height) && raw.height > 0) item.height = raw.height;
+    const height = normalizedClosedShadowVideoHeight(raw.height);
+    if (height > 0) item.height = height;
     if (typeof raw.title === "string" && raw.title.trim()) {
       item.title = raw.title.replace(/\s+/g, " ").trim().slice(0, 512);
     }
@@ -479,15 +486,8 @@ if (
     timer = setTimeout(report, 400);
   }
 
-  function onClosedShadowVideoSnapshot(event) {
-    const message = event && event.data;
-    if (
-      !closedShadowWindow ||
-      event.source !== closedShadowWindow ||
-      !message ||
-      message.channel !== CLOSED_SHADOW_VIDEO_CHANNEL ||
-      message.type !== "closed-shadow-videos"
-    ) return;
+  function onClosedShadowVideoSnapshot(message) {
+    if (!message || message.type !== "closed-shadow-videos") return;
     closedShadowVideos = normalizeClosedShadowVideoReport(message.videos);
     const lifecycle = normalizeClosedShadowVideoLifecycle(message);
     scheduleReport(
@@ -497,7 +497,19 @@ if (
     );
   }
 
+  // video-sniffer-bridge.js runs at document_start in the isolated world.
+  // Subscribe here so private closed-root payloads never cross window messages.
+  const closedShadowBridge = globalThis.__grabClosedShadowVideoBridge || null;
+  if (closedShadowBridge && typeof closedShadowBridge.subscribe === "function") {
+    closedShadowBridge.subscribe(onClosedShadowVideoSnapshot);
+  }
+
   function requestClosedShadowVideoSnapshot() {
+    if (closedShadowBridge && typeof closedShadowBridge.requestSnapshot === "function") {
+      closedShadowBridge.requestSnapshot();
+      return;
+    }
+    // This fallback asks for a snapshot only; the payload still uses the port.
     if (!closedShadowWindow || typeof closedShadowWindow.postMessage !== "function") return;
     try {
       closedShadowWindow.postMessage({
@@ -509,10 +521,7 @@ if (
     }
   }
 
-  if (closedShadowWindow && typeof closedShadowWindow.addEventListener === "function") {
-    closedShadowWindow.addEventListener("message", onClosedShadowVideoSnapshot);
-    requestClosedShadowVideoSnapshot();
-  }
+  requestClosedShadowVideoSnapshot();
 
   function onPlay(e) {
     const t = e && e.target;

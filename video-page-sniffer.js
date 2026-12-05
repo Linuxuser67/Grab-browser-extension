@@ -349,6 +349,7 @@
     let nextId = CLOSED_SHADOW_ID_MIN;
     let reportTimer = null;
     let documentObserver = null;
+    let closedShadowPort = null;
     let lastSnapshot = "";
     const roots = new Map();
     const elementIds = new WeakMap();
@@ -551,9 +552,9 @@
         }
       }
 
+      if (!closedShadowPort) return;
       const snapshot = JSON.stringify(videos);
       if (!force && snapshot === lastSnapshot && pendingLifecycle === null) return;
-      lastSnapshot = snapshot;
       const message = {
         channel: CHANNEL,
         type: "closed-shadow-videos",
@@ -567,14 +568,18 @@
         if (Number.isFinite(pendingLifecycleAt)) message.lifecycleAt = pendingLifecycleAt;
       }
       try {
-        target.postMessage(message, "*");
+        closedShadowPort.postMessage(message);
+        lastSnapshot = snapshot;
         lastReportedSources.clear();
         for (const source of currentSources) lastReportedSources.add(source);
         pendingLifecycle = null;
         pendingLifecycleSource = null;
         pendingLifecycleAt = null;
       } catch {
-        // A failed page message cannot affect the normal DOM/network detectors.
+        if (closedShadowPort && typeof closedShadowPort.close === "function") {
+          closedShadowPort.close();
+        }
+        closedShadowPort = null;
       }
     }
 
@@ -731,6 +736,92 @@
       reportSnapshot(true);
     }
 
+    let pendingClosedShadowPort = null;
+    let pendingClosedShadowPortTimer = null;
+
+    function canConnectClosedShadowPort(requestId) {
+      return Boolean(
+        active &&
+        !closedShadowPort &&
+        !pendingClosedShadowPort &&
+        typeof target.MessageChannel === "function" &&
+        typeof requestId === "string" &&
+        /^[0-9a-f]{32}$/.test(requestId)
+      );
+    }
+
+    function connectClosedShadowPort(requestId) {
+      if (!canConnectClosedShadowPort(requestId)) return;
+      let channel = null;
+      let port = null;
+      try {
+        channel = new target.MessageChannel();
+        port = channel.port1;
+        port.addEventListener("message", (event) => {
+          const message = event && event.data;
+          if (
+            pendingClosedShadowPort === port &&
+            message &&
+            message.type === "port-ready" &&
+            message.requestId === requestId
+          ) {
+            if (pendingClosedShadowPortTimer !== null) {
+              target.clearTimeout(pendingClosedShadowPortTimer);
+            }
+            pendingClosedShadowPortTimer = null;
+            pendingClosedShadowPort = null;
+            closedShadowPort = port;
+          } else if (
+            closedShadowPort === port &&
+            message &&
+            message.type === "snapshot-request"
+          ) {
+            reportSnapshot(true);
+          }
+        });
+        if (typeof port.start === "function") port.start();
+        pendingClosedShadowPort = port;
+        pendingClosedShadowPortTimer = target.setTimeout(() => {
+          if (pendingClosedShadowPort !== port) return;
+          pendingClosedShadowPort = null;
+          pendingClosedShadowPortTimer = null;
+          if (typeof port.close === "function") port.close();
+        }, 2000);
+        target.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-port",
+          requestId,
+        }, "*", [channel.port2]);
+      } catch {
+        if (pendingClosedShadowPortTimer !== null) {
+          target.clearTimeout(pendingClosedShadowPortTimer);
+        }
+        pendingClosedShadowPortTimer = null;
+        pendingClosedShadowPort = null;
+        if (port && typeof port.close === "function") port.close();
+        if (channel && channel.port2 && typeof channel.port2.close === "function") {
+          channel.port2.close();
+        }
+      }
+    }
+
+    function onClosedShadowConnectRequest(event) {
+      if (
+        event.source !== target ||
+        !event.data ||
+        event.data.channel !== CHANNEL ||
+        event.data.type !== "closed-shadow-connect-request" ||
+        !canConnectClosedShadowPort(event.data.requestId)
+      ) return;
+      // Only suppress a valid handoff request when it can create the private
+      // channel; unrelated page messages must retain their normal listeners.
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      connectClosedShadowPort(event.data.requestId);
+    }
+
+    target.addEventListener("message", onClosedShadowConnectRequest, true);
     target.addEventListener("message", (event) => {
       if (event.source !== target || !event.data ||
           event.data.channel !== CHANNEL) return;
