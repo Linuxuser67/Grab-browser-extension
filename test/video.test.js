@@ -7208,6 +7208,57 @@ test("manifest identity ignores query ordering and empty components", () => {
   );
 });
 
+test("retiring a frame removes its whole-media candidates and sizes", () => {
+  const bg = loadBackground(makeChrome());
+  const media = "https://cdn.example.com/video/full.mp4?token=old";
+  const key = bg.videoUrlIdentityKey(media);
+  const observedAt = Date.now();
+  const finds = {
+    sniffedByFrame: new Map(),
+    mediaByFrame: new Map([[4, [media]]]),
+    wholeMediaByFrame: new Map([[4, [media]]]),
+    mediaSizesByFrame: new Map([[4, new Map([[key, 8 * 1024 * 1024]])]]),
+    sniffSequencesByFrame: new Map([[4, new Map([[key, 1]])]]),
+    sniffTimesByFrame: new Map([[4, new Map([[key, observedAt]])]]),
+    sniffFirstSeenByFrame: new Map([[4, new Map([[key, observedAt]])]]),
+    kindsByFrame: new Map([[4, new Map([[key, "media"]])]]),
+    rotatingQueryParamsByFrame: new Map(),
+  };
+
+  bg.removeFrameSniffsAtOrBefore(finds, 4, 1);
+
+  assert.equal(finds.mediaByFrame.has(4), false);
+  assert.equal(finds.wholeMediaByFrame.has(4), false);
+  assert.equal(finds.mediaSizesByFrame.has(4), false);
+});
+
+test("manifest-after checks rekey observations when adaptive markers expire", () => {
+  const bg = loadBackground(makeChrome());
+  const path = "https://cdn.example.com/live/master.m3u8";
+  const manifest = path + "?playSessionId=new";
+  const now = Date.now();
+  const collapsedKey = path;
+  const finds = {
+    sniffedByFrame: new Map([[2, [manifest]]]),
+    mediaByFrame: new Map(),
+    wholeMediaByFrame: new Map(),
+    kindsByFrame: new Map([[2, new Map([[collapsedKey, "hls"]])]]),
+    sniffSequencesByFrame: new Map([[2, new Map([[collapsedKey, 2]])]]),
+    sniffTimesByFrame: new Map([[2, new Map([[collapsedKey, now - 5_000]])]]),
+    sniffFirstSeenByFrame: new Map([[2, new Map([[collapsedKey, now - 5_000]])]]),
+    mediaSizesByFrame: new Map(),
+    rotatingQueryParamsByFrame: new Map([[
+      2,
+      new Map([[path, new Map([["playSessionId", now - 1]])]]),
+    ]]),
+  };
+
+  assert.equal(bg.hasManifestSniffedAfter(finds, 2, 1), true);
+  const currentKey = bg.videoUrlIdentityKey(manifest, finds, 2);
+  assert.equal(finds.sniffSequencesByFrame.get(2).get(currentKey), 2);
+  assert.equal(finds.rotatingQueryParamsByFrame.has(2), false);
+});
+
 test("video lifecycle values are allowlisted", () => {
   const bg = loadBackground(makeChrome());
   assert.equal(bg.normalizeVideoLifecycle("pause"), "pause");
