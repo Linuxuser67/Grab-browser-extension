@@ -186,6 +186,8 @@ if (typeof module !== "undefined" && module.exports) {
     manifestMenuRows,
     directMenuRow,
     videoUrlIdentityKey,
+    pruneTrackedFrames,
+    evictOldestFrame,
     manifestKind,
     buildVideoEntry,
     uniqueLabels,
