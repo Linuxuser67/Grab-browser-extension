@@ -325,6 +325,30 @@ describe("closed Shadow DOM observer", () => {
     assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos.length, 1);
   });
 
+  test("disable clears stale lifecycle and source state before re-enabling", async () => {
+    const page = createPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installClosedShadowVideoSniffer(page);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/disabled.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos.length, 1);
+
+    video.paused = true;
+    root.dispatch("pause", video);
+    page.postMessage({ channel: CHANNEL, type: "disable" });
+    video.paused = false;
+    page.postMessage({ channel: CHANNEL, type: "enable" });
+    const report = await waitForReport(reports, (next) => next.videos.length === 1);
+    assert.equal(report.lifecycle, undefined);
+  });
+
   test("disable restores attachShadow and enable reinstalls the observer", () => {
     const page = createPage();
     const original = page.Element.prototype.attachShadow;
