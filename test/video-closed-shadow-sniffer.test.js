@@ -347,6 +347,14 @@ describe("closed Shadow DOM report validation and merge", () => {
       }).source,
       "blob:https://player.example/opaque",
     );
+    assert.deepEqual(
+      normalizeClosedShadowVideoLifecycle({
+        lifecycle: "pause",
+        lifecycleAt: timestamp,
+      }),
+      { lifecycle: "pause", source: null, at: timestamp },
+      "coalesced stops from different players retain the frame-level lifecycle",
+    );
     assert.equal(
       normalizeClosedShadowVideoLifecycle({
         lifecycle: "reset",
