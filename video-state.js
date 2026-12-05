@@ -37,7 +37,7 @@ const MAX_VIDEO_ITEMS = 50;
 
 function isHlsPlaylistUrl(value, parsedUrl = null) {
   try {
-    const url = parsedUrl || new URL(value);
+    const url = parsedUrl instanceof URL ? parsedUrl : new URL(value);
     return (url.protocol === "http:" || url.protocol === "https:") &&
       /\.(?:m3u8|m3u)$/i.test(url.pathname);
   } catch {
@@ -557,11 +557,12 @@ function videoUrlIdentityKeyFromParsed(
       if (Number.isFinite(expiresAt) && expiresAt > now) rotatingNames.add(name);
     }
   }
+  const normalizePlaylistQuery = canonicalizeQuery && isHlsPlaylistUrl(null, parsed);
   const retainedParameters = parsed.search
     .slice(1)
     .split("&")
     .filter((parameter) => {
-      if (!parameter) return !canonicalizeQuery;
+      if (!parameter) return !normalizePlaylistQuery;
       const separator = parameter.indexOf("=");
       const rawName = separator < 0 ? parameter : parameter.slice(0, separator);
       let name;
@@ -575,7 +576,7 @@ function videoUrlIdentityKeyFromParsed(
         !AUTH_QUERY_PARAMETER_NAME.test(name) &&
         !rotatingNames.has(name);
     });
-  if (canonicalizeQuery) retainedParameters.sort();
+  if (normalizePlaylistQuery) retainedParameters.sort();
   const query = retainedParameters.join("&");
   return pathKey + (query ? `?${query}` : "");
 }
