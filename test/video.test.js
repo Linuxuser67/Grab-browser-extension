@@ -2688,6 +2688,41 @@ describe("detection wiring", () => {
     assert.equal(finds.sniffSequence, 2);
   });
 
+  test("restore keeps legacy first-seen keys when HLS query order is canonicalized", async () => {
+    const chrome = makeChrome();
+    const tabId = 1221;
+    const manifest = "https://legacy.example.com/live/master.m3u8?b=2&a=1";
+    const legacyIdentity = "https://legacy.example.com/live/master.m3u8?b=2&a=1";
+    const canonicalIdentity = "https://legacy.example.com/live/master.m3u8?a=1&b=2";
+    const firstSeenAt = 1_700_000_000_000;
+    chrome._session.set("videoFinds:v2:" + tabId, {
+      version: 2,
+      frames: [],
+      sniffedFrames: [[0, [manifest]]],
+      mediaFrames: [],
+      wholeMediaFrames: [],
+      mediaSizesFrames: [],
+      kindsFrames: [],
+      captions: [],
+      sniffSequences: [[0, [[legacyIdentity, 7]]]],
+      sniffTimes: [[0, [[legacyIdentity, firstSeenAt + 500]]]],
+      sniffFirstSeen: [[0, [[legacyIdentity, firstSeenAt]]]],
+      sniffSequence: 7,
+      retiredFrames: [],
+      title: "legacy query order",
+    });
+
+    const bg = loadBackground(chrome);
+    await bg._restoreVideoFinds(tabId);
+    const finds = bg._videoFinds.get(tabId);
+
+    assert.equal(
+      finds.sniffFirstSeenByFrame.get(0).get(canonicalIdentity),
+      firstSeenAt,
+      "legacy first-seen metadata migrates to the canonical HLS identity",
+    );
+  });
+
   test("restoring oversized legacy video state caps frames and entries", async () => {
     const chrome = makeChrome();
     const tabId = 122;
