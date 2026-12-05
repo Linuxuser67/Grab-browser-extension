@@ -188,6 +188,8 @@ if (typeof module !== "undefined" && module.exports) {
     videoUrlIdentityKey,
     removeFrameSniffsAtOrBefore,
     hasManifestSniffedAfter,
+    pruneTrackedFrames,
+    evictOldestFrame,
     manifestKind,
     buildVideoEntry,
     uniqueLabels,
