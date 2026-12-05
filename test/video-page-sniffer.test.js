@@ -16,6 +16,7 @@ const CHANNEL = "grab-video-response-sniffer-v1";
 const {
   normalizeClosedShadowVideoReport,
   mergeClosedShadowVideoSnapshot,
+  emptyVideoSnapshotRetirement,
 } = require("../content.js");
 
 function makeClosedShadowVideo(src, overrides = {}) {
@@ -461,7 +462,27 @@ describe("page response observation", () => {
 });
 
 
-describe("closed Shadow DOM video observation", () => {
+describe("closed Shadow DOM video observation", () => {  test("closed-root media events publish snapshots without a manual rescan", async () => {
+    const { page, FakeElement } = createClosedShadowPage();
+    const reports = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "closed-shadow-videos") {
+        reports.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    const root = new FakeElement().attachShadow({ mode: "closed" });
+    root.videos.push(makeClosedShadowVideo("https://cdn.example.com/late-video.mp4"));
+    root.dispatch("playing", root.videos[0]);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.ok(
+      reports.some((report) => report.videos.length === 1),
+      "the root's capture listener reports a new active video",
+    );
+  });
+
+
   test("captures active videos from closed roots without replacing open-root handling", () => {
     const { page, FakeElement } = createClosedShadowPage();
     const originalAttachShadow = FakeElement.prototype.attachShadow;
@@ -587,6 +608,39 @@ describe("closed Shadow DOM report validation", () => {
     assert.equal(candidates[0].title, "Direct video");
     assert.equal(candidates[1].blob, true);
     assert.equal(candidates[1].blobUrl, "blob:https://player.example/opaque");
+  });
+
+  test("an empty replacement snapshot retires the previous frame video", () => {
+    assert.deepEqual(
+      emptyVideoSnapshotRetirement(
+        ["https://cdn.example.com/closed.mp4"],
+        [],
+        null,
+      ),
+      { lifecycle: "reset", source: "https://cdn.example.com/closed.mp4" },
+    );
+    assert.deepEqual(
+      emptyVideoSnapshotRetirement(
+        ["https://cdn.example.com/one.mp4", "https://cdn.example.com/two.mp4"],
+        [],
+        null,
+      ),
+      { lifecycle: "reset", source: null },
+    );
+    assert.equal(
+      emptyVideoSnapshotRetirement(
+        ["https://cdn.example.com/closed.mp4"],
+        [{ src: "https://cdn.example.com/open.mp4", blob: false }],
+        null,
+      ),
+      null,
+      "remaining open-root playback keeps the frame intact",
+    );
+    assert.equal(
+      emptyVideoSnapshotRetirement(["https://cdn.example.com/closed.mp4"], [], "pause"),
+      null,
+      "a real media lifecycle event retains precedence",
+    );
   });
 
   test("merges closed-root videos into the normal frame snapshot without duplicates", () => {
