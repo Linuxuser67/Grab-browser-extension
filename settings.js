@@ -1,30 +1,23 @@
 // Shared settings for the popup and options pages.
-// Single source of truth for the save normalization.
+// Normalization and storage reads live in shared.js so the worker and pages
+// consume the same canonical settings shape.
 
-// Shared defaults live in shared.js (loaded via <script> before this file).
-/// Load settings from sync storage, filling in defaults.
+/// Load normalized settings from sync storage, filling in defaults.
 async function loadSettings() {
-  return chrome.storage.sync.get(SHARED_DEFAULTS);
+  return getSettings();
 }
 
-/// Normalize raw form values into storable settings.
-function normalizeSettings(raw) {
-  return {
-    interceptDownloads: !!raw.interceptDownloads,
-    // Normalize the skip list once, on the way in.
-    skipTypes: String(raw.skipTypes || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
-      .filter((s) => s !== "")
-      .join(", "),
-    showContextMenu: raw.showContextMenu !== false,
-    detectVideos: raw.detectVideos !== false,
-    // Whole megabytes, never negative.
-    minSizeMB: Math.max(0, Math.floor(Number(raw.minSizeMB) || 0)),
-  };
+/// Save a single preference without overwriting values changed in another page.
+async function saveSetting(key, value) {
+  if (!Object.prototype.hasOwnProperty.call(SHARED_DEFAULTS, key)) {
+    throw new TypeError(`unknown setting: ${key}`);
+  }
+  const normalized = normalizeSettings({ ...SHARED_DEFAULTS, [key]: value });
+  await chrome.storage.sync.set({ [key]: normalized[key] });
 }
 
-/// Save normalized settings to sync storage.
+/// Save a complete settings object for callers that intentionally replace all
+/// preferences together.
 async function saveSettings(raw) {
   await chrome.storage.sync.set(normalizeSettings(raw));
 }
@@ -111,15 +104,9 @@ function bindSettingsForm(doc, options = {}) {
     els.minSize.value = settings.minSizeMB;
   }
 
-  async function save() {
+  async function save(key, value) {
     try {
-      await saveSettings({
-        interceptDownloads: els.intercept.checked,
-        skipTypes: els.skip.value,
-        showContextMenu: els.menu.checked,
-        detectVideos: els.detect.checked,
-        minSizeMB: els.minSize.value,
-      });
+      await saveSetting(key, value);
     } catch {
       clearTimeout(saveTimer);
       els.saved.classList.remove("show");
@@ -162,15 +149,21 @@ function bindSettingsForm(doc, options = {}) {
         els.detect.checked = false;
         setDetectNote("Access to web pages was not granted, so video detection stays off.");
       }
-      await save();
+      await save("detectVideos", els.detect.checked);
       return;
     }
-    if (!(await save())) return;
+    if (!(await save("detectVideos", false))) return;
     await releaseUnusedPermissions();
   }
 
-  for (const key of ["intercept", "skip", "menu", "minSize"]) {
-    els[key].addEventListener("change", save);
+  const settingControls = {
+    intercept: ["interceptDownloads", "checked"],
+    skip: ["skipTypes", "value"],
+    menu: ["showContextMenu", "checked"],
+    minSize: ["minSizeMB", "value"],
+  };
+  for (const [control, [setting, property]] of Object.entries(settingControls)) {
+    els[control].addEventListener("change", () => save(setting, els[control][property]));
   }
   els.detect.addEventListener("change", onDetectChange);
   load();
