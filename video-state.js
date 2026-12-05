@@ -837,8 +837,6 @@ function countFrameVideos(f, excludeId) {
   return total;
 }
 
-/// Keep the tracked-frame set inside the budget: the top frame plus the
-/// newest frames.
 /// Keep the top frame plus the most recently updated frames within the shared budget.
 function pruneTrackedFrames(f) {
   const ids = trackedFrameIds(f);
@@ -853,6 +851,8 @@ function pruneTrackedFrames(f) {
   }
 }
 
+/// The v2 key drops old tab-wide sniffed URLs: after an upgrade there is no
+/// reliable way to determine which frame created them.
 const videoStateKey = (tabId) => "videoFinds:v2:" + tabId;
 function videoStateTabId(key) {
   const match = /^videoFinds:(?:v2:)?([0-9]+)$/.exec(key);
