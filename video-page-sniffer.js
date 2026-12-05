@@ -354,6 +354,10 @@
     const elementIds = new WeakMap();
     const loadStartedAt = new WeakMap();
     const lastSources = new WeakMap();
+    const lifecyclePriority = { pause: 1, ended: 2, reset: 3 };
+    let pendingLifecycle = null;
+    let pendingLifecycleSource = null;
+    let pendingLifecycleAt = null;
     const MutationObserverCtor = target.MutationObserver ||
       (target.document && target.document.defaultView &&
         target.document.defaultView.MutationObserver);
@@ -448,6 +452,21 @@
       }, 50);
     }
 
+    function noteLifecycle(lifecycle, source, at) {
+      const incomingPriority = lifecyclePriority[lifecycle] || 0;
+      const currentPriority = lifecyclePriority[pendingLifecycle] || 0;
+      if (incomingPriority > currentPriority) {
+        pendingLifecycle = lifecycle;
+        pendingLifecycleSource = source;
+        pendingLifecycleAt = at;
+      } else if (incomingPriority === currentPriority && incomingPriority > 0) {
+        if (pendingLifecycleSource !== source) pendingLifecycleSource = null;
+        pendingLifecycleAt = Number.isFinite(pendingLifecycleAt)
+          ? Math.min(pendingLifecycleAt, at)
+          : at;
+      }
+    }
+
     function disconnectRoot(root, record) {
       if (!record || !record.wired) return;
       for (const name of CLOSED_SHADOW_EVENTS) {
@@ -468,11 +487,12 @@
         if (!record.host || !record.host.isConnected) {
           if (record.connectedOnce) {
             disconnectRoot(root, record);
-            roots.delete(root);
+            record.connectedOnce = false;
           }
           continue;
         }
         record.connectedOnce = true;
+        connectRoot(root, record);
 
         let elements;
         try { elements = root.querySelectorAll("video"); } catch { continue; }
@@ -483,6 +503,7 @@
 
           const { src, blobUrl } = sourceFor(video);
           if (!src && !blobUrl) continue;
+          lastSources.set(video, src || blobUrl);
 
           let elementId = elementIds.get(video);
           if (!Number.isSafeInteger(elementId)) {
@@ -493,9 +514,6 @@
           if (!Number.isFinite(loadStartedAt.get(video))) {
             loadStartedAt.set(video, Date.now());
           }
-          const sourceIdentity = src || blobUrl;
-          lastSources.set(video, sourceIdentity);
-
           const entry = {
             src,
             blob: !src && blobUrl !== null,
@@ -513,14 +531,25 @@
       }
 
       const snapshot = JSON.stringify(videos);
-      if (!force && snapshot === lastSnapshot) return;
+      if (!force && snapshot === lastSnapshot && pendingLifecycle === null) return;
       lastSnapshot = snapshot;
+      const message = {
+        channel: CHANNEL,
+        type: "closed-shadow-videos",
+        videos,
+      };
+      if (pendingLifecycle) {
+        message.lifecycle = pendingLifecycle;
+        if (typeof pendingLifecycleSource === "string") {
+          message.lifecycleSource = pendingLifecycleSource;
+        }
+        if (Number.isFinite(pendingLifecycleAt)) message.lifecycleAt = pendingLifecycleAt;
+      }
       try {
-        target.postMessage({
-          channel: CHANNEL,
-          type: "closed-shadow-videos",
-          videos,
-        }, "*");
+        target.postMessage(message, "*");
+        pendingLifecycle = null;
+        pendingLifecycleSource = null;
+        pendingLifecycleAt = null;
       } catch {
         // A failed page message cannot affect the normal DOM/network detectors.
       }
@@ -531,10 +560,21 @@
       record.onMediaEvent = (event) => {
         const video = event && event.target;
         if (!active || !video || video.tagName !== "VIDEO") return;
-        if (event.type === "loadstart") {
-          loadStartedAt.set(video, Date.now());
-        } else if (!Number.isFinite(loadStartedAt.get(video))) {
-          loadStartedAt.set(video, Date.now());
+        const now = Date.now();
+        if (event.type === "loadstart" || !Number.isFinite(loadStartedAt.get(video))) {
+          loadStartedAt.set(video, now);
+        }
+        const lifecycle = event.type === "pause"
+          ? "pause"
+          : event.type === "ended"
+            ? "ended"
+            : event.type === "emptied"
+              ? "reset"
+              : null;
+        if (lifecycle) {
+          const current = sourceFor(video);
+          const source = current.src || current.blobUrl || lastSources.get(video) || null;
+          if (source) noteLifecycle(lifecycle, source, now);
         }
         scheduleReport();
       };
