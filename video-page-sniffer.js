@@ -205,8 +205,8 @@
         try {
           const value = video.getAttribute(name);
           if (typeof value !== "string") continue;
-          const title = value.replace(/\\s+/g, " ").trim();
-          if (title && !/^(?:(?:video|media|player)(?:\\s+(?:\\d+|player|controls))?)$/i.test(title)) {
+          const title = value.replace(/\s+/g, " ").trim();
+          if (title && !/^(?:(?:video|media|player)(?:\s+(?:\d+|player|controls))?)$/i.test(title)) {
             return title.slice(0, 512);
           }
         } catch {
