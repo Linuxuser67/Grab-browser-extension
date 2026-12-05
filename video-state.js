@@ -733,6 +733,13 @@ function trackedFrameIds(f) {
   return ids;
 }
 
+/// Keep persisted and live observations inside the same future-time bound.
+function boundedFrameActivityAt(value, now = Date.now()) {
+  return Number.isFinite(value) && value >= 0
+    ? Math.min(value, now + 60_000)
+    : 0;
+}
+
 /// Record recent frame activity without expanding the persisted snapshot format.
 function noteFrameActivity(f, frameId, observedAt = Date.now()) {
   let activity = frameActivityByFinds.get(f);
@@ -742,50 +749,46 @@ function noteFrameActivity(f, frameId, observedAt = Date.now()) {
   }
   const now = Date.now();
   const eventTime = Number.isFinite(observedAt) && observedAt >= 0
-    ? Math.min(observedAt, now + 60_000)
+    ? boundedFrameActivityAt(observedAt, now)
     : now;
   activity.set(frameId, Math.max(activity.get(frameId) || 0, eventTime));
 }
 
 /// Use live activity first, then persisted observations and player start times
 /// as a conservative recency estimate after a worker has restarted.
-function frameLastActivityAt(f, frameId) {
+function frameLastActivityAt(f, frameId, now = Date.now()) {
   const activity = frameActivityByFinds.get(f);
-  let latest = activity instanceof Map ? activity.get(frameId) || 0 : 0;
+  let latest = activity instanceof Map
+    ? boundedFrameActivityAt(activity.get(frameId), now)
+    : 0;
   const sniffTimes = f.sniffTimesByFrame instanceof Map
     ? f.sniffTimesByFrame.get(frameId)
     : null;
   if (sniffTimes instanceof Map) {
     for (const observedAt of sniffTimes.values()) {
-      if (Number.isFinite(observedAt) && observedAt >= 0) latest = Math.max(latest, observedAt);
+      latest = Math.max(latest, boundedFrameActivityAt(observedAt, now));
     }
   }
   const captions = f.captionsByFrame instanceof Map ? f.captionsByFrame.get(frameId) : null;
   if (Array.isArray(captions)) {
     for (const caption of captions) {
-      if (caption && Number.isFinite(caption.observedAt) && caption.observedAt >= 0) {
-        latest = Math.max(latest, caption.observedAt);
-      }
+      if (caption) latest = Math.max(latest, boundedFrameActivityAt(caption.observedAt, now));
     }
   }
   const retired = f.retiredFrames instanceof Map ? f.retiredFrames.get(frameId) : null;
-  if (retired && Number.isFinite(retired.retiredAt) && retired.retiredAt >= 0) {
-    latest = Math.max(latest, retired.retiredAt);
-  }
+  if (retired) latest = Math.max(latest, boundedFrameActivityAt(retired.retiredAt, now));
   const videos = f.frames instanceof Map ? f.frames.get(frameId) : null;
   if (Array.isArray(videos)) {
     for (const video of videos) {
-      if (video && Number.isFinite(video.loadStartedAt) && video.loadStartedAt >= 0) {
-        latest = Math.max(latest, video.loadStartedAt);
-      }
+      if (video) latest = Math.max(latest, boundedFrameActivityAt(video.loadStartedAt, now));
     }
   }
   return latest;
 }
 
 /// Compare frames by their most recent observed activity; frame ID breaks ties.
-function compareFramesOldestFirst(f, leftId, rightId) {
-  return frameLastActivityAt(f, leftId) - frameLastActivityAt(f, rightId) || leftId - rightId;
+function compareFramesOldestFirst(f, leftId, rightId, now) {
+  return frameLastActivityAt(f, leftId, now) - frameLastActivityAt(f, rightId, now) || leftId - rightId;
 }
 
 /// Drop every trace of a frame, including its ephemeral recency record.
@@ -798,27 +801,48 @@ function dropFrame(f, frameId) {
   if (activity instanceof Map) activity.delete(frameId);
 }
 
+/// Remove ephemeral activity entries when bounded metadata pruning leaves no
+/// tracked state for a frame.
+function pruneUntrackedFrameActivity(f) {
+  const activity = frameActivityByFinds.get(f);
+  if (!(activity instanceof Map)) return;
+  const tracked = trackedFrameIds(f);
+  for (const frameId of activity.keys()) {
+    if (!tracked.has(frameId)) activity.delete(frameId);
+  }
+}
+
 /// Evict the least recently updated frame; the top frame and keepId are protected.
 function evictOldestFrame(f, keepId) {
+  const now = Date.now();
   let victim = null;
   for (const id of trackedFrameIds(f)) {
     if (id === 0 || id === keepId) continue;
-    if (victim === null || compareFramesOldestFirst(f, id, victim) < 0) victim = id;
+    if (victim === null || compareFramesOldestFirst(f, id, victim, now) < 0) victim = id;
   }
   if (victim === null) return false;
   dropFrame(f, victim);
   return true;
 }
 
+/// Admit an incoming frame, evicting the least recently updated tracked frame
+/// only when the shared frame budget is already full.
+function ensureTrackedFrameCapacity(f, frameId) {
+  const tracked = trackedFrameIds(f);
+  if (tracked.has(frameId) || tracked.size < MAX_VIDEO_FRAMES) return true;
+  return evictOldestFrame(f, frameId);
+}
+
 /// Free video-item slots by dropping the least recently updated video frame.
 function freeVideoSlots(f, keepId, needed) {
   let freed = 0;
   while (freed < needed) {
+    const now = Date.now();
     let victim = null;
     for (const [id, videos] of f.frames) {
       if (id === 0 || id === keepId) continue;
       if (!videos || videos.length === 0) continue;
-      if (victim === null || compareFramesOldestFirst(f, id, victim) < 0) victim = id;
+      if (victim === null || compareFramesOldestFirst(f, id, victim, now) < 0) victim = id;
     }
     if (victim === null) return freed;
     freed += f.frames.get(victim).length;
@@ -842,9 +866,10 @@ function pruneTrackedFrames(f) {
   const ids = trackedFrameIds(f);
   if (ids.size <= MAX_VIDEO_FRAMES) return;
   const keep = new Set([0]);
+  const now = Date.now();
   const newestFirst = [...ids]
     .filter((id) => id !== 0)
-    .sort((left, right) => compareFramesOldestFirst(f, right, left));
+    .sort((left, right) => compareFramesOldestFirst(f, right, left, now));
   for (const id of newestFirst.slice(0, MAX_VIDEO_FRAMES - 1)) keep.add(id);
   for (const id of ids) {
     if (!keep.has(id)) dropFrame(f, id);
@@ -1400,6 +1425,8 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
   const f = getOrCreateFinds(tabId);
   if (!(f.captionsByFrame instanceof Map)) f.captionsByFrame = new Map();
   const sourceFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
+  if (!ensureTrackedFrameCapacity(f, sourceFrame)) return false;
+  noteFrameActivity(f, sourceFrame, entry.observedAt);
   let entries = f.captionsByFrame.get(sourceFrame);
   if (!Array.isArray(entries)) f.captionsByFrame.set(sourceFrame, entries = []);
   const index = entries.findIndex((candidate) => candidate.url === entry.url);
@@ -1414,6 +1441,7 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
     entries.push(entry);
   }
   boundCaptionsByFrame(f.captionsByFrame);
+  pruneUntrackedFrameActivity(f);
   return changed;
 }
 
