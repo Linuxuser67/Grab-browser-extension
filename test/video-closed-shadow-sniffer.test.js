@@ -321,6 +321,42 @@ describe("closed Shadow DOM observer", () => {
     }
   });
 
+  test("a stronger ambiguous lifecycle event owns its reported timestamp", async () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+
+    const firstRoot = new page.Element().attachShadow({ mode: "closed" });
+    const secondRoot = new page.Element().attachShadow({ mode: "closed" });
+    const firstVideo = makeVideo("https://cdn.example.test/first-player.mp4");
+    const secondVideo = makeVideo("https://cdn.example.test/second-player.mp4");
+    firstRoot.videos.push(firstVideo);
+    secondRoot.videos.push(secondVideo);
+    firstRoot.dispatch("playing", firstVideo);
+    secondRoot.dispatch("playing", secondVideo);
+    await waitForReport(reports, (message) => message.videos.length === 2);
+
+    const originalNow = Date.now;
+    let now = 10_000;
+    Date.now = () => now;
+    try {
+      firstVideo.paused = true;
+      firstRoot.dispatch("pause", firstVideo);
+      now = 20_000;
+      secondVideo.paused = true;
+      secondRoot.dispatch("emptied", secondVideo);
+    } finally {
+      Date.now = originalNow;
+    }
+
+    const report = await waitForReport(reports, (message) =>
+      message.lifecycle === "reset" && message.videos.length === 0
+    );
+    assert.equal(report.lifecycleSource, undefined, "different player sources make lifecycle attribution ambiguous");
+    assert.equal(report.lifecycleAt, 20_000, "the stronger reset event owns the cutoff time");
+  });
+
   test("does not suppress page listeners for an invalid closed-shadow connect request", () => {
     const page = createPage();
     installClosedShadowVideoSniffer(page);
