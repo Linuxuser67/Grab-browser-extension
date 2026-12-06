@@ -38,6 +38,7 @@ class FakeMutationObserver {
   constructor(callback) {
     this.callback = callback;
     this.target = null;
+    this.pendingRecords = [];
   }
   observe(target) {
     this.target = target;
@@ -49,6 +50,14 @@ class FakeMutationObserver {
       this.target.observers = this.target.observers.filter((observer) => observer !== this);
     }
     this.target = null;
+  }
+  takeRecords() {
+    const records = this.pendingRecords;
+    this.pendingRecords = [];
+    return records;
+  }
+  queue(mutations) {
+    if (this.target) this.pendingRecords.push(...mutations);
   }
   trigger(mutations) {
     if (this.target) this.callback(mutations);
@@ -102,6 +111,7 @@ class FakeShadowRoot {
     this.listeners.set(type, listeners.filter((entry) => entry !== listener));
   }
   querySelectorAll(selector) {
+    if (selector === "video") this.videoQueryCalls = (this.videoQueryCalls || 0) + 1;
     return selector === "video" ? this.videos : [];
   }
   dispatch(type, target) {
@@ -708,6 +718,68 @@ describe("closed Shadow DOM observer", () => {
 
     assert.equal(detachedRoot.listeners.get("play").length, 0, "disconnected root listeners are released first");
     assert.equal(playerRoot.listeners.get("play").length, 1, "the older connected player remains wired");
+  });
+
+  test("closed-root eviction reuses cached occupancy instead of rescanning player roots", () => {
+    const page = createPage();
+    installClosedShadowVideoSniffer(page);
+    const playerRoots = [];
+
+    for (let index = 0; index < 128; index += 1) {
+      const root = new page.Element().attachShadow({ mode: "closed" });
+      const video = makeVideo(`https://cdn.example.test/occupied-${index}.mp4`);
+      root.videos.push(video);
+      for (const observer of [...root.observers]) {
+        observer.trigger([{ addedNodes: [video], removedNodes: [] }]);
+      }
+      playerRoots.push(root);
+    }
+
+    // Each new root after the cap forces a root eviction. Three additions
+    // make the uncached implementation rescan all occupied roots repeatedly.
+    for (let index = 0; index < 3; index += 1) {
+      new page.Element().attachShadow({ mode: "closed" });
+    }
+
+    assert.ok(
+      playerRoots.slice(1).every((root) => root.videoQueryCalls === 2),
+      "each retained root is queried once at observation and once after its video is inserted, never during eviction",
+    );
+  });
+
+  test("closed-root eviction accounts for pending video additions before observer delivery", () => {
+    const page = createPage();
+    installClosedShadowVideoSniffer(page);
+
+    const newlyOccupiedRoot = new page.Element().attachShadow({ mode: "closed" });
+    for (let index = 1; index < 128; index += 1) {
+      new page.Element().attachShadow({ mode: "closed" });
+    }
+
+    const video = makeVideo("https://cdn.example.test/pending-player.mp4");
+    newlyOccupiedRoot.videos.push(video);
+    const observer = newlyOccupiedRoot.observers[0];
+    assert.ok(observer, "the newly occupied root has a mutation observer");
+    observer.queue([{ addedNodes: [video], removedNodes: [] }]);
+
+    // The mutation is queued but its callback has not run. Root overflow must
+    // drain the observer records before trusting the cached empty state.
+    new page.Element().attachShadow({ mode: "closed" });
+
+    assert.equal(
+      newlyOccupiedRoot.listeners.get("play").length,
+      1,
+      "a root containing a newly added video is retained during synchronous eviction",
+    );
+    assert.ok(
+      newlyOccupiedRoot.observers.includes(observer),
+      "the retained player's mutation observer remains connected",
+    );
+    assert.equal(
+      newlyOccupiedRoot.videoQueryCalls,
+      2,
+      "the pending mutation refreshes cached occupancy exactly once",
+    );
   });
 
   test("evicts empty and disconnected roots before a root containing a video", async () => {
