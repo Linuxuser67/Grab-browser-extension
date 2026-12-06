@@ -131,6 +131,7 @@ function createPage() {
     Element: createFakeElementClass(),
     MutationObserver: FakeMutationObserver,
     MessageChannel: FakeMessageChannel,
+    MessagePort: FakeMessagePort,
     crypto: {
       getRandomValues(bytes) {
         bytes.forEach((_value, index) => { bytes[index] = index + 1; });
@@ -238,6 +239,75 @@ describe("closed Shadow DOM observer", () => {
       assert.deepEqual(pageVisibleMessages, [], "page listeners never receive the port or video payload");
     } finally {
       bridge.dispose();
+    }
+  });
+
+  test("closed-shadow handoff uses MessagePort primitives captured before page overrides", async () => {
+    const page = createPage();
+    const reports = [];
+    const nativeMessageChannel = page.MessageChannel;
+    const nativeWindowPostMessage = page.postMessage;
+    const nativePortAddEventListener = FakeMessagePort.prototype.addEventListener;
+    const nativePortPostMessage = FakeMessagePort.prototype.postMessage;
+    const nativePortStart = FakeMessagePort.prototype.start;
+    let patchedMessageChannelCalls = 0;
+    let patchedTransferPosts = 0;
+    let patchedPortListeners = 0;
+    let patchedSnapshotPosts = 0;
+    let patchedPortStarts = 0;
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+
+    page.MessageChannel = function (...args) {
+      patchedMessageChannelCalls += 1;
+      return Reflect.construct(nativeMessageChannel, args);
+    };
+    page.postMessage = function (data, ...args) {
+      if (data && data.type === "closed-shadow-port") patchedTransferPosts += 1;
+      return Reflect.apply(nativeWindowPostMessage, this, [data, ...args]);
+    };
+    FakeMessagePort.prototype.addEventListener = function (type, ...args) {
+      if (type === "message") patchedPortListeners += 1;
+      return Reflect.apply(nativePortAddEventListener, this, [type, ...args]);
+    };
+    FakeMessagePort.prototype.postMessage = function (data, ...args) {
+      if (data && data.type === "closed-shadow-videos") patchedSnapshotPosts += 1;
+      return Reflect.apply(nativePortPostMessage, this, [data, ...args]);
+    };
+    FakeMessagePort.prototype.start = function (...args) {
+      patchedPortStarts += 1;
+      return Reflect.apply(nativePortStart, this, args);
+    };
+
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+
+    try {
+      bridge.subscribe((message) => reports.push(message));
+      const root = new page.Element().attachShadow({ mode: "closed" });
+      const video = makeVideo("https://cdn.example.test/captured-primitives.mp4");
+      root.videos.push(video);
+      root.dispatch("playing", video);
+
+      const report = await waitForReport(reports, (message) =>
+        message.videos.some((entry) => entry.src === video.src)
+      );
+      assert.equal(report.videos[0].src, video.src);
+      assert.equal(patchedMessageChannelCalls, 0, "MAIN uses the captured MessageChannel constructor");
+      assert.equal(patchedTransferPosts, 0, "MAIN transfers the port using the captured window method");
+      assert.equal(patchedPortListeners, 1, "only the isolated bridge uses the patched MessagePort listener");
+      assert.equal(patchedSnapshotPosts, 0, "MAIN publishes reports with the captured MessagePort method");
+      assert.equal(patchedPortStarts, 1, "only the isolated bridge starts its transferred port via the live method");
+    } finally {
+      bridge.dispose();
+      FakeMessagePort.prototype.addEventListener = nativePortAddEventListener;
+      FakeMessagePort.prototype.postMessage = nativePortPostMessage;
+      FakeMessagePort.prototype.start = nativePortStart;
     }
   });
 
