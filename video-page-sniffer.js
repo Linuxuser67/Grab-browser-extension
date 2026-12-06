@@ -336,8 +336,33 @@
   const CLOSED_SHADOW_EVENTS = ["loadstart", "play", "playing", "pause", "ended", "emptied", "loadedmetadata", "resize"];
 
   function installClosedShadowVideoSniffer(target) {
-    if (!target || typeof target.addEventListener !== "function" ||
-        typeof target.postMessage !== "function") return false;
+    if (!target || typeof target.addEventListener !== "function") return false;
+
+    // Capture MAIN-world messaging primitives before page scripts can replace
+    // them. A private port is only private while its transfer and payload APIs
+    // cannot be intercepted through page-owned wrappers.
+    const nativeReflectApply = Reflect.apply;
+    const nativeWindowPostMessage = target.postMessage;
+    const NativeMessageChannel = target.MessageChannel;
+    const messagePortPrototype = target.MessagePort && target.MessagePort.prototype;
+    const nativePortAddEventListener = messagePortPrototype && messagePortPrototype.addEventListener;
+    const nativePortPostMessage = messagePortPrototype && messagePortPrototype.postMessage;
+    const nativePortStart = messagePortPrototype && messagePortPrototype.start;
+    const nativePortClose = messagePortPrototype && messagePortPrototype.close;
+    const nativeSetTimeout = target.setTimeout;
+    const nativeClearTimeout = target.clearTimeout;
+    if (
+      typeof nativeWindowPostMessage !== "function" ||
+      typeof nativePortAddEventListener !== "function" ||
+      typeof nativePortPostMessage !== "function"
+    ) return false;
+
+    const closePort = (port) => {
+      if (port && typeof nativePortClose === "function") {
+        nativeReflectApply(nativePortClose, port, []);
+      }
+    };
+
     try {
       if (target[CLOSED_SHADOW_INSTALL_FLAG]) return false;
       Object.defineProperty(target, CLOSED_SHADOW_INSTALL_FLAG, { value: true });
@@ -577,7 +602,7 @@
         if (Number.isFinite(pendingLifecycleAt)) message.lifecycleAt = pendingLifecycleAt;
       }
       try {
-        closedShadowPort.postMessage(message);
+        nativeReflectApply(nativePortPostMessage, closedShadowPort, [message]);
         lastSnapshot = snapshot;
         lastReportedSources.clear();
         for (const source of currentSources) lastReportedSources.add(source);
@@ -585,9 +610,7 @@
         pendingLifecycleSource = null;
         pendingLifecycleAt = null;
       } catch {
-        if (closedShadowPort && typeof closedShadowPort.close === "function") {
-          closedShadowPort.close();
-        }
+        closePort(closedShadowPort);
         closedShadowPort = null;
       }
     }
@@ -765,7 +788,9 @@
         active &&
         !closedShadowPort &&
         !pendingClosedShadowPort &&
-        typeof target.MessageChannel === "function" &&
+        typeof NativeMessageChannel === "function" &&
+        typeof nativeSetTimeout === "function" &&
+        typeof nativeClearTimeout === "function" &&
         typeof requestId === "string" &&
         /^[0-9a-f]{32}$/.test(requestId)
       );
@@ -776,9 +801,9 @@
       let channel = null;
       let port = null;
       try {
-        channel = new target.MessageChannel();
+        channel = new NativeMessageChannel();
         port = channel.port1;
-        port.addEventListener("message", (event) => {
+        nativeReflectApply(nativePortAddEventListener, port, ["message", (event) => {
           const message = event && event.data;
           if (
             pendingClosedShadowPort === port &&
@@ -787,7 +812,7 @@
             message.requestId === requestId
           ) {
             if (pendingClosedShadowPortTimer !== null) {
-              target.clearTimeout(pendingClosedShadowPortTimer);
+              nativeReflectApply(nativeClearTimeout, target, [pendingClosedShadowPortTimer]);
             }
             pendingClosedShadowPortTimer = null;
             pendingClosedShadowPort = null;
@@ -799,30 +824,30 @@
           ) {
             reportSnapshot(true);
           }
-        });
-        if (typeof port.start === "function") port.start();
+        }]);
+        if (typeof nativePortStart === "function") {
+          nativeReflectApply(nativePortStart, port, []);
+        }
         pendingClosedShadowPort = port;
-        pendingClosedShadowPortTimer = target.setTimeout(() => {
+        pendingClosedShadowPortTimer = nativeReflectApply(nativeSetTimeout, target, [() => {
           if (pendingClosedShadowPort !== port) return;
           pendingClosedShadowPort = null;
           pendingClosedShadowPortTimer = null;
-          if (typeof port.close === "function") port.close();
-        }, 2000);
-        target.postMessage({
+          closePort(port);
+        }, 2000]);
+        nativeReflectApply(nativeWindowPostMessage, target, [{
           channel: CHANNEL,
           type: "closed-shadow-port",
           requestId,
-        }, "*", [channel.port2]);
+        }, "*", [channel.port2]]);
       } catch {
         if (pendingClosedShadowPortTimer !== null) {
-          target.clearTimeout(pendingClosedShadowPortTimer);
+          nativeReflectApply(nativeClearTimeout, target, [pendingClosedShadowPortTimer]);
         }
         pendingClosedShadowPortTimer = null;
         pendingClosedShadowPort = null;
-        if (port && typeof port.close === "function") port.close();
-        if (channel && channel.port2 && typeof channel.port2.close === "function") {
-          channel.port2.close();
-        }
+        closePort(port);
+        if (channel) closePort(channel.port2);
       }
     }
 
