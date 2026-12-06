@@ -4253,6 +4253,51 @@ describe("detection wiring", () => {
     );
   });
 
+  test("snapshot creation reserves the shared manifest budget for frame zero", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 1763;
+    const frames = [
+      [5, 20],
+      [6, 20],
+      [7, 20],
+      [0, 5],
+    ];
+    let sequence = 0;
+
+    for (const [frameId, count] of frames) {
+      for (let index = 0; index < count; index += 1) {
+        sequence += 1;
+        await chrome._listeners["webRequest.onResponseStarted"]({
+          tabId,
+          frameId,
+          url: `https://cdn.example.com/frame-${frameId}/manifest-${index}.m3u8`,
+          timeStamp: 1_700_000_000_000 + sequence,
+          responseHeaders: [
+            { name: "content-type", value: "application/vnd.apple.mpegurl" },
+          ],
+        });
+      }
+    }
+
+    const finds = bg._videoFinds.get(tabId);
+    const snapshot = bg.snapshotVideoFinds(finds);
+    const frameZero = snapshot.observations.find(([frameId]) => frameId === 0);
+
+    assert.ok(frameZero, "the top-frame manifests must survive snapshot creation");
+    assert.equal(frameZero[1].length, 5, "all top-frame manifests fit ahead of child frames");
+    assert.equal(
+      snapshot.observations.reduce((total, [, records]) => total + records.length, 0),
+      bg.MAX_VIDEO_ITEMS,
+      "the shared manifest budget remains capped",
+    );
+    assert.deepEqual(
+      snapshot.observations.map(([frameId]) => frameId),
+      [0, 5, 6, 7],
+      "frame zero is serialized first while child-frame insertion order stays stable",
+    );
+  });
+
   test("retired previous videos share one aggregate budget across frames", async () => {
     const shared = {};
     const chrome = makeChrome(shared);
