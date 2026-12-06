@@ -503,9 +503,9 @@
           pendingLifecycle !== null && pendingLifecycleSource !== source;
         pendingLifecycle = lifecycle;
         pendingLifecycleSource = sourceIsAmbiguous ? null : source;
-        pendingLifecycleAt = Number.isFinite(pendingLifecycleAt)
-          ? Math.min(pendingLifecycleAt, at)
-          : at;
+        // A higher-priority lifecycle event supersedes the earlier event and
+        // owns the cutoff used when retiring pre-event stream observations.
+        pendingLifecycleAt = at;
       } else if (incomingPriority > 0 && pendingLifecycle !== null) {
         if (pendingLifecycleSource !== source) pendingLifecycleSource = null;
         pendingLifecycleAt = Number.isFinite(pendingLifecycleAt)
