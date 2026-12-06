@@ -771,7 +771,7 @@
       ) return;
       try {
         wrappedAttachShadow = function (...args) {
-          const root = Reflect.apply(originalAttachShadow, this, args);
+          const root = nativeReflectApply(originalAttachShadow, this, args);
           try {
             const mode = typeof nativeShadowRootModeGetter === "function"
               ? nativeReflectApply(nativeShadowRootModeGetter, root, [])
