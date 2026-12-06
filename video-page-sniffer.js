@@ -455,6 +455,13 @@
       }
     }
 
+    function hasVideoMutation(mutations) {
+      return Boolean(mutations && mutations.some((mutation) =>
+        [...(mutation.addedNodes || []), ...(mutation.removedNodes || [])]
+          .some(nodeContainsVideo)
+      ));
+    }
+
     function scheduleReport() {
       if (!active || reportTimer !== null) return;
       reportTimer = setTimeout(() => {
@@ -597,6 +604,7 @@
       record.onMediaEvent = (event) => {
         const video = event && event.target;
         if (!active || !video || video.tagName !== "VIDEO") return;
+        record.hasVideo = true;
         const now = Date.now();
         if (event.type === "loadstart" || !Number.isFinite(loadStartedAt.get(video))) {
           loadStartedAt.set(video, now);
@@ -622,10 +630,10 @@
       if (MutationObserverCtor) {
         try {
           record.observer = new MutationObserverCtor((mutations) => {
-            if (mutations.some((mutation) =>
-              [...(mutation.addedNodes || []), ...(mutation.removedNodes || [])]
-                .some(nodeContainsVideo)
-            )) scheduleReport();
+            if (hasVideoMutation(mutations)) {
+              record.hasVideo = rootContainsVideo(root);
+              scheduleReport();
+            }
           });
           record.observer.observe(root, { childList: true, subtree: true });
         } catch {
@@ -640,8 +648,23 @@
       for (const [candidate, record] of roots) {
         if (!record || !record.host || !record.host.isConnected) return candidate;
       }
-      for (const candidate of roots.keys()) {
-        if (!rootContainsVideo(candidate)) return candidate;
+      for (const [candidate, record] of roots) {
+        // MutationObserver delivery is asynchronous. Drain pending records so
+        // synchronous page code cannot make a cached empty root look occupied
+        // (or an active player look empty) during this eviction pass.
+        let pendingMutations = [];
+        try {
+          if (record && record.observer &&
+              typeof record.observer.takeRecords === "function") {
+            pendingMutations = record.observer.takeRecords();
+          }
+        } catch {
+          // A failing observer must not prevent bounded root eviction.
+        }
+        if (hasVideoMutation(pendingMutations)) {
+          record.hasVideo = rootContainsVideo(candidate);
+        }
+        if (!record || record.hasVideo !== true) return candidate;
       }
       return roots.keys().next().value;
     }
@@ -659,6 +682,7 @@
         record = {
           host: root.host,
           connectedOnce: Boolean(root.host.isConnected),
+          hasVideo: rootContainsVideo(root),
           observer: null,
           onMediaEvent: null,
           wired: false,
