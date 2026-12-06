@@ -39,12 +39,14 @@ RUNTIME_FILES = (
 
 def validate_output_destination(destination: Path) -> None:
     """Refuse output paths that could replace the checkout or a critical parent."""
+    home = Path.home().resolve()
     if (
         destination == ROOT
         or ROOT in destination.parents
         or destination in ROOT.parents
         or destination == Path("/")
-        or destination == Path.home().resolve()
+        or destination == home
+        or destination in home.parents
     ):
         raise ValueError("output directory must be outside the source repository")
 
