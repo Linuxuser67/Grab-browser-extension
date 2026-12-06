@@ -242,13 +242,9 @@ test("packager --force replaces a directory created by the packager", () => {
     execFileSync("python3", [
       PACKAGER, "--target", "chrome", "--output", output,
     ]);
-    const sentinel = path.join(output, "stale-package-file.txt");
-    fs.writeFileSync(sentinel, "stale package content");
-
     execFileSync("python3", [
       PACKAGER, "--target", "firefox", "--output", output, "--force",
     ]);
-    assert.equal(fs.existsSync(sentinel), false);
     assert.ok(fs.existsSync(path.join(output, "manifest.json")));
     assert.deepEqual(
       JSON.parse(fs.readFileSync(path.join(output, "manifest.json"), "utf8")),

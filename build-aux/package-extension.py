@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shutil
 from pathlib import Path
 
@@ -51,6 +53,48 @@ def validate_output_destination(destination: Path) -> None:
         raise ValueError("output directory must be outside the source repository")
 
 
+def is_previous_package(destination: Path) -> bool:
+    """Return true only for an intact directory produced by this packager."""
+    if destination.is_symlink() or not destination.is_dir():
+        return False
+
+    expected_files = set(RUNTIME_FILES) | {"manifest.json"}
+    expected_directories: set[str] = set()
+    for relative in expected_files:
+        parts = Path(relative).parts
+        for length in range(1, len(parts)):
+            expected_directories.add(Path(*parts[:length]).as_posix())
+
+    found_files: set[str] = set()
+    for root, directories, files in os.walk(destination, topdown=True, followlinks=False):
+        root_path = Path(root)
+        relative_root = root_path.relative_to(destination)
+        for name in tuple(directories):
+            path = root_path / name
+            relative = (relative_root / name).as_posix()
+            if path.is_symlink() or relative not in expected_directories:
+                return False
+        for name in files:
+            path = root_path / name
+            relative = (relative_root / name).as_posix()
+            if path.is_symlink() or not path.is_file() or relative not in expected_files:
+                return False
+            found_files.add(relative)
+
+    if found_files != expected_files:
+        return False
+
+    try:
+        manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(manifest, dict)
+        and manifest.get("manifest_version") == 3
+        and manifest.get("name") == "Grab"
+    )
+
+
 def assemble(target: str, output: Path, force: bool = False) -> None:
     if target not in {"chrome", "firefox"}:
         raise ValueError(f"unsupported package target: {target}")
@@ -73,13 +117,15 @@ def assemble(target: str, output: Path, force: bool = False) -> None:
                     raise ValueError(
                         "output directory is not empty; pass --force to replace it"
                     )
+                if not is_previous_package(destination):
+                    raise ValueError(
+                        "output directory is not a previously assembled Grab package"
+                    )
                 shutil.rmtree(destination)
         else:
-            if not force:
-                raise ValueError(
-                    "output path already exists; pass --force to replace it"
-                )
-            destination.unlink()
+            raise ValueError(
+                "output path is not a previously assembled Grab package directory"
+            )
     destination.mkdir(parents=True, exist_ok=True)
 
     for relative in RUNTIME_FILES:
@@ -110,7 +156,7 @@ def main() -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="replace an existing non-empty output directory or file"
+        help="replace an existing directory previously assembled by this packager"
     )
     arguments = parser.parse_args()
     assemble(arguments.target, arguments.output, force=arguments.force)
