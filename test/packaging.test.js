@@ -124,14 +124,16 @@ test("packager rejects filesystem root and home directory output paths", () => {
   }
 });
 
-test("packager refuses an ancestor of the user's home directory", () => {
+test("packager refuses --force destinations that contain the user's home", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-home-ancestor-"));
   try {
     const source = path.join(temporary, "repository");
     const homeParent = path.join(temporary, "home-root");
     const home = path.join(homeParent, "user");
+    const sentinel = path.join(home, "keep.txt");
     fs.mkdirSync(source);
     fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(sentinel, "must survive");
 
     const python = [
       "import importlib.util, sys",
@@ -141,14 +143,20 @@ test("packager refuses an ancestor of the user's home directory", () => {
       "module = importlib.util.module_from_spec(spec)",
       "spec.loader.exec_module(module)",
       "module.ROOT = Path(source).resolve()",
+      "Path.home = classmethod(lambda _cls: Path(home).resolve())",
       "try:",
-      "    module.validate_output_destination(Path(output), home=Path(home))",
-      "except ValueError:",
-      "    raise SystemExit(0)",
-      "raise SystemExit(f'unsafe ancestor of home accepted: {output}')",
+      "    module.assemble('chrome', Path(output), force=True)",
+      "except ValueError as error:",
+      "    if 'output directory must be outside the source repository' not in str(error):",
+      "        raise",
+      "else:",
+      "    raise SystemExit('unsafe ancestor of home was accepted')",
+      "finally:",
+      "    del Path.home",
     ].join("\n");
 
     execFileSync("python3", ["-c", python, PACKAGER, source, home, homeParent]);
+    assert.equal(fs.readFileSync(sentinel, "utf8"), "must survive");
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
