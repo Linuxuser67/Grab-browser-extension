@@ -95,12 +95,14 @@ class FakeMessageChannel {
 }
 
 class FakeShadowRoot {
-  constructor(host) {
+  constructor(host, mode) {
     this.host = host;
+    this._mode = mode;
     this.videos = [];
     this.listeners = new Map();
     this.observers = [];
   }
+  get mode() { return this._mode; }
   addEventListener(type, listener) {
     const listeners = this.listeners.get(type) || [];
     listeners.push(listener);
@@ -126,8 +128,9 @@ function createFakeElementClass() {
       this.shadowRoot = null;
     }
     attachShadow(options) {
-      const root = new FakeShadowRoot(this);
-      if (options && options.mode === "open") this.shadowRoot = root;
+      const mode = options && options.mode;
+      const root = new FakeShadowRoot(this, mode);
+      if (mode === "open") this.shadowRoot = root;
       return root;
     }
   };
@@ -139,6 +142,7 @@ function createPage() {
   const page = {
     location: { href: "https://player.example/watch" },
     Element: createFakeElementClass(),
+    ShadowRoot: FakeShadowRoot,
     MutationObserver: FakeMutationObserver,
     MessageChannel: FakeMessageChannel,
     MessagePort: FakeMessagePort,
@@ -406,7 +410,7 @@ describe("closed Shadow DOM observer", () => {
   });
 
 
-  test("a throwing mode getter cannot change a successful native attachShadow call", () => {
+  test("closed-root detection does not read attachShadow options after the native call", () => {
     const page = createPage();
     installClosedShadowVideoSniffer(page);
     const host = new page.Element();
@@ -422,7 +426,12 @@ describe("closed Shadow DOM observer", () => {
     let root;
     assert.doesNotThrow(() => { root = host.attachShadow(options); });
     assert.ok(root, "the native shadow root is returned");
-    assert.equal(reads, 2, "the native call and wrapper each access the mode getter");
+    assert.equal(reads, 1, "the options dictionary is read only by native attachShadow");
+    assert.equal(
+      root.listeners.get("playing").length,
+      1,
+      "the returned closed ShadowRoot is still observed using its native mode",
+    );
   });
 
   test("a closed-root observation error cannot escape after native attachShadow succeeds", () => {
