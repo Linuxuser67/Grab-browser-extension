@@ -344,6 +344,15 @@
     const nativeReflectApply = Reflect.apply;
     const nativeWindowPostMessage = target.postMessage;
     const NativeMessageChannel = target.MessageChannel;
+    let nativeShadowRootModeGetter = null;
+    try {
+      const shadowRootPrototype = target.ShadowRoot && target.ShadowRoot.prototype;
+      const modeDescriptor = shadowRootPrototype &&
+        Object.getOwnPropertyDescriptor(shadowRootPrototype, "mode");
+      nativeShadowRootModeGetter = modeDescriptor && modeDescriptor.get;
+    } catch {
+      // Closed-root discovery is optional in hardened page environments.
+    }
     const messagePortPrototype = target.MessagePort && target.MessagePort.prototype;
     const nativePortAddEventListener = messagePortPrototype && messagePortPrototype.addEventListener;
     const nativePortPostMessage = messagePortPrototype && messagePortPrototype.postMessage;
@@ -764,7 +773,10 @@
         wrappedAttachShadow = function (...args) {
           const root = Reflect.apply(originalAttachShadow, this, args);
           try {
-            if (active && args[0] && args[0].mode === "closed") observeRoot(root);
+            const mode = typeof nativeShadowRootModeGetter === "function"
+              ? nativeReflectApply(nativeShadowRootModeGetter, root, [])
+              : null;
+            if (active && mode === "closed") observeRoot(root);
           } catch {
             // Optional instrumentation must not change a successful native call.
           }
