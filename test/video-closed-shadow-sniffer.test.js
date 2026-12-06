@@ -50,6 +50,7 @@ class FakeMutationObserver {
     }
     this.target = null;
   }
+  takeRecords() { return []; }
   trigger(mutations) {
     if (this.target) this.callback(mutations);
   }

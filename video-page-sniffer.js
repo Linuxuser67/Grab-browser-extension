@@ -652,19 +652,23 @@
         // MutationObserver delivery is asynchronous. Drain pending records so
         // synchronous page code cannot make a cached empty root look occupied
         // (or an active player look empty) during this eviction pass.
+        if (!record || !record.observer ||
+            typeof record.observer.takeRecords !== "function") {
+          if (!rootContainsVideo(candidate)) return candidate;
+          continue;
+        }
         let pendingMutations = [];
         try {
-          if (record && record.observer &&
-              typeof record.observer.takeRecords === "function") {
-            pendingMutations = record.observer.takeRecords();
-          }
+          pendingMutations = record.observer.takeRecords();
         } catch {
           // A failing observer must not prevent bounded root eviction.
+          if (!rootContainsVideo(candidate)) return candidate;
+          continue;
         }
         if (hasVideoMutation(pendingMutations)) {
           record.hasVideo = rootContainsVideo(candidate);
         }
-        if (!record || record.hasVideo !== true) return candidate;
+        if (record.hasVideo !== true) return candidate;
       }
       return roots.keys().next().value;
     }
