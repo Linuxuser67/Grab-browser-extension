@@ -1585,8 +1585,14 @@ function captionCandidatesForFrame(tabId, frameId = 0) {
 /// the common iteration, total budget, and frame-count cap.
 function snapshotFrameMap(map, mapEntry, budget = Infinity) {
   const frames = [];
+  const orderedEntries = [...(map || [])];
+  const topFrameIndex = orderedEntries.findIndex(([frameId]) => frameId === 0);
+  if (topFrameIndex > 0) {
+    orderedEntries.unshift(orderedEntries.splice(topFrameIndex, 1)[0]);
+  }
+
   let remaining = budget;
-  for (const [frameId, entries] of map || []) {
+  for (const [frameId, entries] of orderedEntries) {
     if (remaining <= 0 || frames.length >= MAX_VIDEO_FRAMES) break;
     const out = mapEntry(frameId, entries || [], remaining);
     if (!Array.isArray(out) || out.length === 0) continue;
