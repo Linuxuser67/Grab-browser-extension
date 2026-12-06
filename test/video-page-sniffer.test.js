@@ -347,6 +347,60 @@ describe("page response observation", () => {
     assert.deepEqual(candidates, []);
   });
 
+  test("skips oversized cross-origin XHR bodies using ProgressEvent.loaded when Content-Length is hidden", async () => {
+    const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
+    let responseTextReads = 0;
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://cdn.example.com/api/cors-large";
+        Object.defineProperty(this, "responseText", {
+          get() {
+            responseTextReads += 1;
+            return "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+          },
+        });
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        if (name.toLowerCase() === "content-type") return "application/octet-stream";
+        // Content-Length is not CORS-safelisted and this server does not expose it.
+        return null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { loaded: MAX_XHR_INSPECTION_BYTES + 1 });
+        }
+      }
+    }
+
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://cdn.example.com/api/cors-large");
+    xhr.send();
+    await flushTasks();
+
+    assert.equal(responseTextReads, 0, "oversized CORS XHR bodies are rejected before responseText is materialized");
+    assert.deepEqual(candidates, []);
+  });
+
   test("sniffs XHR GET manifests but ignores POST", async () => {
     class FakeXhr {
       constructor() {
