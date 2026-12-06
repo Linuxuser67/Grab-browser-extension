@@ -124,6 +124,36 @@ test("packager rejects filesystem root and home directory output paths", () => {
   }
 });
 
+test("packager refuses an ancestor of the user's home directory", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-home-ancestor-"));
+  try {
+    const source = path.join(temporary, "repository");
+    const homeParent = path.join(temporary, "home-root");
+    const home = path.join(homeParent, "user");
+    fs.mkdirSync(source);
+    fs.mkdirSync(home, { recursive: true });
+
+    const python = [
+      "import importlib.util, sys",
+      "from pathlib import Path",
+      "module_path, source, home, output = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "module.ROOT = Path(source).resolve()",
+      "try:",
+      "    module.validate_output_destination(Path(output), home=Path(home))",
+      "except ValueError:",
+      "    raise SystemExit(0)",
+      "raise SystemExit(f'unsafe ancestor of home accepted: {output}')",
+    ].join("\n");
+
+    execFileSync("python3", ["-c", python, PACKAGER, source, home, homeParent]);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
 test("packager refuses --force destinations that contain the source repository", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-ancestor-"));
   try {
