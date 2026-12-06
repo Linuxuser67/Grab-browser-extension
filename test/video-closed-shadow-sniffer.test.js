@@ -38,6 +38,7 @@ class FakeMutationObserver {
   constructor(callback) {
     this.callback = callback;
     this.target = null;
+    this.pendingRecords = [];
   }
   observe(target) {
     this.target = target;
@@ -50,7 +51,14 @@ class FakeMutationObserver {
     }
     this.target = null;
   }
-  takeRecords() { return []; }
+  takeRecords() {
+    const records = this.pendingRecords;
+    this.pendingRecords = [];
+    return records;
+  }
+  queue(mutations) {
+    if (this.target) this.pendingRecords.push(...mutations);
+  }
   trigger(mutations) {
     if (this.target) this.callback(mutations);
   }
@@ -666,6 +674,41 @@ describe("closed Shadow DOM observer", () => {
     assert.ok(
       playerRoots.slice(1).every((root) => root.videoQueryCalls === 2),
       "each retained root is queried once at observation and once after its video is inserted, never during eviction",
+    );
+  });
+
+  test("closed-root eviction accounts for pending video additions before observer delivery", () => {
+    const page = createPage();
+    installClosedShadowVideoSniffer(page);
+
+    const newlyOccupiedRoot = new page.Element().attachShadow({ mode: "closed" });
+    for (let index = 1; index < 128; index += 1) {
+      new page.Element().attachShadow({ mode: "closed" });
+    }
+
+    const video = makeVideo("https://cdn.example.test/pending-player.mp4");
+    newlyOccupiedRoot.videos.push(video);
+    const observer = newlyOccupiedRoot.observers[0];
+    assert.ok(observer, "the newly occupied root has a mutation observer");
+    observer.queue([{ addedNodes: [video], removedNodes: [] }]);
+
+    // The mutation is queued but its callback has not run. Root overflow must
+    // drain the observer records before trusting the cached empty state.
+    new page.Element().attachShadow({ mode: "closed" });
+
+    assert.equal(
+      newlyOccupiedRoot.listeners.get("play").length,
+      1,
+      "a root containing a newly added video is retained during synchronous eviction",
+    );
+    assert.ok(
+      newlyOccupiedRoot.observers.includes(observer),
+      "the retained player's mutation observer remains connected",
+    );
+    assert.equal(
+      newlyOccupiedRoot.videoQueryCalls,
+      2,
+      "the pending mutation refreshes cached occupancy exactly once",
     );
   });
 
