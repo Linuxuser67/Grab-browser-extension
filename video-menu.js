@@ -1860,7 +1860,15 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Resolve the URL, frame and owner as one snapshot. After a worker
     // restart only the persisted snapshot is available; a missing owner is
     // treated as legacy state and rejected rather than guessed from the click.
-    if (!tab || !Number.isInteger(tab.id) || !tabScope(tab.id)) return;
+    const hasRealTab = Boolean(
+      tab && Number.isInteger(tab.id) && tabScope(tab.id),
+    );
+    // Some browser contexts (and TAB_ID_NONE) provide no real tab. Preserve
+    // the existing active-tab fallback, but still require that active tab to
+    // be the owner recorded with this menu snapshot.
+    const clickTabId = hasRealTab ? tab.id : videoUi.activeTabId;
+    if (!Number.isInteger(clickTabId) || !tabScope(clickTabId)) return;
+
     let menuTabId = videoUi.menuTabId;
     let urls = videoUi.menuUrls;
     let frames = videoUi.menuFrames;
@@ -1879,7 +1887,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       }
     }
     if (
-      menuTabId !== tab.id ||
+      menuTabId !== clickTabId ||
       !Array.isArray(urls) ||
       urls.length === 0 ||
       !Array.isArray(frames) ||
@@ -1891,13 +1899,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const url = urls[index];
     if (typeof url !== "string") return;
     const frameId = frames[index];
-    // A detected stream is paired only with captions from the same frame and
-    // playback session. Restore session state before reading those candidates.
+    // Captions and page metadata need a real clicked tab; the no-tab fallback
+    // remains URL-only and cannot attach another tab's request context.
     let captions = [];
-    if (Number.isInteger(frameId)) {
-      await restoreVideoFinds(tab.id);
+    if (hasRealTab && Number.isInteger(frameId)) {
+      await restoreVideoFinds(clickTabId);
       captions = captionCandidatesForStream(
-        tab.id,
+        clickTabId,
         frameId,
         url,
         urls.filter((_, candidateIndex) => frames[candidateIndex] === frameId),
@@ -1905,20 +1913,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
     // Try the paired HTTP handoff first; fall back to grab:// only if Grab is
     // unreachable. Unpaired requests remain URL-only inside postToGrab().
-    if (url) {
-      await explicitSend(url, {
-        tabId: tab && tab.id,
-        incognito: tab && tab.incognito === true,
-        referer: tab && tab.url,
-        captions,
-        manifestHint: manifestHintForHandoff(
-          tab && tab.id != null ? videoFinds.get(tab.id) : null,
-          url,
-          frameId,
-        ),
-        cookieStoreId: tab && tab.cookieStoreId,
-      });
-    }
+    await explicitSend(url, {
+      tabId: hasRealTab ? tab.id : undefined,
+      incognito: hasRealTab && tab.incognito === true,
+      referer: hasRealTab ? tab.url : undefined,
+      captions,
+      manifestHint: hasRealTab
+        ? manifestHintForHandoff(videoFinds.get(clickTabId) || null, url, frameId)
+        : undefined,
+      cookieStoreId: hasRealTab ? tab.cookieStoreId : undefined,
+    });
     return;
   }
 });
