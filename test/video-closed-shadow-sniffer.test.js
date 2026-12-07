@@ -421,11 +421,13 @@ describe("closed Shadow DOM observer", () => {
     const hookedAttachShadow = prototype.attachShadow;
     assert.equal(hookedAttachShadow.name, nativeAttachShadow.name);
     assert.equal(hookedAttachShadow.length, nativeAttachShadow.length);
-    assert.equal(
-      Function.prototype.toString.call(hookedAttachShadow),
-      nativeSource,
-      "the hook should retain the native function's source representation",
+    const hookedSource = Function.prototype.toString.call(hookedAttachShadow);
+    assert.match(
+      hookedSource,
+      /\\[native code\\]/,
+      "the Proxy wrapper should retain a native-looking source representation",
     );
+    assert.doesNotMatch(hookedSource, /wrappedAttachShadow|nativeReflectApply/);
     assert.equal(
       Object.hasOwn(hookedAttachShadow, "prototype"),
       Object.hasOwn(nativeAttachShadow, "prototype"),
