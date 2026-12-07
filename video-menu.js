@@ -9,6 +9,9 @@
 /// setting. Declared here because this module's listeners read it first.
 const videoUi = {
   activeTabId: null,
+  // undefined means this worker has not restored a session snapshot yet;
+  // null means the current worker explicitly has no detected-video menu.
+  menuTabId: undefined,
   menuUrls: [],
   menuFrames: [],
   detectVideosOn: SHARED_DEFAULTS.detectVideos,
@@ -1480,8 +1483,8 @@ function safeMenuCreate(props) {
 }
 
 /// Persist the latest menu URL/frame index so a worker restart can resolve clicks.
-function persistMenuSnapshot(menuUrls, menuFrames) {
-  chrome.storage.session.set({ menuUrls, menuFrames }).catch(() => {});
+function persistMenuSnapshot(menuTabId, menuUrls, menuFrames) {
+  chrome.storage.session.set({ menuTabId, menuUrls, menuFrames }).catch(() => {});
 }
 
 /// Compare the ordered menu lookup arrays without allocating intermediate copies.
@@ -1533,11 +1536,12 @@ async function doRefreshVideoMenu(tabId) {
   // badge after the setting changes.
   if (!videoUi.detectVideosOn) {
     await removeContextMenu(VIDEO_PARENT_ID);
+    videoUi.menuTabId = null;
     videoUi.menuUrls = [];
     videoUi.menuFrames = [];
     lastMenuSignature = null;
     lastMenuSignatureTabId = null;
-    persistMenuSnapshot([], []);
+    persistMenuSnapshot(null, [], []);
     clearUnwarnedVideoMenuBadge(tabId);
     return;
   }
@@ -1602,6 +1606,7 @@ async function doRefreshVideoMenu(tabId) {
   const menuRows = entries.flatMap((entry) =>
     entry.rows.map((row) => ({ url: row.url, frameId: entry.frameId })),
   );
+  const menuTabId = entries.length > 0 ? tabId : null;
   const menuUrls = menuRows.map((row) => row.url);
   const menuFrames = menuRows.map((row) => row.frameId);
   const signature = JSON.stringify([
@@ -1614,11 +1619,13 @@ async function doRefreshVideoMenu(tabId) {
     const currentFrames = videoUi.menuFrames;
     const urlsChanged = !sameArray(currentUrls, menuUrls);
     const framesChanged = !sameArray(currentFrames, menuFrames);
-    if (urlsChanged || framesChanged) {
+    if (urlsChanged || framesChanged || videoUi.menuTabId !== menuTabId) {
+      videoUi.menuTabId = menuTabId;
       videoUi.menuUrls = menuUrls;
       videoUi.menuFrames = menuFrames;
-      // A worker restart restores both the target URL and its source frame.
-      persistMenuSnapshot(menuUrls, menuFrames);
+      // Persist the owner with the frame mapping so a restart cannot detach
+      // the selected URL from the tab that originally displayed the menu.
+      persistMenuSnapshot(menuTabId, menuUrls, menuFrames);
     }
     return;
   }
@@ -1626,12 +1633,13 @@ async function doRefreshVideoMenu(tabId) {
   // resolution can await a playlist check, and removing the old menu first
   // would leave right-click with nothing while it runs.
   await removeContextMenu(VIDEO_PARENT_ID);
+  videoUi.menuTabId = menuTabId;
   videoUi.menuUrls = menuUrls;
   videoUi.menuFrames = menuFrames;
   if (entries.length === 0) {
     lastMenuSignatureTabId = tabId;
     lastMenuSignature = signature;
-    persistMenuSnapshot([], []);
+    persistMenuSnapshot(menuTabId, [], []);
     clearUnwarnedVideoMenuBadge(tabId);
     return;
   }
@@ -1665,7 +1673,7 @@ async function doRefreshVideoMenu(tabId) {
   });
   // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
   // suspends the worker; a click after a restart must still resolve.
-  persistMenuSnapshot(videoUi.menuUrls, videoUi.menuFrames);
+  persistMenuSnapshot(videoUi.menuTabId, videoUi.menuUrls, videoUi.menuFrames);
   const badged = chrome.action.setBadgeText({
     tabId,
     text: String(entries.length),
@@ -1849,29 +1857,44 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (typeof id === "string" && id.startsWith(VIDEO_ITEM_PREFIX)) {
     // A detected video: same explicit-send channel as the main item (the
     // user picked this tab), not the background-tab interception channel.
-    // Resolve against the list the menu was built from: it was filtered
-    // (master playlists) and may belong to another window's tab.
-    // videoUi.menuUrls is in-memory; after a worker restart, read the persisted copy.
+    // Resolve the URL, frame and owner as one snapshot. After a worker
+    // restart only the persisted snapshot is available; a missing owner is
+    // treated as legacy state and rejected rather than guessed from the click.
+    if (!tab || !Number.isInteger(tab.id) || !tabScope(tab.id)) return;
+    let menuTabId = videoUi.menuTabId;
     let urls = videoUi.menuUrls;
     let frames = videoUi.menuFrames;
-    if (urls.length === 0 || frames.length !== urls.length) {
+    if (menuTabId === undefined) {
       try {
-        const stored = await chrome.storage.session.get(["menuUrls", "menuFrames"]);
-        if (urls.length === 0 && Array.isArray(stored.menuUrls)) urls = stored.menuUrls;
-        if (frames.length !== urls.length && Array.isArray(stored.menuFrames)) {
-          frames = stored.menuFrames;
-        }
+        const stored = await chrome.storage.session.get([
+          "menuTabId",
+          "menuUrls",
+          "menuFrames",
+        ]);
+        menuTabId = stored.menuTabId;
+        urls = stored.menuUrls;
+        frames = stored.menuFrames;
       } catch {
-        // Fall through without attaching captions to an unknown frame.
+        return;
       }
     }
+    if (
+      menuTabId !== tab.id ||
+      !Array.isArray(urls) ||
+      urls.length === 0 ||
+      !Array.isArray(frames) ||
+      frames.length !== urls.length
+    ) return;
+
     const index = Number(id.slice(VIDEO_ITEM_PREFIX.length));
+    if (!Number.isSafeInteger(index) || index < 0 || index >= urls.length) return;
     const url = urls[index];
+    if (typeof url !== "string") return;
     const frameId = frames[index];
     // A detected stream is paired only with captions from the same frame and
     // playback session. Restore session state before reading those candidates.
     let captions = [];
-    if (url && tab && tabScope(tab.id) && Number.isInteger(frameId)) {
+    if (Number.isInteger(frameId)) {
       await restoreVideoFinds(tab.id);
       captions = captionCandidatesForStream(
         tab.id,
