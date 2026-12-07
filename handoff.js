@@ -15,6 +15,8 @@ const HANDOFF_RETRY_DELAYS_MS = [300, 900];
 const CONFIRM_TIMEOUT_MS = 130_000;
 /// A pairing handshake is a loopback round trip.
 const HELLO_TIMEOUT_MS = 3_000;
+/// The /hello answer is a tiny JSON object; anything larger is not Grab.
+const MAX_HELLO_BODY_BYTES = 16 * 1024;
 /// Launches Grab without handing it a download. The follow-up HTTP handoff
 /// carries the source-page referrer and, when enabled, the prepared cookie
 /// snapshot; the grab:// fallback can carry only the target URL.
@@ -238,6 +240,44 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
   }
 }
 
+/// Read and parse a JSON body without trusting its size: the /hello listener
+/// is unverified until the HMAC proof matches, so a local impostor must not be
+/// able to stream an unbounded body into the worker. Returns null when the
+/// body exceeds `maxBytes`, cannot be read, or is not JSON.
+async function readBoundedJson(resp, maxBytes) {
+  const declared = Number(resp.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  let text = "";
+  try {
+    if (resp.body && typeof resp.body.getReader === "function") {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let bytesRead = 0;
+      while (bytesRead <= maxBytes) {
+        const { done, value: chunk } = await reader.read();
+        if (done) break;
+        bytesRead += chunk.byteLength;
+        if (bytesRead > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        text += decoder.decode(chunk, { stream: true });
+      }
+      text += decoder.decode();
+    } else if (typeof resp.text === "function") {
+      text = await resp.text();
+      if (new TextEncoder().encode(text).byteLength > maxBytes) return null;
+    } else {
+      // Lightweight response mocks may only expose json(); a real response
+      // always has a body stream, so this fallback cannot be reached remotely.
+      return await resp.json();
+    }
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 /// GET a JSON body under one deadline. The controller covers the body read:
 /// a listener that sends headers and then stalls must not hold a handoff open.
 /// A malformed body yields null, which callers treat as unverified.
@@ -262,16 +302,12 @@ async function fetchJsonWithTimeout(url, ms, redirect = "error", headers = undef
     if (!resp.ok) {
       return { ok: false, status: resp.status, body: null, redirected: false };
     }
-    try {
-      return {
-        ok: true,
-        status: resp.status,
-        body: await resp.json(),
-        redirected: false,
-      };
-    } catch {
-      return { ok: true, status: resp.status, body: null, redirected: false };
-    }
+    return {
+      ok: true,
+      status: resp.status,
+      body: await readBoundedJson(resp, MAX_HELLO_BODY_BYTES),
+      redirected: false,
+    };
   });
 }
 
@@ -1337,7 +1373,7 @@ async function grabStatus({ force = false } = {}) {
     return cachedGrabStatus.result;
   }
 
-  if (pendingGrabStatus && pendingGrabStatus.secret === secret) {
+  if (!force && pendingGrabStatus && pendingGrabStatus.secret === secret) {
     return pendingGrabStatus.promise;
   }
 
