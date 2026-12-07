@@ -5770,6 +5770,37 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("a master playlist with long media headers past 4 KiB is still a master", async () => {
+    const originalFetch = globalThis.fetch;
+    const mediaLines = Array.from({ length: 80 }, (_, i) =>
+      `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-${i}",NAME="Track ${i}",URI="https://audio.example.com/v/42/audio/${i}.m3u8"`
+    );
+    const longMaster = [
+      "#EXTM3U",
+      ...mediaLines,
+      '#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720,AUDIO="audio-0"',
+      "renditions/720/chunklist.m3u8",
+    ].join("\n");
+    assert.ok(
+      longMaster.indexOf("#EXT-X-STREAM-INF:") > 4096,
+      "the fixture keeps the variant declaration beyond the old 4 KiB window",
+    );
+    globalThis.fetch = async () => ({ ok: true, text: async () => longMaster });
+
+    try {
+      const bg = loadBackground(makeChrome());
+      const url = "http://192.168.1.20/hls/long-master.m3u8";
+      const result = await bg.inspectHlsPlaylist(url, "http://192.168.1.20/watch");
+      assert.equal(result.is_master, true);
+      assert.ok(
+        result.child_keys.includes("http://192.168.1.20/hls/renditions/720/chunklist.m3u8"),
+        "the variant behind the long header block is still a child",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("drops only explicit variant and audio playlist references", async () => {
     const master = "https://cdn.example.com/v/42/master.m3u8";
     const variant = "https://cdn.example.com/v/42/renditions/720/chunklist.m3u8";
