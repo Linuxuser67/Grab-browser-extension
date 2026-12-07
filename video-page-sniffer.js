@@ -278,12 +278,22 @@
         wrappedSend = function (...args) {
           const requestedUrl = requestUrls.get(this);
           if (requestedUrl && typeof this.addEventListener === "function") {
-            this.addEventListener("load", () => {
+            this.addEventListener("load", (event) => {
               try {
                 if (
                   !active ||
+                  !event ||
+                  event.isTrusted !== true ||
                   this.status !== 200 ||
                   (this.responseType !== "" && this.responseType !== "text")
+                ) return;
+                // Content-Length is not exposed to cross-origin XHR unless the
+                // server opts in. ProgressEvent.loaded is available regardless
+                // of CORS header exposure and must be checked before responseText
+                // materializes the complete response body.
+                if (
+                  Number.isFinite(event && event.loaded) &&
+                  event.loaded > MAX_XHR_INSPECTION_BYTES
                 ) return;
                 const contentType = this.getResponseHeader("content-type") || "";
                 if (!genericContentType(contentType)) return;
