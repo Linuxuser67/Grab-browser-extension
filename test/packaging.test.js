@@ -197,10 +197,10 @@ test("packager refuses --force destinations that contain the source repository",
   }
 });
 
-test("packager preserves existing output unless --force is explicit", () => {
+test("packager --force refuses arbitrary directories and preserves their contents", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-force-"));
   try {
-    const output = path.join(temporary, "output");
+    const output = path.join(temporary, "Documents");
     fs.mkdirSync(output);
     const sentinel = path.join(output, "keep.txt");
     fs.writeFileSync(sentinel, "preserve me");
@@ -208,20 +208,48 @@ test("packager preserves existing output unless --force is explicit", () => {
     let failure;
     try {
       execFileSync("python3", [
-        PACKAGER, "--target", "chrome", "--output", output,
+        PACKAGER, "--target", "chrome", "--output", output, "--force",
       ], { stdio: "pipe" });
     } catch (error) {
       failure = error;
     }
-    assert.ok(failure, "a non-empty output directory must be rejected");
-    assert.match(String(failure.stderr), /output directory is not empty/);
+    assert.ok(failure, "--force must refuse arbitrary non-empty directories");
+    assert.match(String(failure.stderr), /not a previously assembled Grab package/);
     assert.equal(fs.readFileSync(sentinel, "utf8"), "preserve me");
 
+    const regularFile = path.join(temporary, "important.txt");
+    fs.writeFileSync(regularFile, "do not unlink");
+    failure = undefined;
+    try {
+      execFileSync("python3", [
+        PACKAGER, "--target", "chrome", "--output", regularFile, "--force",
+      ], { stdio: "pipe" });
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure, "--force must refuse to unlink an arbitrary file");
+    assert.match(String(failure.stderr), /not a previously assembled Grab package/);
+    assert.equal(fs.readFileSync(regularFile, "utf8"), "do not unlink");
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("packager --force replaces a directory created by the packager", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-force-valid-"));
+  try {
+    const output = path.join(temporary, "output");
     execFileSync("python3", [
-      PACKAGER, "--target", "chrome", "--output", output, "--force",
+      PACKAGER, "--target", "chrome", "--output", output,
     ]);
-    assert.equal(fs.existsSync(sentinel), false);
+    execFileSync("python3", [
+      PACKAGER, "--target", "firefox", "--output", output, "--force",
+    ]);
     assert.ok(fs.existsSync(path.join(output, "manifest.json")));
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(output, "manifest.json"), "utf8")),
+      JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.firefox.json"), "utf8")),
+    );
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
