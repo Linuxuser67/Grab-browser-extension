@@ -168,7 +168,9 @@ async function syncVideoScriptNow() {
 }
 
 function syncVideoScript() {
-  videoScriptSync = videoScriptSync.then(syncVideoScriptNow, syncVideoScriptNow);
+  videoScriptSync = videoScriptSync
+    .then(syncVideoScriptNow, syncVideoScriptNow)
+    .catch((error) => warnVideoScriptSync("sync", "all", error));
   return videoScriptSync;
 }
 
