@@ -2283,6 +2283,56 @@ describe("collectVideos (content script)", () => {
     );
     assert.deepEqual(videos, [{ src: "https://cdn.example.com/n.mp4", blob: false }]);
   });
+
+  test("drops a source the worker's URL budget would reject", () => {
+    const base = "https://cdn.example.com/";
+    const over = base + "a".repeat(2048);
+    const videos = content.collectVideos(
+      fakeDoc([fakeVideo({ src: over, w: 640, h: 360 })]),
+      () => true
+    );
+    assert.deepEqual(videos, [{ src: null, blob: false, height: 360 }]);
+  });
+
+  test("omits a blob identity the worker's URL budget would reject", () => {
+    const over = "blob:https://example.com/" + "a".repeat(2048);
+    const videos = content.collectVideos(
+      fakeDoc([fakeVideo({ src: over, w: 640, h: 360 })]),
+      () => true
+    );
+    assert.deepEqual(videos, [{ src: null, blob: true, height: 360 }]);
+  });
+});
+
+describe("usableVideoSrc (content script)", () => {
+  let content;
+  beforeEach(() => {
+    content = loadContent();
+  });
+
+  const BASE = "https://cdn.example.com/";
+  const fitting = BASE + "a".repeat(2048 - BASE.length);
+
+  test("accepts an http(s) source exactly at the worker's 2048-byte limit", () => {
+    assert.equal(content.usableVideoSrc({ currentSrc: fitting }), fitting);
+  });
+
+  test("skips an oversized candidate and takes the next one that fits", () => {
+    const video = { currentSrc: fitting + "a", src: fitting };
+    assert.equal(content.usableVideoSrc(video), fitting);
+  });
+
+  test("returns null when every candidate is oversized", () => {
+    assert.equal(content.usableVideoSrc({ currentSrc: fitting + "a" }), null);
+    assert.equal(content.usableVideoSrc({ src: fitting + "a" }), null);
+  });
+
+  test("counts UTF-8 bytes, not characters", () => {
+    // 1044 characters, but over 2048 UTF-8 bytes.
+    const multibyte = BASE + "é".repeat(1044);
+    assert.ok(multibyte.length < 2048);
+    assert.equal(content.usableVideoSrc({ currentSrc: multibyte }), null);
+  });
 });
 
 describe("isActiveVideo (content script)", () => {
@@ -4874,6 +4924,19 @@ describe("pageVideoTitle", () => {
 
   test("empty on missing document", () => {
     assert.equal(content.pageVideoTitle(null), "");
+  });
+
+  test("caps page-controlled titles at the worker's 512-character limit", () => {
+    const long = "x".repeat(5000);
+    const meta = {
+      querySelector: (sel) =>
+        sel === 'meta[property="og:title"]' ? { content: long } : null,
+    };
+    assert.equal(content.pageVideoTitle(meta).length, 512);
+    const page = { querySelector: () => null, title: long };
+    assert.equal(content.pageVideoTitle(page).length, 512);
+    const pageWithSuffix = { querySelector: () => null, title: `${long} - Site` };
+    assert.equal(content.pageVideoTitle(pageWithSuffix).length, 512);
   });
 });
 

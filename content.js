@@ -14,6 +14,18 @@ function ignoreRejection(result) {
 }
 
 const MIN_VIDEO_PX = 120; // ignore tiny players (ads, trackers)
+// Mirror the worker's ingestion limits (video-state.js) so page-controlled
+// strings are bounded before they cross the content -> worker message boundary.
+const MAX_VIDEO_TITLE_LENGTH = 512;
+const MAX_GRAB_URL_BYTES = 2048;
+let reportUrlEncoder = null;
+function fitsReportUrl(value) {
+  // UTF-8 is never shorter than UTF-16, so the cheap length check rejects
+  // oversized strings without encoding them.
+  if (typeof value !== "string" || value.length > MAX_GRAB_URL_BYTES) return false;
+  if (!reportUrlEncoder) reportUrlEncoder = new TextEncoder();
+  return reportUrlEncoder.encode(value).byteLength <= MAX_GRAB_URL_BYTES;
+}
 /// First http(s) candidate among currentSrc, src and <source> children.
 function usableVideoSrc(video) {
   const candidates = [];
@@ -24,7 +36,7 @@ function usableVideoSrc(video) {
     if (s.src) candidates.push(s.src);
   }
   for (const c of candidates) {
-    if (typeof c === "string" && /^(https?):\/\//i.test(c)) return c;
+    if (typeof c === "string" && /^(https?):\/\//i.test(c) && fitsReportUrl(c)) return c;
   }
   return null;
 }
@@ -304,7 +316,10 @@ function collectVideos(doc, isActive, onShadowRoot, onVideo, getVideoMetadata, k
     if (title) entry.title = title;
     // Preserve the clicked element identity for the background context-menu
     // handler. This opaque URL is never used as the URL handed to Grab.
-    if (isBlobVideo(v)) entry.blobUrl = v.currentSrc || v.src;
+    if (isBlobVideo(v)) {
+      const blobUrl = v.currentSrc || v.src;
+      if (fitsReportUrl(blobUrl)) entry.blobUrl = blobUrl;
+    }
     // Decoded height (known after metadata loads): labels direct files.
     if (v.videoHeight > 0) entry.height = v.videoHeight;
     const metadata = getVideoMetadata ? getVideoMetadata(v) : null;
@@ -335,11 +350,12 @@ function pageVideoTitle(doc) {
     const el = doc.querySelector(selector);
     return ((el && el.content) || "").trim();
   };
-  return (
+  const title = (
     meta('meta[property="og:title"]') ||
     meta('meta[name="twitter:title"]') ||
     cleanDocTitle(doc.title)
   );
+  return title.slice(0, MAX_VIDEO_TITLE_LENGTH);
 }
 
 // --- Live wiring (browser only; the pure helpers above are unit-tested) ---
