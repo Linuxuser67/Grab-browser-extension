@@ -770,18 +770,20 @@
         prototype.attachShadow !== originalAttachShadow
       ) return;
       try {
-        wrappedAttachShadow = function (...args) {
-          const root = nativeReflectApply(originalAttachShadow, this, args);
-          try {
-            const mode = typeof nativeShadowRootModeGetter === "function"
-              ? nativeReflectApply(nativeShadowRootModeGetter, root, [])
-              : null;
-            if (active && mode === "closed") observeRoot(root);
-          } catch {
-            // Optional instrumentation must not change a successful native call.
-          }
-          return root;
-        };
+        wrappedAttachShadow = new Proxy(originalAttachShadow, {
+          apply(nativeMethod, thisArg, args) {
+            const root = nativeReflectApply(nativeMethod, thisArg, args);
+            try {
+              const mode = typeof nativeShadowRootModeGetter === "function"
+                ? nativeReflectApply(nativeShadowRootModeGetter, root, [])
+                : null;
+              if (active && mode === "closed") observeRoot(root);
+            } catch {
+              // Optional instrumentation must not change a successful native call.
+            }
+            return root;
+          },
+        });
         Object.defineProperty(prototype, "attachShadow", {
           ...attachDescriptor,
           value: wrappedAttachShadow,
