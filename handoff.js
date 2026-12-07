@@ -246,7 +246,16 @@ async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
 /// body exceeds `maxBytes`, cannot be read, or is not JSON.
 async function readBoundedJson(resp, maxBytes) {
   const declared = Number(resp.headers?.get?.("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    // Reject before acquiring a reader, but still close the unread response
+    // body so an oversized local listener cannot retain its stream/connection.
+    try {
+      await resp.body?.cancel?.();
+    } catch {
+      // The body may already be closed or unavailable in a lightweight mock.
+    }
+    return null;
+  }
   let text = "";
   try {
     if (resp.body && typeof resp.body.getReader === "function") {
