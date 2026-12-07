@@ -956,11 +956,13 @@ describe("per-video menu candidates", () => {
     assert.deepEqual(await bg.resolvedVideoUrls(190), [first, second]);
   });
 
-  test("direct menu heights are finite positive integers capped at 8640p", () => {
+  test("direct menu heights reject values outside the supported range", () => {
     const bg = loadBackground(makeChrome());
     const url = "https://cdn.example.com/video.mp4";
     assert.equal(bg.directMenuRow(url, 720.9).quality, "720p");
-    assert.equal(bg.directMenuRow(url, 1e21).quality, "8640p");
+    assert.equal(bg.directMenuRow(url, 8640).quality, "8640p");
+    assert.equal(bg.directMenuRow(url, 8640.1).quality, "");
+    assert.equal(bg.directMenuRow(url, 1e21).quality, "");
     assert.equal(bg.directMenuRow(url, 0.5).quality, "");
     assert.equal(bg.directMenuRow(url, Infinity).quality, "");
   });
@@ -2791,12 +2793,20 @@ describe("detection wiring", () => {
       },
       sender,
     );
-    assert.equal(bg._videoFinds.get(tabId).frames.get(0)[0].height, 8640);
+    assert.equal(
+      "height" in bg._videoFinds.get(tabId).frames.get(0)[0],
+      false,
+      "ingestion discards page-reported heights above 8640",
+    );
 
     const finds = bg._videoFinds.get(tabId);
     finds.frames.set(0, [{ src: source, blob: false, height: 15_000 }]);
     const snapshot = bg.snapshotVideoFinds(finds);
-    assert.equal(snapshot.frames[0][1][0].height, 8640, "snapshot serialization clamps stored values");
+    assert.equal(
+      "height" in snapshot.frames[0][1][0],
+      false,
+      "snapshot serialization discards out-of-range stored values",
+    );
 
     const restoreTabId = tabId + 1;
     chrome._session.set("videoFinds:v2:" + restoreTabId, {
@@ -2812,9 +2822,9 @@ describe("detection wiring", () => {
     });
     await bg._restoreVideoFinds(restoreTabId);
     assert.equal(
-      bg._videoFinds.get(restoreTabId).frames.get(0)[0].height,
-      8640,
-      "restore validation clamps persisted values",
+      "height" in bg._videoFinds.get(restoreTabId).frames.get(0)[0],
+      false,
+      "restore validation discards out-of-range persisted values",
     );
   });
 

@@ -931,7 +931,11 @@ describe("closed Shadow DOM report validation and merge", () => {
       },
     ]);
 
-    assert.equal(normalized[0].height, 8640);
+    assert.equal(
+      "height" in normalized[0],
+      false,
+      "closed-shadow normalization rejects an out-of-range decoded height",
+    );
     assert.equal(normalized[1].height, 1080);
     assert.equal("height" in normalized[2], false);
     assert.equal("height" in normalized[3], false);

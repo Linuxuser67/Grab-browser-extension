@@ -259,10 +259,10 @@ function videoName(url, index, pageTitle, kind, playerTitle = "") {
   return file ? shorten(file) : "Video " + (index + 1);
 }
 
-/// Clamp player-reported decoded heights before using them in a label.
+/// Bound player-reported decoded heights before using them in a label.
 function boundedVideoHeight(height) {
-  return Number.isFinite(height) && height > 0
-    ? Math.min(MAX_VIDEO_HEIGHT, Math.floor(height))
+  return Number.isFinite(height) && height > 0 && height <= MAX_VIDEO_HEIGHT
+    ? Math.floor(height)
     : 0;
 }
 
