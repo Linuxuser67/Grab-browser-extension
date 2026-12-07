@@ -1021,11 +1021,16 @@ async function storeVideoStateSnapshot(tabId, snapshot) {
     }
 
     const removeKeys = [];
+    // Track the session projection with the index's conservative estimates
+    // while selecting the eviction set, then reconcile it once against the
+    // browser's accounting. Measuring each key separately would add one IPC
+    // round-trip per evicted tab behind the global storage write chain.
+    let estimatedSessionBytes = projectedSessionBytes;
     const legacyEntry = index.get(legacyKey);
     if (legacyEntry) {
       removeKeys.push(legacyKey);
       projectedVideoBytes -= legacyEntry.byteLength;
-      projectedSessionBytes -= await getBytesInUse(legacyKey);
+      estimatedSessionBytes -= legacyEntry.byteLength;
     }
 
     const oldestFirst = [...index.entries()]
@@ -1037,11 +1042,14 @@ async function storeVideoStateSnapshot(tabId, snapshot) {
     for (const [storedKey, entry] of oldestFirst) {
       if (
         projectedVideoBytes <= MAX_PERSISTED_VIDEO_STATE_BYTES &&
-        projectedSessionBytes <= MAX_SESSION_STORAGE_BYTES
+        estimatedSessionBytes <= MAX_SESSION_STORAGE_BYTES
       ) break;
       removeKeys.push(storedKey);
       projectedVideoBytes -= entry.byteLength;
-      projectedSessionBytes -= await getBytesInUse(storedKey);
+      estimatedSessionBytes -= entry.byteLength;
+    }
+    if (removeKeys.length > 0) {
+      projectedSessionBytes -= await getBytesInUse(removeKeys);
     }
 
     if (
