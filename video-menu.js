@@ -1921,6 +1921,12 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     // create on top of an in-flight one.
     await removeAllContextMenus();
     if (changes.showContextMenu.newValue) {
+      // removeAll dropped every menu, so the cached signature no longer
+      // describes what exists; without this the rebuild below early-returns.
+      // Only on enable: while disabled, a refresh must not resurrect the
+      // video submenu.
+      lastMenuSignature = null;
+      lastMenuSignatureTabId = null;
       createContextMenu();
       // removeAll also dropped the video submenu; rebuild it.
       if (tabScope(videoUi.activeTabId)) {
