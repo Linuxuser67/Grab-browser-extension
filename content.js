@@ -38,8 +38,12 @@ const MAX_CLOSED_SHADOW_VIDEO_ITEMS = 50;
 const MAX_CLOSED_SHADOW_VIDEO_HEIGHT = 8640;
 
 function normalizedClosedShadowVideoHeight(height) {
-  if (!Number.isFinite(height) || height <= 0) return 0;
-  return Math.min(MAX_CLOSED_SHADOW_VIDEO_HEIGHT, Math.floor(height));
+  if (
+    !Number.isFinite(height) ||
+    height <= 0 ||
+    height > MAX_CLOSED_SHADOW_VIDEO_HEIGHT
+  ) return 0;
+  return Math.floor(height);
 }
 const CLOSED_SHADOW_VIDEO_ID_MIN = 900_000_000;
 const CLOSED_SHADOW_VIDEO_ID_MAX = 999_999_999;
