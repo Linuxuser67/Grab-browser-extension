@@ -1092,7 +1092,10 @@ async function explicitSend(url, {
   // The warned-tab set is rebuilt from session storage after a worker restart.
   await warnedTabsReady;
   const referer = normalizeReferer(sourceReferer);
-  const captions = normalizeCaptionCandidates(captionCandidates);
+  // Caption candidates are normalized once at serialization (postToGrab):
+  // normalizing here would discard contentType and make the second pass
+  // re-derive the format from the URL path alone.
+  const captions = Array.isArray(captionCandidates) ? captionCandidates : [];
   const ctx = {
     tabId,
     incognito,
