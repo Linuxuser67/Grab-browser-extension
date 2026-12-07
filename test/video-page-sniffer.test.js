@@ -412,7 +412,7 @@ describe("page response observation", () => {
         Object.defineProperty(this, "responseText", {
           get() {
             responseTextReads += 1;
-            return "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
+            return "synthetic response";
           },
         });
       }
