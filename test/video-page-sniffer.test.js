@@ -376,7 +376,7 @@ describe("page response observation", () => {
       open(method, url) { this.method = method; this.url = url; }
       send() {
         for (const listener of this.listeners.get("load") || []) {
-          listener.call(this, { loaded: MAX_XHR_INSPECTION_BYTES + 1 });
+          listener.call(this, { loaded: MAX_XHR_INSPECTION_BYTES + 1, isTrusted: true });
         }
       }
     }
@@ -399,6 +399,59 @@ describe("page response observation", () => {
 
     assert.equal(responseTextReads, 0, "oversized CORS XHR bodies are rejected before responseText is materialized");
     assert.deepEqual(candidates, []);
+  });
+
+  test("ignores synthetic XHR load events before reading responseText", async () => {
+    let responseTextReads = 0;
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://cdn.example.com/api/cors-large";
+        Object.defineProperty(this, "responseText", {
+          get() {
+            responseTextReads += 1;
+            return "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
+          },
+        });
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      dispatchEvent(event) {
+        for (const listener of this.listeners.get(event.type) || []) {
+          listener.call(this, event);
+        }
+        return true;
+      }
+      getResponseHeader(name) {
+        if (name.toLowerCase() === "content-type") return "application/octet-stream";
+        return null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        this.dispatchEvent({ type: "load", loaded: 0, isTrusted: false });
+      }
+    }
+
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://cdn.example.com/api/cors-large");
+    xhr.send();
+    await flushTasks();
+
+    assert.equal(
+      responseTextReads,
+      0,
+      "page-dispatched load events must not bypass the native progress-size check",
+    );
   });
 
   test("sniffs XHR GET manifests but ignores POST", async () => {
