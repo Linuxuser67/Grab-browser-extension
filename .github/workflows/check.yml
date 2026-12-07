@@ -32,7 +32,7 @@ jobs:
         run: |
           dir="$(mktemp -d)"
           python3 build-aux/package-extension.py --target firefox --output "$dir"
-          npx --yes web-ext@10.8.0 lint --source-dir "$dir" --warnings-as-errors
+          npx --yes --ignore-scripts web-ext@10.8.0 lint --source-dir "$dir" --warnings-as-errors
       - name: install test dependencies
         run: npm ci --ignore-scripts
       - name: install sentrux
