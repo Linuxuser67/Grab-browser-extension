@@ -6963,6 +6963,30 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 3);
   });
 
+  test("a rejected settings read leaves the sync chain usable", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    let failNext = true;
+    const readSettings = chrome.storage.sync.get;
+    chrome.storage.sync.get = async (defaults) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("Injected settings failure");
+      }
+      return readSettings(defaults);
+    };
+    try {
+      await bg.syncVideoScript();
+      await bg.syncVideoScript();
+      assert.equal(state.registered.length, 3, "the sync after the failure still registers the detector");
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
   test("without the scripting namespace sync does nothing and does not throw", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
