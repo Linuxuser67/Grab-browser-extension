@@ -4650,7 +4650,7 @@ describe("manifest permission mirror", () => {
     // namespaces Chrome exposes without a permission), so the same class of
     // bug fails here instead of in the user's browser.
     //
-    // Optional permissions (cookies, webRequest) are not granted at startup:
+    // Optional permissions (cookies, scripting, webRequest) are not granted at startup:
     // the Proxy answers undefined for them, exactly like a fresh install, so
     // this also proves the worker starts and registers its listeners without
     // them and only touches them behind an existence check.
@@ -4697,8 +4697,10 @@ describe("manifest permission mirror", () => {
     assert.equal(manifest.permissions.includes("cookies"), false);
     // A static content script on every site would be an install-time grant.
     assert.equal(manifest.content_scripts, undefined);
-    // The detector is registered dynamically, which needs this permission.
-    assert.ok(manifest.permissions.includes("scripting"));
+    // The detector is registered dynamically, which needs this permission;
+    // it is optional because only opt-in video detection uses it.
+    assert.ok(manifest.optional_permissions.includes("scripting"));
+    assert.equal(manifest.permissions.includes("scripting"), false);
     // activeTab keeps Alt+G and the context menu working without page access.
     assert.ok(manifest.permissions.includes("activeTab"));
   });
@@ -6721,21 +6723,25 @@ describe("HLS master playlist filtering", () => {
 describe("opt-in video access", () => {
   const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
-  /// Permissions + scripting mocks. `state.granted` is the page-access answer.
+  /// Permissions + scripting mocks. `state.granted` is the page-access answer;
+  /// webRequest and scripting are tracked separately like real optional grants.
   function withPermissionApis(chrome, granted) {
     const state = {
       granted,
       webRequest: granted,
+      scripting: granted,
       registered: [],
       registerCalls: 0,
       unregisterCalls: 0,
       failRegisterIds: new Set(),
     };
     chrome.permissions = {
-      contains: async (query) =>
-        query && query.permissions && query.permissions.includes("webRequest")
-          ? state.webRequest && state.granted
-          : state.granted,
+      contains: async (query) => {
+        const permissions = (query && query.permissions) || [];
+        if (permissions.includes("webRequest")) return state.webRequest && state.granted;
+        if (permissions.includes("scripting")) return state.scripting && state.granted;
+        return state.granted;
+      },
       onAdded: { addListener: (fn) => { state.onAdded = fn; } },
       onRemoved: { addListener: (fn) => { state.onRemoved = fn; } },
     };
@@ -6928,9 +6934,32 @@ describe("opt-in video access", () => {
 
   test("without the scripting namespace sync does nothing and does not throw", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
     const bg = loadBackground(chrome);
     await assert.doesNotReject(() => bg.syncVideoScript());
+  });
+
+  test("the sync message resolves after the worker unregisters persisted scripts", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const state = withPermissionApis(chrome, true);
+    chrome.runtime.id = "test-extension";
+    chrome.runtime.getURL = (path) => `chrome-extension://test-extension/${path}`;
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    shared.syncSettings.detectVideos = false;
+    const reply = await new Promise((resolve) => {
+      const kept = chrome._listeners["runtime.onMessage"](
+        { type: "grab-sync-video-script" },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL("options.html") },
+        resolve,
+      );
+      assert.equal(kept, true, "the channel stays open for the async answer");
+    });
+
+    assert.deepEqual(reply, { ok: true });
+    assert.equal(state.registered.length, 0, "scripts are unregistered before the reply");
   });
 
   test("the worker starts without webRequest and registers the sniffer once it is granted", () => {

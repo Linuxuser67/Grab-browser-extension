@@ -45,6 +45,12 @@ if (
 // Content scripts only use runtime messaging. Disable their direct storage
 // access so they cannot read preferences or the machine-local pairing secret.
 // Chrome supports local/sync restrictions from 140; Firefox does not expose it.
+//
+// Accepted risk (Firefox): without setAccessLevel, a content script running on
+// a granted page (video detection) can read storage.local, including the
+// pairing secret that authorizes cookie-bearing handoffs. Moving the secret to
+// extension-origin storage written by the worker/options page would close
+// this; until then Firefox relies on the content script's isolated world.
 function restrictContentScriptStorage(area) {
   if (!area || typeof area.setAccessLevel !== "function") return;
   try {
@@ -75,37 +81,40 @@ chrome.runtime.onStartup.addListener(() => {
   syncVideoScript();
 });
 
-/// Wrap an http(s) URL for the Grab desktop app. Anything else (blob:, data:,
-/// file:, …) cannot be handed off and returns null. The original scheme is
-/// carried as the first path segment (grab://https/host/...) so Grab can
-/// restore http vs https; needs Grab 4.7.1+.
+getSettings()
+  .then((s) => {
+    videoUi.detectVideosOn = s.detectVideos !== false;
+  })
+  .catch((error) => {
+    console.error("Grab: could not load settings at startup", error);
+  });
 
-/// Explicit user action (keyboard shortcut, context menu):
-/// navigate the active tab to the grab: URL. The user acted on this tab, and
-/// external-protocol navigations are handed to the OS without replacing the
-/// page (the mailto: mechanism), so the tab is left alone. Never use this for
-/// automatic interception: the download can come from any tab, or none.
-
-/// Navigate `tabId` to `url`, falling back to the current window's active tab
-/// when there is no real tab (TAB_ID_NONE is -1: devtools and similar). A tab
-/// that closed in the meantime rejects the promise; nothing to recover.
-
-getSettings().then((s) => {
-  videoUi.detectVideosOn = s.detectVideos !== false;
-});
+// Options and the popup run at the extension origin; content scripts share the
+// extension ID but their sender URL belongs to the web page.
+function isExtensionPageSender(sender) {
+  const extensionRoot = chrome.runtime.getURL("");
+  return typeof sender.url === "string" &&
+    typeof extensionRoot === "string" &&
+    sender.url.startsWith(extensionRoot);
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Options may be open in a tab. Authorize extension pages by URL; content
   // scripts have sender.tab too, but their sender URL belongs to the web page.
   if (!sender || sender.id !== chrome.runtime.id) return false;
   if (msg && msg.type === "grab-status") {
-    const extensionRoot = chrome.runtime.getURL("");
-    if (
-      typeof sender.url !== "string" ||
-      typeof extensionRoot !== "string" ||
-      !sender.url.startsWith(extensionRoot)
-    ) return false;
+    if (!isExtensionPageSender(sender)) return false;
     grabStatus({ force: msg.force === true }).then(sendResponse);
+    return true; // Keep the channel open for the async answer.
+  }
+  if (msg && msg.type === "grab-sync-video-script") {
+    if (!isExtensionPageSender(sender)) return false;
+    // The caller drops the scripting permission only after this resolves, so
+    // persisted dynamic content scripts are unregistered first.
+    syncVideoScript().then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false }),
+    );
     return true; // Keep the channel open for the async answer.
   }
   return onVideoReport(msg, sender);
