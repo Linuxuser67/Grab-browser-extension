@@ -410,6 +410,29 @@ describe("closed Shadow DOM observer", () => {
   });
 
 
+  test("closed-root hook preserves the native attachShadow function surface", () => {
+    const page = createPage();
+    const prototype = page.Element.prototype;
+    const nativeAttachShadow = prototype.attachShadow;
+    const nativeSource = Function.prototype.toString.call(nativeAttachShadow);
+
+    installClosedShadowVideoSniffer(page);
+
+    const hookedAttachShadow = prototype.attachShadow;
+    assert.equal(hookedAttachShadow.name, nativeAttachShadow.name);
+    assert.equal(hookedAttachShadow.length, nativeAttachShadow.length);
+    assert.equal(
+      Function.prototype.toString.call(hookedAttachShadow),
+      nativeSource,
+      "the hook should retain the native function's source representation",
+    );
+    assert.equal(
+      Object.hasOwn(hookedAttachShadow, "prototype"),
+      Object.hasOwn(nativeAttachShadow, "prototype"),
+      "the hook must not become constructible when the native method is not",
+    );
+  });
+
   test("closed-root detection does not read attachShadow options after the native call", () => {
     const page = createPage();
     installClosedShadowVideoSniffer(page);
