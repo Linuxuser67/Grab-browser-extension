@@ -62,9 +62,9 @@
 
       const transferredPort = event.ports && event.ports[0];
       if (!transferredPort) return;
-      // While the handoff is pending, even a mismatched transferred port may
-      // have been created by a forged connect request to MAIN. Keep it away
-      // from page listeners and close it unless it carries our private token.
+      // requestId is a page-visible correlation value, not authentication.
+      // Close unrelated transfers and stop later page listeners from seeing
+      // the transferred endpoint when this capture listener wins the race.
       if (event.data.requestId !== requestId) {
         if (typeof event.stopImmediatePropagation === "function") {
           event.stopImmediatePropagation();
@@ -73,8 +73,9 @@
         return;
       }
 
-      // This event carries the only reference to the private port. Stop it
-      // before page listeners run, then keep the transferred endpoint here.
+      // Keep the transferred endpoint in the isolated bridge and suppress
+      // later page listeners when this capture listener runs first. The
+      // page-visible requestId does not authenticate the sender.
       if (typeof event.stopImmediatePropagation === "function") {
         event.stopImmediatePropagation();
       }
