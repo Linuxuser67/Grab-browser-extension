@@ -4632,6 +4632,43 @@ describe("review hardening (1.5.8)", () => {
     }
   });
 
+  test("non-verified Grab status expires sooner than verified status", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalNow = Date.now;
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const secret = chrome._local.pairingCode;
+    const requested = [];
+    let now = originalNow();
+    let online = false;
+    Date.now = () => now;
+    globalThis.fetch = async (url, options = {}) => {
+      requested.push(url);
+      if (!online) return { status: 503, ok: false };
+      return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
+    };
+
+    try {
+      assert.deepEqual(await bg.grabStatus(), { state: "unverified" });
+      assert.equal(requested.length, 1);
+
+      now += 2_001;
+      online = true;
+      assert.deepEqual(await bg.grabStatus(), { state: "verified" });
+      assert.equal(requested.length, 2, "an unverified result is rechecked after the short cache TTL");
+
+      await bg.grabStatus();
+      assert.equal(requested.length, 2, "a verified result keeps the longer cache TTL");
+
+      now += 15_001;
+      await bg.grabStatus();
+      assert.equal(requested.length, 3, "the verified result expires after the normal cache TTL");
+    } finally {
+      Date.now = originalNow;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("popup status separates app reachability from pairing verification", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
