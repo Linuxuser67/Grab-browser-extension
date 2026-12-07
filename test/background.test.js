@@ -493,6 +493,13 @@ describe("minSizeBytes", () => {
     assert.equal(bg.minSizeBytes({ minSizeMB: -3 }), 0);
     assert.equal(bg.minSizeBytes({}), 0);
   });
+
+  test("keeps values above the signed 32-bit range", () => {
+    assert.equal(
+      bg.minSizeBytes({ minSizeMB: 3_000_000_000 }),
+      3_000_000_000 * MiB,
+    );
+  });
 });
 
 describe("pending-download decision policy", () => {
