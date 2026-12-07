@@ -191,7 +191,7 @@ async function dropPending(id) {
 }
 
 const minSizeBytes = (settings) =>
-  Math.max(0, settings.minSizeMB | 0) * 1024 * 1024;
+  Math.max(0, Number(settings.minSizeMB) || 0) * 1024 * 1024;
 
 function decidePendingAction(item, settings, deadline, now = Date.now()) {
   if (!item) return { action: "drop", reason: "missing" };
