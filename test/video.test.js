@@ -1807,6 +1807,68 @@ describe("per-video menu candidates", () => {
     assert.equal(shared.session.get("activeDownloadState"), otherState);
   });
 
+  test("evicting several tabs accounts for removed keys in one storage call", async () => {
+    const shared = { sessionQuota: 64 * 1024 };
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+    const now = Date.now();
+    const padding = "p".repeat(8 * 1024);
+    for (let tabId = 0; tabId < 6; tabId += 1) {
+      shared.session.set("videoFinds:v2:" + tabId, {
+        version: 3,
+        savedAt: now - (6 - tabId) * 1000,
+        frames: [],
+        observations: [[0, [[
+          `https://cdn.example.com/${tabId}/master.m3u8?pad=${padding}`,
+          1, "manifest", 1, now, now, null,
+        ]]]],
+        sniffSequence: 1,
+        retiredFrames: [],
+        rotatingQueryParams: [],
+        title: "",
+      });
+    }
+
+    const calls = [];
+    const mockGetBytesInUse = chrome.storage.session.getBytesInUse;
+    chrome.storage.session.getBytesInUse = async (keys) => {
+      calls.push(keys);
+      return mockGetBytesInUse(keys);
+    };
+
+    const tabId = 900;
+    bg._videoFinds.set(tabId, {
+      frames: new Map(),
+      sniffedByFrame: new Map(),
+      mediaByFrame: new Map(),
+      wholeMediaByFrame: new Map(),
+      mediaSizesByFrame: new Map(),
+      kindsByFrame: new Map(),
+      sniffSequencesByFrame: new Map(),
+      sniffTimesByFrame: new Map(),
+      sniffFirstSeenByFrame: new Map(),
+      rotatingQueryParamsByFrame: new Map(),
+      retiredFrames: new Map(),
+      sniffSequence: 0,
+      title: "",
+    });
+    await bg._persistVideoFinds(tabId);
+
+    const evictionCall = calls.find((keys) => Array.isArray(keys));
+    assert.ok(evictionCall, "the eviction set is measured");
+    assert.ok(evictionCall.length > 1, "several tabs were evicted at once");
+    assert.equal(
+      calls.filter((keys) => Array.isArray(keys)).length,
+      1,
+      "one accounting call covers the whole eviction set",
+    );
+    assert.equal(
+      calls.filter((keys) => typeof keys === "string").length,
+      1,
+      "only the new tab's previous snapshot is measured per key",
+    );
+  });
+
   test("serialized video snapshots stay within 256 KiB with adversarial URL volume", () => {
     const bg = loadBackground(makeChrome());
     const frames = new Map();
