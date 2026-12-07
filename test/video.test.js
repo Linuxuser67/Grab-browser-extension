@@ -5111,6 +5111,28 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.ok(items.every((i) => i.enabled !== false));
   });
 
+  test("toggling the context-menu setting off and on rebuilds the submenu", async () => {
+    const { chrome, items } = await build({
+      manifestUrl: "https://cdn.example.com/hls/master.m3u8",
+      videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false, height: 1080 }],
+      title: "Example …",
+    });
+    assert.ok(rowsOf(items).length > 0, "the first render creates the submenu");
+    const created = (id) =>
+      chrome._calls.filter(([name, createdId]) => name === "menus.create" && createdId === id).length;
+    const parentCreates = created("grabVideos");
+    const rowCreates = created("grabVideo:0");
+
+    const onChanged = chrome._listeners["storage.onChanged"];
+    await onChanged({ showContextMenu: { newValue: false } }, "sync");
+    await onChanged({ showContextMenu: { newValue: true } }, "sync");
+    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+
+    // removeAll dropped the tree; the same entries must be rendered again.
+    assert.equal(created("grabVideos"), parentCreates + 1);
+    assert.equal(created("grabVideo:0"), rowCreates + 1);
+  });
+
   test("a direct media row uses its player title instead of the URL basename", async () => {
     const { items } = await build({
       manifestUrl: null,
