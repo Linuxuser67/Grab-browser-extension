@@ -338,9 +338,10 @@
   function installClosedShadowVideoSniffer(target) {
     if (!target || typeof target.addEventListener !== "function") return false;
 
-    // Capture MAIN-world messaging primitives before page scripts can replace
-    // them. A private port is only private while its transfer and payload APIs
-    // cannot be intercepted through page-owned wrappers.
+    // Capture MAIN-world messaging primitives before page scripts can
+    // replace them. The bridge's requestId is page-visible and is not an
+    // authentication token; capture-phase interception only limits exposure
+    // to page listeners that run after this hook is installed.
     const nativeReflectApply = Reflect.apply;
     const nativeWindowPostMessage = target.postMessage;
     const NativeMessageChannel = target.MessageChannel;
