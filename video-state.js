@@ -39,8 +39,8 @@ const MAX_VIDEO_HEIGHT = 8640;
 
 /// Normalize page-reported intrinsic height before it enters worker state.
 function normalizedVideoHeight(height) {
-  if (!Number.isFinite(height) || height <= 0) return 0;
-  return Math.min(MAX_VIDEO_HEIGHT, Math.floor(height));
+  if (!Number.isFinite(height) || height <= 0 || height > MAX_VIDEO_HEIGHT) return 0;
+  return Math.floor(height);
 }
 
 function isHlsPlaylistUrl(value, parsedUrl = null) {
