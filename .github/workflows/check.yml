@@ -27,12 +27,15 @@ jobs:
         run: find . -type f -name '*.js' -not -path './.git/*' -print0 | xargs -0 -n1 node --check
       - name: firefox manifest in sync
         run: python3 build-aux/gen-firefox-manifest.py --check
+      - name: install pinned web-ext lint tool
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix tools/web-ext-ci
+
       - name: lint the staged Firefox release tree (web-ext)
         # The same packager stages this tree for the Firefox release zip.
         run: |
           dir="$(mktemp -d)"
           python3 build-aux/package-extension.py --target firefox --output "$dir"
-          npx --yes --ignore-scripts web-ext@10.8.0 lint --source-dir "$dir" --warnings-as-errors
+          tools/web-ext-ci/node_modules/.bin/web-ext lint --source-dir "$dir" --warnings-as-errors
       - name: install test dependencies
         run: npm ci --ignore-scripts
       - name: install sentrux

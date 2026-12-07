@@ -1,0 +1,8 @@
+{
+  "name": "grab-web-ext-ci",
+  "private": true,
+  "description": "Isolated, lockfile-pinned web-ext CLI used only for extension CI linting.",
+  "devDependencies": {
+    "web-ext": "10.8.0"
+  }
+}
