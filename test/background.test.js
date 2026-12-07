@@ -2843,11 +2843,40 @@ describe("HTTP handoff to Grab", () => {
     assert.deepEqual(shared.session.get("menuUrls"), [videoFrameUrl, otherFrameUrl]);
     assert.deepEqual(shared.session.get("menuFrames"), [3, 0]);
 
+    await chrome._listeners["menus.onClicked"](
+      { menuItemId: "grabVideo:0" },
+      {
+        id: tabId + 1,
+        url: "https://other.example.test/private",
+        incognito: true,
+        cookieStoreId: "firefox-container-other",
+      },
+    );
+    assert.equal(
+      chrome._calls.some(([name]) => name === "handoff"),
+      false,
+      "a tab other than the one that owns the in-memory menu snapshot cannot pick its URLs",
+    );
+
     // MV3 may suspend the worker while the menu remains available. The click
     // must recover the frame mapping and its caption candidates from session.
     const restartedChrome = makeChrome(shared);
     const restartedBg = loadBackground(restartedChrome);
     await restartedBg.warnedTabsReady;
+    await restartedChrome._listeners["menus.onClicked"](
+      { menuItemId: "grabVideo:0" },
+      {
+        id: tabId + 1,
+        url: "https://other.example.test/private",
+        incognito: true,
+        cookieStoreId: "firefox-container-other",
+      },
+    );
+    assert.equal(
+      restartedChrome._calls.some(([name]) => name === "handoff"),
+      false,
+      "a tab other than the one persisted with the menu snapshot cannot recover its URLs",
+    );
     await restartedChrome._listeners["menus.onClicked"](
       { menuItemId: "grabVideo:0" },
       { id: tabId, url: "https://example.com/watch", incognito: false },
