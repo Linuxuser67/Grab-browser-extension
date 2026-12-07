@@ -550,7 +550,10 @@ async function inspectHlsPlaylist(value, tabOrigin = null, inspectPublic = inspe
     const text = await fetchHlsPlaylistText(value, tabOrigin);
     if (text === null) return null;
     return {
-      is_master: text.slice(0, 4096).includes("#EXT-X-STREAM-INF:"),
+      // The text is already capped by fetchHlsPlaylistText, so classify the
+      // whole playlist: long media header blocks can push the first variant
+      // declaration past any fixed prefix window.
+      is_master: text.includes("#EXT-X-STREAM-INF:"),
       child_keys: [...hlsChildPlaylistKeys(text, value)],
       max_variant_height: hlsMaxVariantHeight(text),
     };
