@@ -3507,6 +3507,30 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(cancelled, true, "an oversized body is cancelled instead of buffered");
   });
 
+  test("a declared oversized /hello body is cancelled before reading", async () => {
+    await pair();
+    let cancelled = 0;
+    let reads = 0;
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      headers: { get: (name) => name === "content-length" ? "65536" : null },
+      body: {
+        cancel: async () => { cancelled += 1; },
+        getReader: () => ({
+          read: async () => {
+            reads += 1;
+            return { done: true, value: undefined };
+          },
+          cancel: async () => { cancelled += 1; },
+        }),
+      },
+      json: async () => ({ proof: "would-be-valid" }),
+    });
+    assert.deepEqual(await bg.grabStatus(), { state: "unverified" });
+    assert.equal(cancelled, 1, "the rejected body is actively cancelled");
+    assert.equal(reads, 0, "an oversized declared body is not read");
+  });
   test("a malformed stored code counts as unpaired", async () => {
     await chrome.storage.local.set({ pairingCode: "not-a-code" });
     mockFetch(200);
