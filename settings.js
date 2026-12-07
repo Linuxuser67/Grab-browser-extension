@@ -43,6 +43,18 @@ async function hasVideoScripting() {
   }
 }
 
+/// Unregister the persisted video content scripts while the worker still holds
+/// the scripting permission. Resolves false when the worker cannot confirm, so
+/// the caller keeps the permission for a later cleanup.
+async function syncVideoScriptInWorker() {
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: "grab-sync-video-script" });
+    return !!(reply && reply.ok);
+  } catch {
+    return false;
+  }
+}
+
 /// Drop optional permissions nothing uses any more. Video detection owns
 /// webRequest and scripting, pairing owns cookies, and page access stays while
 /// either needs it. Called after turning video detection off or unpairing.
@@ -56,8 +68,12 @@ async function releaseUnusedPermissions() {
   }
   const videoOn = settings.detectVideos !== false;
   const paired = code !== "";
+  // Unregister persisted content scripts before dropping scripting; keep the
+  // permission if the worker cannot confirm so a later call can clean up.
+  const releaseScripting = !videoOn && await syncVideoScriptInWorker();
   const permissions = [];
-  if (!videoOn) permissions.push("webRequest", "scripting");
+  if (!videoOn) permissions.push("webRequest");
+  if (releaseScripting) permissions.push("scripting");
   if (!paired) permissions.push("cookies");
   const origins = !videoOn && !paired ? [...SHARED_PAGE_ORIGINS] : [];
   if (permissions.length === 0 && origins.length === 0) return;

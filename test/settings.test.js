@@ -31,6 +31,7 @@ function setup({
   sync = {},
   local = {},
   grant = false,
+  grantedPermissions = {},
   requestResult,
   rejectSyncGet = false,
   rejectSyncSet = false,
@@ -39,8 +40,10 @@ function setup({
     sync: { ...sync },
     local: { ...local },
     grant,
+    grantedPermissions: { ...grantedPermissions },
     requests: [],
     removals: [],
+    messages: [],
     optionsOpened: 0,
   };
   const chrome = {
@@ -61,7 +64,14 @@ function setup({
       },
     },
     permissions: {
-      contains: async () => state.grant,
+      contains: async (query) => {
+        const permissions = (query && query.permissions) || [];
+        return permissions.every((permission) =>
+          Object.prototype.hasOwnProperty.call(state.grantedPermissions, permission)
+            ? state.grantedPermissions[permission]
+            : state.grant,
+        );
+      },
       request: async (query) => {
         state.requests.push(JSON.parse(JSON.stringify(query)));
         const ok = requestResult === undefined ? true : requestResult;
@@ -76,6 +86,10 @@ function setup({
     runtime: {
       openOptionsPage: () => {
         state.optionsOpened += 1;
+      },
+      sendMessage: async (message) => {
+        state.messages.push(message);
+        return { ok: true };
       },
     },
   };
@@ -179,6 +193,32 @@ test("loadPairingCode returns only well-formed stored codes", async () => {
   assert.equal(await invalid.context.loadPairingCode(), "");
 });
 
+test("releaseUnusedPermissions waits for the worker before dropping scripting", async () => {
+  const { state, context, chrome } = setup({ sync: { detectVideos: false } });
+  let release;
+  chrome.runtime.sendMessage = () =>
+    new Promise((resolve) => { release = resolve; });
+
+  const pending = context.releaseUnusedPermissions();
+  await tick();
+  assert.deepEqual(state.removals, [], "nothing is removed while the worker unregisters");
+
+  release({ ok: true });
+  await pending;
+  assert.deepEqual(state.removals, [
+    { permissions: ["webRequest", "scripting", "cookies"], origins: ORIGINS },
+  ]);
+});
+
+test("releaseUnusedPermissions keeps scripting when the worker cannot confirm", async () => {
+  const { state, context, chrome } = setup({ sync: { detectVideos: false } });
+  chrome.runtime.sendMessage = async () => ({ ok: false });
+  await context.releaseUnusedPermissions();
+  assert.deepEqual(state.removals, [
+    { permissions: ["webRequest", "cookies"], origins: ORIGINS },
+  ]);
+});
+
 test("releaseUnusedPermissions: video detection keeps page access and webRequest", async () => {
   const { state, context } = setup({ sync: { detectVideos: true } });
   await context.releaseUnusedPermissions();
@@ -231,6 +271,35 @@ test("detection stored as on with access granted shows as on", async () => {
   await tick();
   await tick();
   assert.equal(elements.get("detectVideos").checked, true);
+});
+
+test("detection stored as on with only webRequest shows as off until scripting is granted", async () => {
+  const { elements, context, doc } = setup({
+    sync: { detectVideos: true },
+    grant: true,
+    grantedPermissions: { scripting: false },
+  });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+  assert.equal(elements.get("detectVideos").checked, false);
+  assert.match(elements.get("detectVideosNote").textContent, /Needs access/);
+});
+
+test("the popup routes an upgrade to Options when scripting is missing", async () => {
+  const { state, elements, context, doc } = setup({
+    sync: { detectVideos: false },
+    grant: true,
+    grantedPermissions: { scripting: false },
+  });
+  context.bindSettingsForm(doc, { deferPermissionPrompt: true });
+  await tick();
+  const box = elements.get("detectVideos");
+  box.checked = true;
+  await box.listeners.get("change")();
+  assert.equal(state.requests.length, 0);
+  assert.equal(state.optionsOpened, 1);
+  assert.equal(box.checked, false);
 });
 
 test("turning detection on asks for page access, webRequest and scripting, then saves", async () => {

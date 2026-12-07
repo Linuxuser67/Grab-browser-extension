@@ -6695,21 +6695,25 @@ describe("HLS master playlist filtering", () => {
 describe("opt-in video access", () => {
   const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
-  /// Permissions + scripting mocks. `state.granted` is the page-access answer.
+  /// Permissions + scripting mocks. `state.granted` is the page-access answer;
+  /// webRequest and scripting are tracked separately like real optional grants.
   function withPermissionApis(chrome, granted) {
     const state = {
       granted,
       webRequest: granted,
+      scripting: granted,
       registered: [],
       registerCalls: 0,
       unregisterCalls: 0,
       failRegisterIds: new Set(),
     };
     chrome.permissions = {
-      contains: async (query) =>
-        query && query.permissions && query.permissions.includes("webRequest")
-          ? state.webRequest && state.granted
-          : state.granted,
+      contains: async (query) => {
+        const permissions = (query && query.permissions) || [];
+        if (permissions.includes("webRequest")) return state.webRequest && state.granted;
+        if (permissions.includes("scripting")) return state.scripting && state.granted;
+        return state.granted;
+      },
       onAdded: { addListener: (fn) => { state.onAdded = fn; } },
       onRemoved: { addListener: (fn) => { state.onRemoved = fn; } },
     };
@@ -6902,9 +6906,32 @@ describe("opt-in video access", () => {
 
   test("without the scripting namespace sync does nothing and does not throw", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
     const bg = loadBackground(chrome);
     await assert.doesNotReject(() => bg.syncVideoScript());
+  });
+
+  test("the sync message resolves after the worker unregisters persisted scripts", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const state = withPermissionApis(chrome, true);
+    chrome.runtime.id = "test-extension";
+    chrome.runtime.getURL = (path) => `chrome-extension://test-extension/${path}`;
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    shared.syncSettings.detectVideos = false;
+    const reply = await new Promise((resolve) => {
+      const kept = chrome._listeners["runtime.onMessage"](
+        { type: "grab-sync-video-script" },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL("options.html") },
+        resolve,
+      );
+      assert.equal(kept, true, "the channel stays open for the async answer");
+    });
+
+    assert.deepEqual(reply, { ok: true });
+    assert.equal(state.registered.length, 0, "scripts are unregistered before the reply");
   });
 
   test("the worker starts without webRequest and registers the sniffer once it is granted", () => {

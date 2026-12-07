@@ -89,18 +89,32 @@ getSettings()
     console.error("Grab: could not load settings at startup", error);
   });
 
+// Options and the popup run at the extension origin; content scripts share the
+// extension ID but their sender URL belongs to the web page.
+function isExtensionPageSender(sender) {
+  const extensionRoot = chrome.runtime.getURL("");
+  return typeof sender.url === "string" &&
+    typeof extensionRoot === "string" &&
+    sender.url.startsWith(extensionRoot);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Options may be open in a tab. Authorize extension pages by URL; content
   // scripts have sender.tab too, but their sender URL belongs to the web page.
   if (!sender || sender.id !== chrome.runtime.id) return false;
   if (msg && msg.type === "grab-status") {
-    const extensionRoot = chrome.runtime.getURL("");
-    if (
-      typeof sender.url !== "string" ||
-      typeof extensionRoot !== "string" ||
-      !sender.url.startsWith(extensionRoot)
-    ) return false;
+    if (!isExtensionPageSender(sender)) return false;
     grabStatus({ force: msg.force === true }).then(sendResponse);
+    return true; // Keep the channel open for the async answer.
+  }
+  if (msg && msg.type === "grab-sync-video-script") {
+    if (!isExtensionPageSender(sender)) return false;
+    // The caller drops the scripting permission only after this resolves, so
+    // persisted dynamic content scripts are unregistered first.
+    syncVideoScript().then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false }),
+    );
     return true; // Keep the channel open for the async answer.
   }
   return onVideoReport(msg, sender);
