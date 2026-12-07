@@ -19,6 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +61,12 @@ jobs:
           (cd "$tmpdir/chrome" && zip -qr "$root/grab-extension-${TAG}.zip" .)
           (cd "$tmpdir/firefox" && zip -qr "$root/grab-extension-firefox-${TAG}.zip" .)
           rm -rf "$tmpdir"
+      - name: attest release archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            grab-extension-${{ inputs.tag || github.ref_name }}.zip
+            grab-extension-firefox-${{ inputs.tag || github.ref_name }}.zip
       - name: attach the zips to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
