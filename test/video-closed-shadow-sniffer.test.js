@@ -422,7 +422,7 @@ describe("closed Shadow DOM observer", () => {
     const hookedSource = Function.prototype.toString.call(hookedAttachShadow);
     assert.match(
       hookedSource,
-      /\\[native code\\]/,
+      /\[native code\]/,
       "the Proxy wrapper should retain a native-looking source representation",
     );
     assert.doesNotMatch(hookedSource, /wrappedAttachShadow|nativeReflectApply/);
