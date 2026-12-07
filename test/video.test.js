@@ -4644,7 +4644,7 @@ describe("manifest permission mirror", () => {
     // namespaces Chrome exposes without a permission), so the same class of
     // bug fails here instead of in the user's browser.
     //
-    // Optional permissions (cookies, webRequest) are not granted at startup:
+    // Optional permissions (cookies, scripting, webRequest) are not granted at startup:
     // the Proxy answers undefined for them, exactly like a fresh install, so
     // this also proves the worker starts and registers its listeners without
     // them and only touches them behind an existence check.
@@ -4691,8 +4691,10 @@ describe("manifest permission mirror", () => {
     assert.equal(manifest.permissions.includes("cookies"), false);
     // A static content script on every site would be an install-time grant.
     assert.equal(manifest.content_scripts, undefined);
-    // The detector is registered dynamically, which needs this permission.
-    assert.ok(manifest.permissions.includes("scripting"));
+    // The detector is registered dynamically, which needs this permission;
+    // it is optional because only opt-in video detection uses it.
+    assert.ok(manifest.optional_permissions.includes("scripting"));
+    assert.equal(manifest.permissions.includes("scripting"), false);
     // activeTab keeps Alt+G and the context menu working without page access.
     assert.ok(manifest.permissions.includes("activeTab"));
   });

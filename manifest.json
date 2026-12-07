@@ -9,7 +9,6 @@
     "alarms",
     "contextMenus",
     "downloads",
-    "scripting",
     "storage"
   ],
   "host_permissions": [
@@ -17,6 +16,7 @@
   ],
   "optional_permissions": [
     "cookies",
+    "scripting",
     "webRequest"
   ],
   "optional_host_permissions": [

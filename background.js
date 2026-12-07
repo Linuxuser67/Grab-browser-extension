@@ -45,6 +45,12 @@ if (
 // Content scripts only use runtime messaging. Disable their direct storage
 // access so they cannot read preferences or the machine-local pairing secret.
 // Chrome supports local/sync restrictions from 140; Firefox does not expose it.
+//
+// Accepted risk (Firefox): without setAccessLevel, a content script running on
+// a granted page (video detection) can read storage.local, including the
+// pairing secret that authorizes cookie-bearing handoffs. Moving the secret to
+// extension-origin storage written by the worker/options page would close
+// this; until then Firefox relies on the content script's isolated world.
 function restrictContentScriptStorage(area) {
   if (!area || typeof area.setAccessLevel !== "function") return;
   try {
@@ -75,24 +81,13 @@ chrome.runtime.onStartup.addListener(() => {
   syncVideoScript();
 });
 
-/// Wrap an http(s) URL for the Grab desktop app. Anything else (blob:, data:,
-/// file:, …) cannot be handed off and returns null. The original scheme is
-/// carried as the first path segment (grab://https/host/...) so Grab can
-/// restore http vs https; needs Grab 4.7.1+.
-
-/// Explicit user action (keyboard shortcut, context menu):
-/// navigate the active tab to the grab: URL. The user acted on this tab, and
-/// external-protocol navigations are handed to the OS without replacing the
-/// page (the mailto: mechanism), so the tab is left alone. Never use this for
-/// automatic interception: the download can come from any tab, or none.
-
-/// Navigate `tabId` to `url`, falling back to the current window's active tab
-/// when there is no real tab (TAB_ID_NONE is -1: devtools and similar). A tab
-/// that closed in the meantime rejects the promise; nothing to recover.
-
-getSettings().then((s) => {
-  videoUi.detectVideosOn = s.detectVideos !== false;
-});
+getSettings()
+  .then((s) => {
+    videoUi.detectVideosOn = s.detectVideos !== false;
+  })
+  .catch((error) => {
+    console.error("Grab: could not load settings at startup", error);
+  });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Options may be open in a tab. Authorize extension pages by URL; content

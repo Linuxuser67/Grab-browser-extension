@@ -17,7 +17,7 @@ function makeElement() {
     value: "",
     textContent: "",
     style: {},
-    classList: { add() {}, remove() {} },
+    classList: { add() {}, remove() {}, toggle() {} },
     listeners: new Map(),
     addEventListener(type, fn) {
       this.listeners.set(type, fn);
@@ -32,6 +32,7 @@ function setup({
   local = {},
   grant = false,
   requestResult,
+  rejectSyncGet = false,
   rejectSyncSet = false,
 } = {}) {
   const state = {
@@ -45,7 +46,10 @@ function setup({
   const chrome = {
     storage: {
       sync: {
-        get: async (defaults) => ({ ...defaults, ...state.sync }),
+        get: async (defaults) => {
+          if (rejectSyncGet) throw new Error("sync storage unavailable");
+          return { ...defaults, ...state.sync };
+        },
         set: async (obj) => {
           if (rejectSyncSet) throw new Error("sync storage quota exceeded");
           Object.assign(state.sync, obj);
@@ -143,7 +147,9 @@ test("cookie forwarding defaults to on and round-trips through local storage", a
 test("releaseUnusedPermissions: nothing in use drops everything optional", async () => {
   const { state, context } = setup({ sync: { detectVideos: false } });
   await context.releaseUnusedPermissions();
-  assert.deepEqual(state.removals, [{ permissions: ["webRequest", "cookies"], origins: ORIGINS }]);
+  assert.deepEqual(state.removals, [
+    { permissions: ["webRequest", "scripting", "cookies"], origins: ORIGINS },
+  ]);
 });
 
 test("releaseUnusedPermissions: pairing keeps page access and cookies", async () => {
@@ -152,7 +158,25 @@ test("releaseUnusedPermissions: pairing keeps page access and cookies", async ()
     local: { pairingCode: "ab".repeat(32) },
   });
   await context.releaseUnusedPermissions();
-  assert.deepEqual(state.removals, [{ permissions: ["webRequest"] }]);
+  assert.deepEqual(state.removals, [{ permissions: ["webRequest", "scripting"] }]);
+});
+
+test("releaseUnusedPermissions: a malformed stored code counts as unpaired", async () => {
+  const { state, context } = setup({
+    sync: { detectVideos: false },
+    local: { pairingCode: "not-a-code" },
+  });
+  await context.releaseUnusedPermissions();
+  assert.deepEqual(state.removals, [
+    { permissions: ["webRequest", "scripting", "cookies"], origins: ORIGINS },
+  ]);
+});
+
+test("loadPairingCode returns only well-formed stored codes", async () => {
+  const valid = setup({ local: { pairingCode: "AB".repeat(32) } });
+  assert.equal(await valid.context.loadPairingCode(), "ab".repeat(32));
+  const invalid = setup({ local: { pairingCode: "not-a-code" } });
+  assert.equal(await invalid.context.loadPairingCode(), "");
 });
 
 test("releaseUnusedPermissions: video detection keeps page access and webRequest", async () => {
@@ -183,6 +207,15 @@ test("a failed sync save is reported and does not reject the change listener", a
   assert.equal(elements.get("saved").textContent, "Could not save settings");
 });
 
+test("a failed settings load is shown instead of an unhandled rejection", async () => {
+  const { elements, context, doc } = setup({ rejectSyncGet: true });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  assert.equal(elements.get("saved").textContent, "Could not load settings");
+});
+
 test("detection stored as on but without page access shows as off, with a note", async () => {
   const { elements, context, doc } = setup({ sync: { detectVideos: true }, grant: false });
   context.bindSettingsForm(doc);
@@ -200,14 +233,16 @@ test("detection stored as on with access granted shows as on", async () => {
   assert.equal(elements.get("detectVideos").checked, true);
 });
 
-test("turning detection on asks for page access and webRequest, then saves", async () => {
+test("turning detection on asks for page access, webRequest and scripting, then saves", async () => {
   const { state, elements, context, doc } = setup({ sync: { detectVideos: false } });
   context.bindSettingsForm(doc);
   await tick();
   const box = elements.get("detectVideos");
   box.checked = true;
   await box.listeners.get("change")();
-  assert.deepEqual(state.requests, [{ permissions: ["webRequest"], origins: ORIGINS }]);
+  assert.deepEqual(state.requests, [
+    { permissions: ["webRequest", "scripting"], origins: ORIGINS },
+  ]);
   assert.equal(state.sync.detectVideos, true);
   assert.equal(box.checked, true);
 });
@@ -239,7 +274,7 @@ test("turning detection off saves it and releases what only it used", async () =
   await box.listeners.get("change")();
   assert.equal(state.sync.detectVideos, false);
   assert.deepEqual(state.removals, [
-    { permissions: ["webRequest", "cookies"], origins: ORIGINS },
+    { permissions: ["webRequest", "scripting", "cookies"], origins: ORIGINS },
   ]);
 });
 
