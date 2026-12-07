@@ -414,8 +414,6 @@ describe("closed Shadow DOM observer", () => {
     const page = createPage();
     const prototype = page.Element.prototype;
     const nativeAttachShadow = prototype.attachShadow;
-    const nativeSource = Function.prototype.toString.call(nativeAttachShadow);
-
     installClosedShadowVideoSniffer(page);
 
     const hookedAttachShadow = prototype.attachShadow;
