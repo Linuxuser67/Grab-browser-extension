@@ -3480,6 +3480,57 @@ describe("HTTP handoff to Grab", () => {
     }
   });
 
+  test("an oversized /hello body is rejected without trusting its proof", async () => {
+    await pair();
+    let cancelled = false;
+    globalThis.fetch = async (url, opts = {}) => {
+      const hello = createStatelessHello(SECRET, opts.headers["X-Grab-Client-Nonce"]);
+      let sent = false;
+      return {
+        status: 200,
+        ok: true,
+        // A json() shortcut would accept the proof; the bounded reader must not.
+        json: async () => hello,
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (sent) return { done: true, value: undefined };
+              sent = true;
+              return { done: false, value: new Uint8Array(32 * 1024) };
+            },
+            cancel: async () => { cancelled = true; },
+          }),
+        },
+      };
+    };
+    assert.deepEqual(await bg.grabStatus(), { state: "unverified" });
+    assert.equal(cancelled, true, "an oversized body is cancelled instead of buffered");
+  });
+
+  test("a declared oversized /hello body is cancelled before reading", async () => {
+    await pair();
+    let cancelled = 0;
+    let reads = 0;
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      headers: { get: (name) => name === "content-length" ? "65536" : null },
+      body: {
+        cancel: async () => { cancelled += 1; },
+        getReader: () => ({
+          read: async () => {
+            reads += 1;
+            return { done: true, value: undefined };
+          },
+          cancel: async () => { cancelled += 1; },
+        }),
+      },
+      json: async () => ({ proof: "would-be-valid" }),
+    });
+    assert.deepEqual(await bg.grabStatus(), { state: "unverified" });
+    assert.equal(cancelled, 1, "the rejected body is actively cancelled");
+    assert.equal(reads, 0, "an oversized declared body is not read");
+  });
   test("a malformed stored code counts as unpaired", async () => {
     await chrome.storage.local.set({ pairingCode: "not-a-code" });
     mockFetch(200);
@@ -4652,6 +4703,46 @@ describe("review hardening (1.5.8)", () => {
     } finally {
       if (!helloReleased) releaseHello();
       Date.now = originalNow;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a forced status check starts a fresh probe instead of joining a pending one", async () => {
+    const originalFetch = globalThis.fetch;
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const secret = chrome._local.pairingCode;
+    const requested = [];
+    let releaseHello;
+    const helloGate = new Promise((resolve) => {
+      releaseHello = resolve;
+    });
+    globalThis.fetch = async (url, options = {}) => {
+      requested.push(url);
+      await helloGate;
+      return helloReply(null, secret, undefined, options.headers?.["X-Grab-Client-Nonce"]);
+    };
+
+    try {
+      const pending = bg.grabStatus();
+      for (let attempt = 0; attempt < 20 && requested.length === 0; attempt += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(requested.length, 1);
+
+      const forced = bg.grabStatus({ force: true });
+      for (let attempt = 0; attempt < 20 && requested.length < 2; attempt += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(requested.length, 2, "a forced check must not reuse a pending probe");
+
+      releaseHello();
+      assert.deepEqual(await Promise.all([pending, forced]), [
+        { state: "verified" },
+        { state: "verified" },
+      ]);
+    } finally {
+      releaseHello();
       globalThis.fetch = originalFetch;
     }
   });
