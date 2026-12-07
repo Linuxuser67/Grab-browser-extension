@@ -1282,7 +1282,8 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 
-const GRAB_STATUS_CACHE_TTL_MS = 15_000;
+const GRAB_STATUS_VERIFIED_CACHE_TTL_MS = 15_000;
+const GRAB_STATUS_UNVERIFIED_CACHE_TTL_MS = 2_000;
 let cachedGrabStatus = null;
 let pendingGrabStatus = null;
 
@@ -1320,11 +1321,15 @@ async function readGrabStatus(secret) {
 async function grabStatus({ force = false } = {}) {
   const secret = await getPairingCode();
   const now = Date.now();
+  const cacheTtl =
+    cachedGrabStatus && cachedGrabStatus.result.state === "verified"
+      ? GRAB_STATUS_VERIFIED_CACHE_TTL_MS
+      : GRAB_STATUS_UNVERIFIED_CACHE_TTL_MS;
   if (
     !force &&
     cachedGrabStatus &&
     cachedGrabStatus.secret === secret &&
-    now - cachedGrabStatus.checkedAt < GRAB_STATUS_CACHE_TTL_MS
+    now - cachedGrabStatus.checkedAt < cacheTtl
   ) {
     return cachedGrabStatus.result;
   }
