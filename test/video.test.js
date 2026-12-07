@@ -2529,7 +2529,7 @@ describe("detection wiring", () => {
     );
   });
 
-  test("a click resolves against the list the menu was built from (other window focused)", async () => {
+  test("a click from another window cannot use the stale detected-video menu snapshot", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
     const L = chrome._listeners;
@@ -2550,12 +2550,18 @@ describe("detection wiring", () => {
       { tab: { id: 6 } }
     );
     await tick();
-    // Right-click lands in tab 5 (window 1 focused again, no onActivated fired).
-    // The direct DOM source is authoritative; sniffed MP4s are not extra menu rows.
+    // A click reported by tab 5 must not combine tab 6's saved URL with tab 5's
+    // request context. The menu owner can still choose the same row normally.
     await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: 5 });
+    assert.equal(
+      chrome._calls.some(([n]) => n === "handoff"),
+      false,
+      "a stale menu row is rejected when the clicked tab is not its owner",
+    );
+    await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: 6 });
     assert.ok(
       chrome._calls.some(([n, url]) => n === "handoff" && url === "https://b.example.com/v.mp4"),
-      "the sole direct-video entry is what gets sent"
+      "the owning tab can still hand off its direct-video entry",
     );
   });
 
