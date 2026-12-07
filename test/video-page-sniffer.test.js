@@ -218,7 +218,7 @@ describe("page response observation", () => {
       }
       open(method, url) { this.method = method; this.url = url; }
       send() {
-        for (const listener of this.listeners.get("load") || []) listener.call(this);
+        for (const listener of this.listeners.get("load") || []) listener.call(this, { isTrusted: true });
       }
     }
     const page = createPage();
@@ -270,7 +270,7 @@ describe("page response observation", () => {
       }
       open(method, url) { this.method = method; this.url = url; }
       send() {
-        for (const listener of this.listeners.get("load") || []) listener.call(this);
+        for (const listener of this.listeners.get("load") || []) listener.call(this, { isTrusted: true });
       }
     }
 
@@ -323,7 +323,7 @@ describe("page response observation", () => {
       }
       open(method, url) { this.method = method; this.url = url; }
       send() {
-        for (const listener of this.listeners.get("load") || []) listener.call(this);
+        for (const listener of this.listeners.get("load") || []) listener.call(this, { isTrusted: true });
       }
     }
 
@@ -473,7 +473,7 @@ describe("page response observation", () => {
       }
       open(method, url) { this.method = method; this.url = url; }
       send() {
-        for (const listener of this.listeners.get("load") || []) listener.call(this);
+        for (const listener of this.listeners.get("load") || []) listener.call(this, { isTrusted: true });
       }
     }
     const page = createPage();

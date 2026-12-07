@@ -282,6 +282,8 @@
               try {
                 if (
                   !active ||
+                  !event ||
+                  event.isTrusted !== true ||
                   this.status !== 200 ||
                   (this.responseType !== "" && this.responseType !== "text")
                 ) return;
