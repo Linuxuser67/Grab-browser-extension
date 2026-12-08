@@ -1091,8 +1091,16 @@ function validBlobUrl(value) {
 }
 
 function validLifecycleSource(value) {
-  if (typeof value !== "string" || value.length > 4096) return null;
-  return fitsGrabUrl(value) || validBlobUrl(value) ? value : null;
+  if (typeof value !== "string" || value.length > 4096 || !fitsGrabUrl(value)) return null;
+  try {
+    const source = new URL(value);
+    if (source.protocol === "blob:") return value;
+    const validHttp = (source.protocol === "http:" || source.protocol === "https:") &&
+      source.hostname && !source.username && !source.password;
+    return validHttp ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 /// Read or create a nested Map for one frame. Missing maps stay missing

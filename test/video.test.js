@@ -3796,6 +3796,42 @@ describe("detection wiring", () => {
     assert.deepEqual(await bg.resolvedVideoUrls(tabId), []);
   });
 
+  test("lifecycle sources accept only web schemes", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 149;
+    const sender = { tab: { id: tabId, url: "https://example.com/" } };
+    const cases = [
+      ["https://cdn.example.com/video.mp4", "https://cdn.example.com/video.mp4"],
+      ["http://cdn.example.com/video.mp4", "http://cdn.example.com/video.mp4"],
+      ["blob:https://example.com/player", "blob:https://example.com/player"],
+      ["javascript:alert(1)", null],
+      ["file:///tmp/video.mp4", null],
+      ["data:text/html,hello", null],
+      ["https://user:secret@cdn.example.com/video.mp4", null],
+    ];
+
+    for (const [index, [source, expected]] of cases.entries()) {
+      const frameId = index + 1;
+      await L["runtime.onMessage"](
+        {
+          type: "grab-videos-detected",
+          videos: [],
+          replaceFrame: true,
+          lifecycle: "pause",
+          lifecycleSource: source,
+        },
+        { ...sender, frameId },
+      );
+      assert.equal(
+        bg._videoFinds.get(tabId).retiredFrames.get(frameId).source,
+        expected,
+        `lifecycle source ${source}`,
+      );
+    }
+  });
+
   test("paused frame markers remain within the shared frame budget", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
