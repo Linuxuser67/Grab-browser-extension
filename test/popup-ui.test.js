@@ -43,10 +43,17 @@ test("popup status uses a compact dot and distinct semantic states", () => {
   assert.ok(js.includes('document.addEventListener("visibilitychange"'));
 });
 
-test("popup explains that automatic interception requires pairing", () => {
-  const noteStart = html.indexOf('id="interceptPairingNote"');
-  assert.ok(noteStart >= 0, "pairing note should be present below interception toggle");
-  const note = html.slice(noteStart, html.indexOf("</p>", noteStart));
-  assert.match(note, /Requires pairing with Grab/i);
-  assert.match(note, /While unpaired, downloads stay in the browser/i);
+test("popup keeps the pairing requirement in a hover hint, not a subtitle", () => {
+  assert.ok(
+    !html.includes('id="interceptPairingNote"'),
+    "the pairing subtitle should be removed from the popup",
+  );
+  const toggleStart = html.indexOf('id="interceptDownloads"');
+  assert.ok(toggleStart >= 0, "interception toggle should exist");
+  const label = html.slice(
+    html.lastIndexOf("<label", toggleStart),
+    html.indexOf("</label>", toggleStart),
+  );
+  assert.match(label, /title="[^"]*Pair with Grab[^"]*"/i);
+  assert.match(label, /title="[^"]*stay in the browser[^"]*"/i);
 });

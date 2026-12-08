@@ -96,12 +96,6 @@
         accent-color: var(--accent);
       }
 
-      #interceptPairingNote {
-        margin: 4px 0 10px 24px;
-        font-size: 12px;
-        line-height: 1.4;
-        opacity: 0.8;
-      }
       input[type="text"],
       input[type="number"] {
         width: 100%;
@@ -129,6 +123,17 @@
       .row input[type="number"] {
         width: 70px;
         margin-top: 0;
+      }
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+        border: 0;
       }
       #detectVideosNote {
         margin: 0;
@@ -222,13 +227,13 @@
       </button>
     </header>
     
-    <label class="checkbox">
-      <input type="checkbox" id="interceptDownloads" />
+    <label class="checkbox" title="Pair with Grab first; unpaired downloads stay in the browser.">
+      <input type="checkbox" id="interceptDownloads" aria-describedby="interceptPairingHint" />
       <span>Automatically send browser downloads to Grab</span>
     </label>
-    <p id="interceptPairingNote">
-      Requires pairing with Grab. While unpaired, downloads stay in the browser.
-    </p>
+    <span id="interceptPairingHint" class="visually-hidden">
+      Pair with Grab first. Unpaired downloads stay in the browser.
+    </span>
 
     <label for="minSizeMB">Only intercept downloads of at least</label>
     <div class="row">
