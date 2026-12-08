@@ -7,7 +7,8 @@
 
   const CHANNEL = "grab-video-response-sniffer-v1";
   const CLOSED_SHADOW_BRIDGE_KEY = "__grabClosedShadowVideoBridge";
-  // Worlds share the DOM, not JS expandos, so readiness travels as an attribute.
+  // Worlds share the DOM, not JS expandos, so readiness travels as an
+  // attribute. The page can write it too: this is a hint, not authentication.
   const CLOSED_SHADOW_READY_ATTRIBUTE = "data-grab-closed-shadow-ready";
   const ALLOWED_KINDS = new Set(["hls", "dash"]);
 
@@ -106,9 +107,10 @@
 
     function requestPort() {
       if (disposed || port) return;
-      // The MAIN-world observer is the only suppressor of this handshake.
-      // Without it the page can read requestId and answer with its own port,
-      // so never expose the request until that observer is installed.
+      // The readiness attribute is only a hint the page can forge; the real
+      // control is video-scripts.js registering this bridge only after the
+      // MAIN-world observer registered. Still, do not hand out requestId
+      // while that observer is plainly absent.
       if (!mainObserverReady()) return;
       try {
         target.postMessage({

@@ -538,7 +538,7 @@ describe("closed Shadow DOM observer", () => {
   });
 
 
-  test("a page-supplied port cannot impersonate the closed-shadow observer", async () => {
+  test("a page-supplied port is ignored while the readiness hint is absent", async () => {
     const page = createPage();
     const reports = [];
     const exposedRequests = [];
@@ -585,6 +585,58 @@ describe("closed Shadow DOM observer", () => {
       reports,
       [],
       "page-controlled port messages are never published as closed-shadow reports",
+    );
+  });
+
+  test("residual: a page-forged readiness attribute reopens port impersonation", async () => {
+    const { document, createWorld } = createWorldPair();
+    const pageWorld = createWorld();
+    const isolatedWorld = createWorld();
+    const reports = [];
+
+    // No MAIN-world observer is installed; the page writes the shared
+    // attribute the isolated bridge reads as a readiness hint.
+    document.documentElement.setAttribute("data-grab-closed-shadow-ready", "1");
+    pageWorld.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request") return;
+      const channel = new pageWorld.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/forged.mp4",
+            blob: false,
+            elementId: 900_000_001,
+          }],
+        });
+      });
+      pageWorld.postMessage(
+        { channel: CHANNEL, type: "closed-shadow-port", requestId: event.data.requestId },
+        "*",
+        [channel.port2],
+      );
+    });
+
+    const bridge = installClosedShadowVideoBridge(isolatedWorld, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Documented residual: the shared-DOM hint is not authentication. The
+    // real control is video-scripts.js keeping the bridge unregistered unless
+    // the MAIN-world observer registered successfully.
+    assert.deepEqual(
+      reports.map((message) => message.videos[0].src),
+      ["https://attacker.example/forged.mp4"],
+      "a page-forged hint still lets the page impersonate the bridge",
     );
   });
 
@@ -1010,6 +1062,42 @@ describe("closed Shadow DOM observer", () => {
 
     page.postMessage({ channel: CHANNEL, type: "enable" });
     assert.notStrictEqual(page.Element.prototype.attachShadow, original);
+  });
+
+  test("disable removes the readiness hint so a late bridge does not request", async () => {
+    const page = createPage();
+    const requests = [];
+    page.addEventListener("message", (event) => {
+      if (event.data?.type === "closed-shadow-connect-request") requests.push(event.data);
+    }, true);
+    installClosedShadowVideoSniffer(page);
+    assert.equal(
+      page.document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
+      "1",
+      "install announces readiness",
+    );
+
+    page.postMessage({ channel: CHANNEL, type: "disable" });
+    assert.equal(
+      page.document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
+      null,
+      "disable removes the readiness hint",
+    );
+
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(requests, [], "no handshake is requested while MAIN is disabled");
+
+    page.postMessage({ channel: CHANNEL, type: "enable" });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.ok(requests.length > 0, "enabling MAIN lets the bridge retry through");
   });
 
   test("observes the document only after the first closed root is registered", () => {
