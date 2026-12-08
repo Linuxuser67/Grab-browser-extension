@@ -6939,17 +6939,17 @@ describe("opt-in video access", () => {
     state.webRequest = true;
     await bg.syncVideoScript();
     assert.equal(state.registered.length, 3);
-    const [bridge, pageSniffer, script] = state.registered;
-    assert.equal(bridge.id, "grab-video-sniffer-bridge");
-    assert.deepEqual(bridge.js, ["video-sniffer-bridge.js"]);
-    assert.equal(bridge.runAt, "document_start");
-    assert.equal(bridge.allFrames, true);
-    assert.equal(bridge.world ?? "ISOLATED", "ISOLATED");
+    const [pageSniffer, bridge, script] = state.registered;
     assert.equal(pageSniffer.id, "grab-video-page-sniffer");
     assert.deepEqual(pageSniffer.js, ["video-page-sniffer.js"]);
     assert.equal(pageSniffer.runAt, "document_start");
     assert.equal(pageSniffer.world, "MAIN");
     assert.equal(pageSniffer.allFrames, true);
+    assert.equal(bridge.id, "grab-video-sniffer-bridge");
+    assert.deepEqual(bridge.js, ["video-sniffer-bridge.js"]);
+    assert.equal(bridge.runAt, "document_start");
+    assert.equal(bridge.allFrames, true);
+    assert.equal(bridge.world ?? "ISOLATED", "ISOLATED");
     assert.equal(script.id, bg.VIDEO_SCRIPT_ID);
     assert.deepEqual(script.matches, ["http://*/*", "https://*/*"]);
     assert.deepEqual(script.js, ["content.js"]);
@@ -7023,10 +7023,10 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 3);
     assert.deepEqual(
       state.registered.map((script) => script.id),
-      ["grab-video-sniffer-bridge", "grab-video-page-sniffer", bg.VIDEO_SCRIPT_ID],
+      ["grab-video-page-sniffer", "grab-video-sniffer-bridge", bg.VIDEO_SCRIPT_ID],
     );
     assert.deepEqual(state.registered[2].js, ["content.js"]);
-    assert.equal(state.registered[1].world, "MAIN");
+    assert.equal(state.registered[0].world, "MAIN");
   });
 
   test("one failed script registration does not block the remaining detectors", async () => {
@@ -7040,19 +7040,44 @@ describe("opt-in video access", () => {
       await bg.syncVideoScript();
       assert.deepEqual(
         state.registered.map((script) => script.id),
-        ["grab-video-sniffer-bridge", bg.VIDEO_SCRIPT_ID],
+        [bg.VIDEO_SCRIPT_ID],
+        "the bridge stays unregistered while its MAIN-world suppressor is missing",
       );
-      assert.equal(state.registerCalls, 3);
+      assert.equal(state.registerCalls, 2);
 
       await bg.syncVideoScript();
       assert.deepEqual(
         state.registered.map((script) => script.id),
-        ["grab-video-sniffer-bridge", bg.VIDEO_SCRIPT_ID, "grab-video-page-sniffer"],
+        [bg.VIDEO_SCRIPT_ID, "grab-video-page-sniffer", "grab-video-sniffer-bridge"],
       );
-      assert.equal(state.registerCalls, 4, "the failed script is retried by itself");
+      assert.equal(state.registerCalls, 4, "the failed script and its dependent bridge are retried");
     } finally {
       console.warn = originalWarn;
     }
+  });
+
+  test("an already-registered bridge is unregistered when the MAIN-world observer fails", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    state.registered = state.registered.filter((script) => script.id !== "grab-video-page-sniffer");
+    state.failRegisterIds.add("grab-video-page-sniffer");
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      await bg.syncVideoScript();
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    assert.deepEqual(
+      state.registered.map((script) => script.id),
+      [bg.VIDEO_SCRIPT_ID],
+      "the bridge is removed when its MAIN-world suppressor cannot be registered",
+    );
   });
 
   test("script notifications are sent only on per-tab state transitions", async () => {

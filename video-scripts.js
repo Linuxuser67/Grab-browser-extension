@@ -31,9 +31,11 @@ const VIDEO_PAGE_SNIFFER_SCRIPT_DEFINITION = Object.freeze({
   persistAcrossSessions: true,
   world: "MAIN",
 });
+// The bridge handshake is only safe while the MAIN-world observer is
+// installed to suppress it from page listeners, so it registers last.
 const VIDEO_SCRIPT_DEFINITIONS = Object.freeze([
-  VIDEO_SNIFFER_BRIDGE_SCRIPT_DEFINITION,
   VIDEO_PAGE_SNIFFER_SCRIPT_DEFINITION,
+  VIDEO_SNIFFER_BRIDGE_SCRIPT_DEFINITION,
   VIDEO_SCRIPT_DEFINITION,
 ]);
 const VIDEO_SCRIPT_IDS = Object.freeze(VIDEO_SCRIPT_DEFINITIONS.map((script) => script.id));
@@ -139,10 +141,24 @@ async function syncVideoScriptNow() {
   if (!Array.isArray(found)) return;
 
   const registeredById = new Map(found.map((script) => [script.id, script]));
+  let mainObserverReady = false;
   for (const definition of VIDEO_SCRIPT_DEFINITIONS) {
     const current = registeredById.get(definition.id);
     if (wanted) {
-      if (current && videoScriptDefinitionMatches(current, definition)) continue;
+      if (definition.id === VIDEO_SNIFFER_BRIDGE_SCRIPT_ID && !mainObserverReady) {
+        // Never expose the handshake without its MAIN-world suppressor.
+        if (!current) continue;
+        try {
+          await scripting.unregisterContentScripts({ ids: [definition.id] });
+        } catch (error) {
+          warnVideoScriptSync("unregister", definition.id, error);
+        }
+        continue;
+      }
+      if (current && videoScriptDefinitionMatches(current, definition)) {
+        if (definition.id === VIDEO_PAGE_SNIFFER_SCRIPT_ID) mainObserverReady = true;
+        continue;
+      }
       if (current) {
         try {
           await scripting.unregisterContentScripts({ ids: [definition.id] });
@@ -153,8 +169,10 @@ async function syncVideoScriptNow() {
       }
       try {
         await scripting.registerContentScripts([cloneVideoScriptDefinition(definition)]);
+        if (definition.id === VIDEO_PAGE_SNIFFER_SCRIPT_ID) mainObserverReady = true;
       } catch (error) {
-        // A MAIN-world failure must not disable the bridge or ordinary DOM detector.
+        // A MAIN-world failure must not disable the ordinary DOM detector,
+        // but the bridge stays out until the observer registers.
         warnVideoScriptSync("register", definition.id, error);
       }
     } else if (current) {

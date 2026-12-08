@@ -136,9 +136,38 @@ function createFakeElementClass() {
   };
 }
 
+function createFakeDocument() {
+  const attributes = new Map();
+  return {
+    observers: [],
+    attributes,
+    documentElement: {
+      setAttribute(name, value) { attributes.set(name, String(value)); },
+      getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; },
+      removeAttribute(name) { attributes.delete(name); },
+    },
+  };
+}
+
 function createPage() {
   const listeners = new Map();
-  const document = { observers: [] };
+  const document = createFakeDocument();
+  const dispatchMessage = (data, ports, isTrusted) => {
+    let stopped = false;
+    const event = {
+      source: page,
+      data,
+      ports,
+      isTrusted,
+      stopImmediatePropagation() { stopped = true; },
+    };
+    const entries = [...(listeners.get("message") || [])]
+      .sort((left, right) => Number(right.capture) - Number(left.capture));
+    for (const entry of entries) {
+      if (stopped) break;
+      entry.listener(event);
+    }
+  };
   const page = {
     location: { href: "https://player.example/watch" },
     Element: createFakeElementClass(),
@@ -162,19 +191,10 @@ function createPage() {
       listeners.set(type, (listeners.get(type) || []).filter((entry) => entry.listener !== listener));
     },
     postMessage(data, _targetOrigin, transfer = []) {
-      let stopped = false;
-      const event = {
-        source: page,
-        data,
-        ports: Array.isArray(transfer) ? transfer : [],
-        stopImmediatePropagation() { stopped = true; },
-      };
-      const entries = [...(listeners.get("message") || [])]
-        .sort((left, right) => Number(right.capture) - Number(left.capture));
-      for (const entry of entries) {
-        if (stopped) break;
-        entry.listener(event);
-      }
+      dispatchMessage(data, Array.isArray(transfer) ? transfer : [], true);
+    },
+    dispatchSyntheticMessage(data, ports = []) {
+      dispatchMessage(data, ports, false);
     },
     setInterval,
     clearInterval,
@@ -182,6 +202,75 @@ function createPage() {
     clearTimeout,
   };
   return page;
+}
+
+// Models two content-script worlds: separate JS globals, one shared DOM and
+// one shared window event target. Expando properties must not cross worlds.
+function createWorldPair() {
+  const document = createFakeDocument();
+  const listeners = new Map();
+  const Element = createFakeElementClass();
+  let currentWorld = null;
+
+  const dispatchMessage = (data, ports, isTrusted) => {
+    let stopped = false;
+    const event = {
+      data,
+      ports,
+      isTrusted,
+      // Each world sees its own window proxy as the event source.
+      get source() { return currentWorld; },
+      stopImmediatePropagation() { stopped = true; },
+    };
+    const entries = [...(listeners.get("message") || [])]
+      .sort((left, right) => Number(right.capture) - Number(left.capture));
+    for (const entry of entries) {
+      if (stopped) break;
+      currentWorld = entry.world;
+      entry.listener(event);
+    }
+    currentWorld = null;
+  };
+
+  const createWorld = () => ({
+    location: { href: "https://player.example/watch" },
+    Element,
+    ShadowRoot: FakeShadowRoot,
+    MutationObserver: FakeMutationObserver,
+    MessageChannel: FakeMessageChannel,
+    MessagePort: FakeMessagePort,
+    crypto: {
+      getRandomValues(bytes) {
+        bytes.forEach((_value, index) => { bytes[index] = index + 1; });
+        return bytes;
+      },
+    },
+    document,
+    addEventListener(type, listener, options = false) {
+      const entries = listeners.get(type) || [];
+      entries.push({
+        listener,
+        capture: options === true || Boolean(options && options.capture),
+        world: this,
+      });
+      listeners.set(type, entries);
+    },
+    removeEventListener(type, listener) {
+      listeners.set(type, (listeners.get(type) || []).filter((entry) => entry.listener !== listener));
+    },
+    postMessage(data, _targetOrigin, transfer = []) {
+      dispatchMessage(data, Array.isArray(transfer) ? transfer : [], true);
+    },
+    dispatchSyntheticMessage(data, ports = []) {
+      dispatchMessage(data, ports, false);
+    },
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+  });
+
+  return { document, createWorld };
 }
 
 function makeVideo(source, overrides = {}) {
@@ -325,6 +414,45 @@ describe("closed Shadow DOM observer", () => {
     }
   });
 
+  test("separate MAIN and isolated worlds share only the DOM readiness signal", async () => {
+    const { document, createWorld } = createWorldPair();
+    const mainWorld = createWorld();
+    const isolatedWorld = createWorld();
+    const reports = [];
+
+    assert.equal(installClosedShadowVideoSniffer(mainWorld), true);
+    assert.equal(
+      document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
+      "1",
+      "MAIN announces readiness through the shared DOM",
+    );
+    assert.equal(
+      isolatedWorld.__grabClosedShadowVideoSnifferV1,
+      undefined,
+      "the isolated world cannot see MAIN-world expando properties",
+    );
+
+    const bridge = installClosedShadowVideoBridge(isolatedWorld, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    const root = new mainWorld.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/cross-world.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+
+    const report = await waitForReport(reports, (message) =>
+      message.videos.some((entry) => entry.src === video.src)
+    );
+    assert.equal(report.videos[0].src, video.src);
+  });
+
   test("a stronger ambiguous lifecycle event owns its reported timestamp", async () => {
     const page = createPage();
     const reports = [];
@@ -409,6 +537,190 @@ describe("closed Shadow DOM observer", () => {
     }
   });
 
+
+  test("a page-supplied port is ignored while the readiness hint is absent", async () => {
+    const page = createPage();
+    const reports = [];
+    const exposedRequests = [];
+    page.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request") return;
+      exposedRequests.push(event.data.requestId);
+      const channel = new page.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/forged.mp4",
+            blob: false,
+            elementId: 900_000_001,
+          }],
+        });
+      });
+      page.postMessage(
+        { channel: CHANNEL, type: "closed-shadow-port", requestId: event.data.requestId },
+        "*",
+        [channel.port2],
+      );
+    });
+
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(
+      exposedRequests,
+      [],
+      "the handshake request never reaches the page without the MAIN-world observer",
+    );
+    assert.deepEqual(
+      reports,
+      [],
+      "page-controlled port messages are never published as closed-shadow reports",
+    );
+  });
+
+  test("residual: a page-forged readiness attribute reopens port impersonation", async () => {
+    const { document, createWorld } = createWorldPair();
+    const pageWorld = createWorld();
+    const isolatedWorld = createWorld();
+    const reports = [];
+
+    // No MAIN-world observer is installed; the page writes the shared
+    // attribute the isolated bridge reads as a readiness hint.
+    document.documentElement.setAttribute("data-grab-closed-shadow-ready", "1");
+    pageWorld.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request") return;
+      const channel = new pageWorld.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/forged.mp4",
+            blob: false,
+            elementId: 900_000_001,
+          }],
+        });
+      });
+      pageWorld.postMessage(
+        { channel: CHANNEL, type: "closed-shadow-port", requestId: event.data.requestId },
+        "*",
+        [channel.port2],
+      );
+    });
+
+    const bridge = installClosedShadowVideoBridge(isolatedWorld, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Documented residual: the shared-DOM hint is not authentication. The
+    // real control is video-scripts.js keeping the bridge unregistered unless
+    // the MAIN-world observer registered successfully.
+    assert.deepEqual(
+      reports.map((message) => message.videos[0].src),
+      ["https://attacker.example/forged.mp4"],
+      "a page-forged hint still lets the page impersonate the bridge",
+    );
+  });
+
+  test("a synthetic port-transfer event cannot replace the MAIN-world channel", async () => {
+    const page = createPage();
+    const reports = [];
+    let requestId = null;
+    // Registered before MAIN so it can observe the handshake request, then
+    // answer it with a page-owned port through a synthetic event.
+    page.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request" || requestId !== null) return;
+      requestId = event.data.requestId;
+      const channel = new page.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/synthetic.mp4",
+            blob: false,
+            elementId: 900_000_002,
+          }],
+        });
+      });
+      page.dispatchSyntheticMessage(
+        { channel: CHANNEL, type: "closed-shadow-port", requestId },
+        [channel.port2],
+      );
+    }, true);
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+    assert.notEqual(requestId, null, "the test observed the handshake request");
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/real-closed-root.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    const report = await waitForReport(reports, (message) =>
+      message.videos.some((entry) => entry.src === video.src)
+    );
+    assert.equal(report.videos[0].src, video.src);
+    assert.ok(
+      reports.every((message) =>
+        message.videos.every((entry) => !entry.src.startsWith("https://attacker.example/"))
+      ),
+      "the page-owned port is never used for closed-shadow reports",
+    );
+  });
+
+  test("dispatchEvent-style synthetic enable, disable and snapshot events are ignored", async () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+    const hookedAttachShadow = page.Element.prototype.attachShadow;
+
+    page.dispatchSyntheticMessage({ channel: CHANNEL, type: "disable" });
+    assert.strictEqual(
+      page.Element.prototype.attachShadow,
+      hookedAttachShadow,
+      "a synthetic disable event cannot restore the native hook",
+    );
+
+    const before = reports.length;
+    page.dispatchSyntheticMessage({ channel: CHANNEL, type: "closed-shadow-snapshot-request" });
+    assert.equal(reports.length, before, "a synthetic snapshot request is ignored");
+
+    page.dispatchSyntheticMessage({ channel: CHANNEL, type: "enable" });
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/still-active.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos[0].src, video.src);
+  });
 
   test("closed-root hook preserves the native attachShadow function surface", () => {
     const page = createPage();
@@ -750,6 +1062,42 @@ describe("closed Shadow DOM observer", () => {
 
     page.postMessage({ channel: CHANNEL, type: "enable" });
     assert.notStrictEqual(page.Element.prototype.attachShadow, original);
+  });
+
+  test("disable removes the readiness hint so a late bridge does not request", async () => {
+    const page = createPage();
+    const requests = [];
+    page.addEventListener("message", (event) => {
+      if (event.data?.type === "closed-shadow-connect-request") requests.push(event.data);
+    }, true);
+    installClosedShadowVideoSniffer(page);
+    assert.equal(
+      page.document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
+      "1",
+      "install announces readiness",
+    );
+
+    page.postMessage({ channel: CHANNEL, type: "disable" });
+    assert.equal(
+      page.document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
+      null,
+      "disable removes the readiness hint",
+    );
+
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(requests, [], "no handshake is requested while MAIN is disabled");
+
+    page.postMessage({ channel: CHANNEL, type: "enable" });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.ok(requests.length > 0, "enabling MAIN lets the bridge retry through");
   });
 
   test("observes the document only after the first closed root is registered", () => {

@@ -339,6 +339,7 @@
   }
 
   const CLOSED_SHADOW_INSTALL_FLAG = "__grabClosedShadowVideoSnifferV1";
+  const CLOSED_SHADOW_READY_ATTRIBUTE = "data-grab-closed-shadow-ready";
   const CLOSED_SHADOW_MAX_ROOTS = 128;
   const CLOSED_SHADOW_MAX_VIDEOS = 50;
   const CLOSED_SHADOW_ID_MIN = 900_000_000;
@@ -812,7 +813,19 @@
       }
     }
 
+    function setClosedShadowReady(ready) {
+      try {
+        const documentElement = target.document && target.document.documentElement;
+        if (!documentElement) return;
+        if (ready) documentElement.setAttribute(CLOSED_SHADOW_READY_ATTRIBUTE, "1");
+        else documentElement.removeAttribute(CLOSED_SHADOW_READY_ATTRIBUTE);
+      } catch {
+        // The readiness attribute is only a hint for the isolated bridge.
+      }
+    }
+
     function stop() {
+      setClosedShadowReady(false);
       if (reportTimer !== null) clearTimeout(reportTimer);
       reportTimer = null;
       lastSnapshot = "";
@@ -827,6 +840,7 @@
     }
 
     function start() {
+      setClosedShadowReady(true);
       installHook();
       if (roots.size > 0) observeDocument();
       for (const [root, record] of roots) connectRoot(root, record);
@@ -922,7 +936,7 @@
 
     target.addEventListener("message", onClosedShadowConnectRequest, true);
     target.addEventListener("message", (event) => {
-      if (event.source !== target || !event.data ||
+      if (event.isTrusted !== true || event.source !== target || !event.data ||
           event.data.channel !== CHANNEL) return;
       if (event.data.type === "closed-shadow-snapshot-request") {
         reportSnapshot(true);
