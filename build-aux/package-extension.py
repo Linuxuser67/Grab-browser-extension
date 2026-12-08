@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +96,26 @@ def is_previous_package(destination: Path) -> bool:
     )
 
 
+def remove_previous_package(destination: Path) -> None:
+    """Remove a verified package after re-checking it through its parent directory."""
+    parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        try:
+            status = os.stat(destination.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise ValueError("output directory changed during packaging") from None
+        if not stat.S_ISDIR(status.st_mode):
+            raise ValueError(
+                "output directory changed during packaging; refusing to remove it"
+            )
+        # A swap for another real directory between this check and rmtree is
+        # still possible; closing that would need validation and deletion
+        # through the same descriptor.
+        shutil.rmtree(destination.name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
 def assemble(target: str, output: Path, force: bool = False) -> None:
     if target not in {"chrome", "firefox"}:
         raise ValueError(f"unsupported package target: {target}")
@@ -107,26 +128,34 @@ def assemble(target: str, output: Path, force: bool = False) -> None:
     validate_output_destination(destination)
 
     if destination.exists():
-        if destination.is_dir():
-            try:
-                next(destination.iterdir())
-            except StopIteration:
-                pass
-            else:
-                if not force:
-                    raise ValueError(
-                        "output directory is not empty; pass --force to replace it"
-                    )
-                if not is_previous_package(destination):
-                    raise ValueError(
-                        "output directory is not a previously assembled Grab package"
-                    )
-                shutil.rmtree(destination)
-        else:
+        if not destination.is_dir():
             raise ValueError(
                 "output path is not a previously assembled Grab package directory"
             )
-    destination.mkdir(parents=True, exist_ok=True)
+        try:
+            next(destination.iterdir())
+        except StopIteration:
+            destination.rmdir()
+        else:
+            if not force:
+                raise ValueError(
+                    "output directory is not empty; pass --force to replace it"
+                )
+            if not is_previous_package(destination):
+                raise ValueError(
+                    "output directory is not a previously assembled Grab package"
+                )
+            remove_previous_package(destination)
+
+    try:
+        destination.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        # The copy below still resolves paths by name, so a directory renamed
+        # in after creation could redirect it; fd-relative copies would be
+        # needed to close that residual window.
+        raise ValueError(
+            "output path changed during packaging; refusing to write into it"
+        ) from None
 
     for relative in RUNTIME_FILES:
         source = ROOT / relative

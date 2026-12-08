@@ -255,6 +255,85 @@ test("packager --force replaces a directory created by the packager", () => {
   }
 });
 
+test("packager aborts when the verified output directory is swapped for a symlink before removal", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-swap-"));
+  try {
+    const output = path.join(temporary, "output");
+    const victim = path.join(temporary, "victim");
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, "keep.txt"), "must survive");
+    execFileSync("python3", [PACKAGER, "--target", "chrome", "--output", output]);
+
+    const python = [
+      "import importlib.util, os, sys",
+      "from pathlib import Path",
+      "module_path, output, victim = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "verified = module.is_previous_package",
+      "def swap(destination):",
+      "    if not verified(destination):",
+      "        return False",
+      "    os.rename(destination, destination.with_name('verified'))",
+      "    os.symlink(victim, destination)",
+      "    return True",
+      "module.is_previous_package = swap",
+      "module.assemble('chrome', Path(output), force=True)",
+    ].join("\n");
+
+    let failure;
+    try {
+      execFileSync("python3", ["-c", python, PACKAGER, output, victim], { stdio: "pipe" });
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure, "a swapped output directory must abort packaging");
+    assert.match(String(failure.stderr), /output directory changed during packaging/);
+    assert.deepEqual(filesUnder(victim), ["keep.txt"]);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("packager aborts when a path is planted after the previous output directory is removed", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-plant-"));
+  try {
+    const output = path.join(temporary, "output");
+    const victim = path.join(temporary, "victim");
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, "keep.txt"), "must survive");
+    execFileSync("python3", [PACKAGER, "--target", "chrome", "--output", output]);
+
+    const python = [
+      "import importlib.util, os, sys",
+      "from pathlib import Path",
+      "module_path, output, victim = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "remove = module.shutil.rmtree",
+      "def plant(path, *args, **kwargs):",
+      "    remove(path, *args, **kwargs)",
+      "    os.symlink(victim, output)",
+      "module.shutil.rmtree = plant",
+      "module.assemble('chrome', Path(output), force=True)",
+    ].join("\n");
+
+    let failure;
+    try {
+      execFileSync("python3", ["-c", python, PACKAGER, output, victim], { stdio: "pipe" });
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure, "a path planted after removal must abort packaging");
+    assert.match(String(failure.stderr), /output path changed during packaging/);
+    assert.deepEqual(filesUnder(victim), ["keep.txt"]);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
 test("packager ignores files outside the explicit runtime allow-list", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-allowlist-"));
   try {
