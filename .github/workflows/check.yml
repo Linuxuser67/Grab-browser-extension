@@ -70,11 +70,13 @@ jobs:
 
       # Keep the extension's fixture copy aligned with the app as well: an
       # extension-only fixture change must fail here instead of breaking Grab's CI later.
+      # Tracking Grab main (rather than pinning) is intentional: this fixture is
+      # synced one-way from the app, so pinning would just block upstream fixes.
       - name: Check Grab URL fixture matches
         run: |
           fixture="test/fixtures/manifest-url-candidates.json"
           upstream="${RUNNER_TEMP}/grab-manifest-url-candidates.json"
-          curl --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 20 --max-time 60 -fsSL https://raw.githubusercontent.com/Linuxuser67/Grab/main/test/fixtures/manifest-url-candidates.json -o "${upstream}"
+          curl --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 20 --max-time 60 -fsSL https://raw.githubusercontent.com/Linuxuser67/Grab/main/test/fixtures/manifest-url-candidates.json -o "${upstream}"
           diff -u "${fixture}" "${upstream}"
 
       - name: tests

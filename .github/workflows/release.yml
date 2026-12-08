@@ -8,6 +8,12 @@ on:
         description: "Release tag to attach the extension zip to"
         required: true
 
+# One release at a time per ref: a re-run for the same tag must not race an
+# in-flight run and clobber assets that run already attested.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   # Same syntax, lint and test gates as every push; nothing is packaged if they fail.
   check:
@@ -26,6 +32,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref_name }}
+          # This job holds a write-capable GITHUB_TOKEN; keep it out of
+          # .git/config so packaging steps can't reach it through git.
+          persist-credentials: false
       - name: verify release tag targets current main
         run: |
           # Publishing a tag created before the latest fixes would otherwise
@@ -72,4 +81,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          # --clobber is intentional for workflow_dispatch re-runs; the
+          # workflow-level concurrency group serializes runs for the same ref.
           gh release upload "$TAG" "grab-extension-${TAG}.zip" "grab-extension-firefox-${TAG}.zip" --clobber
