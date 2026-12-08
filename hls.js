@@ -315,15 +315,16 @@ function isPrivateNetworkHost(host) {
 }
 
 /// Public playlists can be inspected. A private/local target is accepted only
-/// when the tab's own origin is also private; a public page cannot use the
-/// extension's host permissions to probe arbitrary LAN devices.
+/// when the requesting frame's origin is also private and on the same host; a
+/// public page or frame cannot use the extension's host permissions to probe
+/// arbitrary LAN devices.
 ///
 /// This is a hostname/literal prefilter, not DNS-rebinding protection: the
 /// extension fetch API does not expose a resolved address that can be checked
 /// and pinned before connecting. A public hostname that resolves to a private
 /// address can therefore pass this filter. Full address validation belongs in
 /// a fetcher with a guarded resolver (as used by the paired Grab inspector).
-function isHlsPlaylistFetchAllowed(value, tabOrigin = null) {
+function isHlsPlaylistFetchAllowed(value, requesterOrigin = null) {
   let url;
   try {
     url = new URL(value);
@@ -337,9 +338,9 @@ function isHlsPlaylistFetchAllowed(value, tabOrigin = null) {
   ) return false;
 
   if (!isPrivateNetworkHost(url.hostname)) return true;
-  if (typeof tabOrigin !== "string" || !tabOrigin) return false;
+  if (typeof requesterOrigin !== "string" || !requesterOrigin) return false;
   try {
-    const origin = new URL(tabOrigin);
+    const origin = new URL(requesterOrigin);
     return (
       (origin.protocol === "http:" || origin.protocol === "https:") &&
       isPrivateNetworkHost(origin.hostname) &&
@@ -352,8 +353,8 @@ function isHlsPlaylistFetchAllowed(value, tabOrigin = null) {
 
 /// Fetch a playlist without cookies, redirects, or unbounded response bodies.
 /// Null means the content could not be safely inspected; callers keep it.
-async function fetchHlsPlaylistText(value, tabOrigin = null) {
-  if (!isHlsPlaylistFetchAllowed(value, tabOrigin)) return null;
+async function fetchHlsPlaylistText(value, requesterOrigin = null) {
+  if (!isHlsPlaylistFetchAllowed(value, requesterOrigin)) return null;
   const cached = hlsPlaylistTextCache.get(value);
   if (cached) {
     if (cached.expiresAt > performance.now()) {
@@ -535,10 +536,11 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
   }
 }
 
-/// Inspect a private playlist locally only when the page itself is private.
-/// Public-looking hosts go through Grab's paired resolver so the extension
-/// never re-resolves an observed public hostname in its own network context.
-async function inspectHlsPlaylist(value, tabOrigin = null, inspectPublic = inspectHlsPlaylistWithGrab) {
+/// Inspect a private playlist locally only when the requesting frame itself is
+/// private and on the same host. Public-looking hosts go through Grab's paired
+/// resolver so the extension never re-resolves an observed public hostname in
+/// its own network context.
+async function inspectHlsPlaylist(value, requesterOrigin = null, inspectPublic = inspectHlsPlaylistWithGrab) {
   if (!isHlsPlaylistUrl(value)) return null;
   let url;
   try {
@@ -547,7 +549,7 @@ async function inspectHlsPlaylist(value, tabOrigin = null, inspectPublic = inspe
     return null;
   }
   if (isPrivateNetworkHost(url.hostname)) {
-    const text = await fetchHlsPlaylistText(value, tabOrigin);
+    const text = await fetchHlsPlaylistText(value, requesterOrigin);
     if (text === null) return null;
     return {
       // The text is already capped by fetchHlsPlaylistText, so classify the

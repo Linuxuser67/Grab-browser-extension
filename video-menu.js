@@ -139,8 +139,10 @@ function createContextMenu() {
 }
 
 
-/// The HLS fetch policy needs the top-level origin to distinguish a local
-/// player's own manifest from a public page's attempt to probe another host.
+/// The HLS fetch policy needs the requesting frame's origin to distinguish a
+/// local player's own manifest from a public frame's attempt to probe a host.
+/// The top-level tab URL remains the fallback for frame 0, where it is the
+/// requesting document's own origin.
 async function tabOriginForHlsFetch(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -148,6 +150,62 @@ async function tabOriginForHlsFetch(tabId) {
   } catch {
     return null;
   }
+}
+
+/// HTTP(S) origin of a URL or origin string; null for opaque or non-web values.
+function hlsOriginOf(value) {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/// Origin of the frame that made a webRequest observation. `initiator` is the
+/// requesting frame's origin; `documentUrl` identifies that frame's document.
+function hlsRequesterOriginFromDetails(details) {
+  return hlsOriginOf(details && details.initiator) ||
+    hlsOriginOf(details && details.documentUrl) ||
+    hlsOriginOf(details && details.originUrl);
+}
+
+/// Origin of the content-script frame that reported a manifest candidate.
+function hlsRequesterOriginFromSender(sender) {
+  return hlsOriginOf(sender && sender.origin) ||
+    hlsOriginOf(sender && sender.url);
+}
+
+/// Remember which frame origin requested a sniffed URL. A manifest candidate
+/// can come from any subframe, including a cross-origin one, so the top-level
+/// tab origin must not authorize a private-host fetch on its behalf.
+function noteSniffedUrlOrigin(finds, frameId, url, requesterOrigin) {
+  if (!finds || !requesterOrigin) return;
+  if (!(finds.sniffedUrlOriginsByFrame instanceof Map)) {
+    finds.sniffedUrlOriginsByFrame = new Map();
+  }
+  let origins = finds.sniffedUrlOriginsByFrame.get(frameId);
+  if (!origins) finds.sniffedUrlOriginsByFrame.set(frameId, origins = new Map());
+  origins.delete(url);
+  origins.set(url, requesterOrigin);
+  while (origins.size > MAX_MANIFESTS_PER_FRAME) {
+    origins.delete(origins.keys().next().value);
+  }
+}
+
+function sniffedUrlOrigin(finds, frameId, url) {
+  const origins = finds && finds.sniffedUrlOriginsByFrame instanceof Map
+    ? finds.sniffedUrlOriginsByFrame.get(frameId)
+    : null;
+  return origins instanceof Map ? origins.get(url) || null : null;
+}
+
+/// Origin of the frame that requested a sniffed URL. An unknown subframe origin
+/// stays null: it must never borrow the top-level page's private origin.
+function hlsRequesterOriginFor(finds, frameId, url, tabOrigin = null) {
+  return sniffedUrlOrigin(finds, frameId, url) ||
+    (frameId === 0 ? tabOrigin : null);
 }
 
 /// Classify a sniffed response URL: "manifest" for HLS/DASH playlists,
@@ -535,7 +593,11 @@ async function preferMasterPlaylists(
       while (next < manifests.length) {
         const index = next++;
         const url = manifests[index];
-        results.set(url, await inspectHlsPlaylist(url, tabOrigin, batchInspector));
+        results.set(url, await inspectHlsPlaylist(
+          url,
+          hlsRequesterOriginFor(finds, frameId, url, tabOrigin),
+          batchInspector,
+        ));
       }
     },
   );
@@ -1351,7 +1413,7 @@ function wholeMediaUrlsForFrame(finds, frameId) {
   );
 }
 
-function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMediaSize = null) {
+function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMediaSize = null, requesterOrigin = null) {
   if (!fitsGrabUrl(url) || (!isManifestKind(kind) && kind !== "media")) return false;
   const f = getOrCreateFinds(tabId);
   pruneExpiredRetiredFrames(f);
@@ -1386,6 +1448,9 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   const listMap = isManifestKind(kind) ? f.sniffedByFrame : f.mediaByFrame;
   const urls = setFrame(listMap, sourceFrame);
   changed = upsertFrameUrl(urls, url, key, identityForUrl) || changed;
+  if (isManifestKind(kind)) {
+    noteSniffedUrlOrigin(f, sourceFrame, url, requesterOrigin);
+  }
 
   if (kind === "media") {
     const wholeUrls = setFrame(f.wholeMediaByFrame, sourceFrame);
@@ -1431,6 +1496,13 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     changed = true;
     const removed = urls.shift();
     const removedKey = videoUrlIdentityKey(removed, f, sourceFrame);
+    const origins = f.sniffedUrlOriginsByFrame instanceof Map
+      ? f.sniffedUrlOriginsByFrame.get(sourceFrame)
+      : null;
+    if (origins) {
+      origins.delete(removed);
+      if (origins.size === 0) f.sniffedUrlOriginsByFrame.delete(sourceFrame);
+    }
     if (kind === "media") {
       const wholeUrls = f.wholeMediaByFrame.get(sourceFrame) || [];
       removeFrameUrlsByIdentity(wholeUrls, removedKey, identityForUrl);
@@ -1456,6 +1528,12 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   if (firstSeen.size === 0) f.sniffFirstSeenByFrame.delete(sourceFrame);
   if (kinds.size === 0) f.kindsByFrame.delete(sourceFrame);
   pruneUntrackedFrameActivity(f);
+  if (f.sniffedUrlOriginsByFrame instanceof Map) {
+    const tracked = trackedFrameIds(f);
+    for (const frameId of f.sniffedUrlOriginsByFrame.keys()) {
+      if (!tracked.has(frameId)) f.sniffedUrlOriginsByFrame.delete(frameId);
+    }
+  }
   return changed;
 }
 
@@ -1579,7 +1657,7 @@ async function doRefreshVideoMenu(tabId) {
     declaredManifestHeight(
       candidate.url,
       videoUrlIdentityKey(candidate.url, finds, candidate.frameId),
-      tabOrigin,
+      hlsRequesterOriginFor(finds, candidate.frameId, candidate.url, tabOrigin),
       inspectHeight,
     ),
   ));
@@ -1812,6 +1890,7 @@ async function onSniffedResponse(details) {
     storedKind,
     observedAt,
     kind === "media" ? wholeVideoMediaSize(details) : null,
+    hlsRequesterOriginFromDetails(details),
   );
   // A live stream re-fetches the same playlist every few seconds. The
   // observation time was refreshed above; nothing else needs to happen.
@@ -2157,7 +2236,15 @@ async function onManifestBodyDetection(msg, sender) {
   if (!allowManifestBodyCandidate(tabId, frameId)) return;
 
   await restoreVideoFinds(tabId);
-  if (!noteSniffed(tabId, frameId, parsed.href, msg.kind, Date.now())) return;
+  if (!noteSniffed(
+    tabId,
+    frameId,
+    parsed.href,
+    msg.kind,
+    Date.now(),
+    null,
+    hlsRequesterOriginFromSender(sender),
+  )) return;
   await persistVideoFinds(tabId);
   onVideoEvent(tabId);
   requestRescan(tabId, frameId);

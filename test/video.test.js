@@ -6874,6 +6874,98 @@ describe("HLS master playlist filtering", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  test("a private top page does not authorize a LAN fetch for a cross-origin frame", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
+    const bg = loadBackground(chrome);
+    const tabId = 942;
+    const crossOriginUrl = "http://192.168.1.20:9999/frame/master.m3u8";
+    const sameOriginUrl = "http://192.168.1.20:9999/player/master.m3u8";
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    globalThis.fetch = async (value) => {
+      requests.push(String(value));
+      return {
+        ok: true,
+        text: async () => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nrendition.m3u8",
+      };
+    };
+    try {
+      const observe = (url, documentUrl) =>
+        chrome._listeners["webRequest.onResponseStarted"]({
+          tabId,
+          frameId: 5,
+          url,
+          documentUrl,
+          timeStamp: Date.now(),
+          responseHeaders: [
+            { name: "content-type", value: "application/vnd.apple.mpegurl" },
+          ],
+        });
+      await observe(crossOriginUrl, "https://public.example/embed");
+      await observe(sameOriginUrl, "http://192.168.1.20/player");
+      const finds = bg._videoFinds.get(tabId);
+      const tabOrigin = "http://192.168.1.20/watch";
+
+      await bg.preferMasterPlaylists(
+        [crossOriginUrl], tabOrigin, [crossOriginUrl], undefined, finds, 5,
+      );
+      assert.deepEqual(
+        requests,
+        [],
+        "a public cross-origin frame cannot borrow the private top-level origin",
+      );
+
+      await bg.preferMasterPlaylists(
+        [sameOriginUrl], tabOrigin, [sameOriginUrl], undefined, finds, 5,
+      );
+      assert.deepEqual(
+        requests,
+        [sameOriginUrl],
+        "a private same-host frame still inspects locally",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a manifest message is authorized by its sending frame origin, not the top page", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
+    const bg = loadBackground(chrome);
+    const tabId = 943;
+    const url = "http://192.168.1.20:9999/message/master.m3u8";
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    globalThis.fetch = async (value) => {
+      requests.push(String(value));
+      return { ok: true, text: async () => "#EXTM3U\n#EXT-X-TARGETDURATION:6\n" };
+    };
+    try {
+      await chrome._listeners["runtime.onMessage"](
+        { type: "grab-manifest-body-detected", url, kind: "hls" },
+        {
+          tab: { id: tabId },
+          frameId: 6,
+          origin: "https://public.example",
+          url: "https://public.example/embed",
+        },
+      );
+      const finds = bg._videoFinds.get(tabId);
+      await bg.preferMasterPlaylists(
+        [url],
+        "http://192.168.1.20/watch",
+        [url],
+        undefined,
+        finds,
+        6,
+      );
+      assert.deepEqual(requests, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe("opt-in video access", () => {
