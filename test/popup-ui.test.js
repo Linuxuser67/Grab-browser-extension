@@ -50,3 +50,11 @@ test("popup explains that automatic interception requires pairing", () => {
   assert.match(note, /Requires pairing with Grab/i);
   assert.match(note, /While unpaired, downloads stay in the browser/i);
 });
+
+test("detected videos are listed in the popup with hover-only details", () => {
+  assert.match(html, /<section id="detectedVideos" hidden>/);
+  assert.ok(html.includes('id="detectedVideosList"'), "the list container should exist");
+  assert.ok(js.includes('type: "grab-video-list"'), "the popup asks the worker for candidates");
+  assert.ok(js.includes('type: "grab-send-video"'), "a row hands its URL to the explicit-send path");
+  assert.ok(!js.includes("innerHTML"), "dynamic labels are set as text, never parsed as HTML");
+});

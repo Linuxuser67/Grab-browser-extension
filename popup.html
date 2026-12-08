@@ -138,6 +138,49 @@
       #detectVideosNote:empty {
         display: none;
       }
+      #detectedVideos {
+        margin-top: 12px;
+      }
+      #detectedVideos[hidden] {
+        display: none;
+      }
+      #detectedVideos h3 {
+        margin: 0 0 4px;
+        font-size: 12px;
+        font-weight: 600;
+        opacity: 0.8;
+      }
+      #detectedVideosList {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      #detectedVideosList li + li {
+        margin-top: 4px;
+      }
+      .video-entry {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 4px 6px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        cursor: pointer;
+      }
+      .video-entry:hover {
+        background: rgba(127, 127, 127, 0.12);
+      }
+      .video-entry:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
       #saved {
         color: var(--saved);
         opacity: 0;
@@ -250,6 +293,11 @@
     </label>
 
     <p id="detectVideosNote" role="status" aria-live="polite"></p>
+
+    <section id="detectedVideos" hidden>
+      <h3>Detected videos</h3>
+      <ul id="detectedVideosList"></ul>
+    </section>
 
     <p id="saved" role="status" aria-live="polite"></p>
 

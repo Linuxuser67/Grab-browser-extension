@@ -285,12 +285,12 @@ function directMenuRow(url, height) {
 
 /// Text of one menu row. "%" is doubled: menu titles treat "%s" as the
 /// selected text.
-function menuRowTitle(name, quality) {
+function menuRowTitle(name) {
   // Menu titles give two characters special meaning: "%s" is replaced with the
   // selection and "&" marks the next character as an access key (and is not
   // shown). Page-controlled names contain both ("Tom & Jerry", "100%"), so
   // double each to display them literally.
-  return (quality ? `${name} • ${quality}` : name)
+  return String(name)
     .replace(/&/g, "&&")
     .replace(/%/g, "%%");
 }
@@ -1082,6 +1082,97 @@ async function resolvedVideoUrls(tabId) {
   return (await resolvedVideoCandidates(tabId)).map((candidate) => candidate.url);
 }
 
+// --- Popup detected-video list -------------------------------------------
+//
+// The toolbar popup asks the worker each time it opens: the MV3 worker may
+// have been suspended since the last look, so nothing is cached in the popup.
+// Entries are bounded here, not in the popup; the popup only renders them.
+
+const POPUP_VIDEO_LIMIT = 8;
+const POPUP_VIDEO_NAME_MAX = 64;
+const POPUP_VIDEO_KIND_MAX = 16;
+const POPUP_VIDEO_QUALITY_MAX = 16;
+
+function boundedPopupText(value, max) {
+  if (typeof value !== "string") return "";
+  return value.replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+/// Callback-compatible (Chrome and Firefox) active-tab lookup for the popup.
+function queryActiveTab() {
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        void chrome.runtime.lastError;
+        resolve(Array.isArray(tabs) && tabs[0] ? tabs[0] : null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/// One tab's resolved candidates as bounded {name, quality, kind, url} rows
+/// for the popup. Read-only: it resolves and prunes state but never adds
+/// detections.
+async function detectedVideoEntries(tabId) {
+  if (!tabScope(tabId)) return [];
+  await restoreVideoFinds(tabId);
+  const candidates = (await resolvedVideoCandidates(tabId)).slice(0, POPUP_VIDEO_LIMIT);
+  if (candidates.length === 0) return [];
+  const finds = videoFinds.get(tabId);
+  const names = uniqueLabels(candidates.map((candidate, index) => videoName(
+    candidate.url,
+    index,
+    finds && finds.title,
+    detectedKindForUrl(finds, candidate.url, candidate.frameId),
+    videoTitleForUrl(finds, candidate.url),
+  )));
+  return candidates.map((candidate, index) => {
+    const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId) || "";
+    const height = videoHeightForUrl(finds, candidate.url);
+    return {
+      name: boundedPopupText(names[index], POPUP_VIDEO_NAME_MAX),
+      quality: height > 0 ? `${height}p`.slice(0, POPUP_VIDEO_QUALITY_MAX) : "",
+      kind: boundedPopupText(kind, POPUP_VIDEO_KIND_MAX),
+      // Keep the URL byte-for-byte so a click can match it again; it is
+      // already bounded by fitsGrabUrl before it reaches the candidate list.
+      url: typeof candidate.url === "string"
+        ? candidate.url.slice(0, MAX_GRAB_URL_BYTES)
+        : "",
+    };
+  }).filter((entry) => entry.name && entry.url);
+}
+
+/// The active tab's popup list, or [] when detection is off or no tab exists.
+async function detectedVideosForActiveTab() {
+  if (!videoUi.detectVideosOn) return [];
+  const tab = await queryActiveTab();
+  const tabId = tab && tab.id;
+  if (!Number.isInteger(tabId) || !tabScope(tabId)) return [];
+  return detectedVideoEntries(tabId);
+}
+
+/// Hand one popup row to the explicit-send path. The popup snapshot can be
+/// stale, so the URL must still be a detection of the current active tab.
+async function sendDetectedVideo(url) {
+  if (typeof url !== "string" || !fitsGrabUrl(url)) return { ok: false };
+  const tab = await queryActiveTab();
+  const tabId = tab && tab.id;
+  if (!Number.isInteger(tabId) || !tabScope(tabId)) return { ok: false };
+  const entry = (await detectedVideoEntries(tabId))
+    .find((candidate) => candidate.url === url);
+  if (!entry) return { ok: false };
+  await explicitSend(url, {
+    tabId,
+    incognito: tab.incognito === true,
+    referer: tab.url,
+    manifestHint: entry.kind === "hls" || entry.kind === "dash" ? entry.kind : undefined,
+    cookieStoreId: tab.cookieStoreId,
+  });
+  return { ok: true };
+}
+
 /// Return a typed manifest hint only when the URL itself does not identify
 /// HLS/DASH. The app verifies the downloaded body against this authenticated
 /// hint, so the extension never treats MIME metadata as proof of a manifest.
@@ -1670,7 +1761,7 @@ async function doRefreshVideoMenu(tabId) {
       safeMenuCreate({
         id: `${VIDEO_ITEM_PREFIX}${idx}`,
         parentId: VIDEO_PARENT_ID,
-        title: menuRowTitle(names[ei], row.quality),
+        title: menuRowTitle(names[ei]),
         contexts,
       });
     }

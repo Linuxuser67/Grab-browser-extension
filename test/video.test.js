@@ -5208,10 +5208,9 @@ describe("videoName", () => {
     assert.equal(bg.videoName("not a url", 0, "", null), "Video 1");
   });
 
-  test("menuRowTitle joins name and quality and escapes %", () => {
-    assert.equal(bg.menuRowTitle("clip.mp4", "1080p"), "clip.mp4 • 1080p");
-    assert.equal(bg.menuRowTitle("clip.mp4", ""), "clip.mp4");
-    assert.equal(bg.menuRowTitle("100%s", ""), "100%%s");
+  test("menuRowTitle returns the name only and escapes %", () => {
+    assert.equal(bg.menuRowTitle("clip.mp4"), "clip.mp4");
+    assert.equal(bg.menuRowTitle("100%s"), "100%%s");
   });
 });
 
@@ -5275,7 +5274,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.ok(items.every((i) => i.parentId === undefined || i.parentId === "grabVideos"));
     assert.ok(ids.has("grabVideos"));
     assert.deepEqual(rowsOf(items).map((i) => i.title), [
-      "clip.mp4 • 1080p",
+      "clip.mp4",
     ]);
     assert.ok(items.every((i) => i.enabled !== false));
   });
@@ -5408,7 +5407,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         const rows = [...created.values()].filter(
           (item) => item.parentId === "grabVideos" && item.type !== "separator",
         );
-        assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
+        assert.deepEqual(rows.map((item) => item.title), ["Clip"]);
         assert.deepEqual(directGets, [], "no direct fetch of the playlist from the extension");
         await click(chrome, rows[0].id);
         assert.deepEqual(sent(chrome), [manifestUrl]);
@@ -5477,7 +5476,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       const rows = [...created.values()].filter(
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
       );
-      assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
+      assert.deepEqual(rows.map((item) => item.title), ["Clip"]);
       assert.deepEqual(directGets, [], "the label never fetches the playlist directly");
     } finally {
       globalThis.fetch = originalFetch;
@@ -5565,8 +5564,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         "one refresh shares a single nonce-bound hello verification across the label lookups",
       );
       assert.deepEqual(rows.map((row) => row.title), [
-        "frame-a • 720p",
-        "frame-b • 720p",
+        "frame-a",
+        "frame-b",
       ]);
     } finally {
       globalThis.fetch = originalFetch;
@@ -5587,7 +5586,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "Shared page title",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((item) => item.title), ["HLS Lecture • 1080p"]);
+    assert.deepEqual(rows.map((item) => item.title), ["HLS Lecture"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), [manifestUrl]);
   });
@@ -5606,7 +5605,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "Shared page title",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((item) => item.title), ["DASH Lecture • 720p"]);
+    assert.deepEqual(rows.map((item) => item.title), ["DASH Lecture"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), [manifestUrl]);
   });
@@ -7218,9 +7217,146 @@ describe("menu row titles", () => {
   test("ampersands and percent signs are escaped so page titles display literally", () => {
     const bg = loadBackground(makeChrome());
     // "&" would otherwise be swallowed as an access-key marker, "%s" replaced.
-    assert.equal(bg.menuRowTitle("Tom & Jerry", ""), "Tom && Jerry");
-    assert.equal(bg.menuRowTitle("100% pure", "720p"), "100%% pure • 720p");
-    assert.equal(bg.menuRowTitle("Q&A: 50%s off", "1080p"), "Q&&A: 50%%s off • 1080p");
+    assert.equal(bg.menuRowTitle("Tom & Jerry"), "Tom && Jerry");
+    assert.equal(bg.menuRowTitle("100% pure"), "100%% pure");
+    assert.equal(bg.menuRowTitle("Q&A: 50%s off"), "Q&&A: 50%%s off");
+  });
+});
+
+describe("popup detected-video list", () => {
+  const seedActiveTab = (chrome, tabId = 4321) => {
+    chrome.tabs.query = (query, cb) =>
+      cb(query && query.active ? [{ id: tabId, url: "https://example.com/watch" }] : []);
+    return tabId;
+  };
+  const reportVideos = (chrome, tabId, videos) =>
+    chrome._listeners["runtime.onMessage"](
+      { type: "grab-videos-detected", videos },
+      {
+        id: chrome.runtime.id,
+        tab: { id: tabId, url: "https://example.com/watch" },
+        frameId: 0,
+      },
+    );
+
+  test("returns bounded name, quality, kind and URL entries for the active tab", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = seedActiveTab(chrome);
+    const url = "https://cdn.example.com/v/clip.mp4";
+    await reportVideos(chrome, tabId, [
+      { src: url, blob: false, height: 720, title: "My Clip" },
+    ]);
+
+    const entries = await bg.detectedVideosForActiveTab();
+    assert.equal(entries.length, 1);
+    assert.deepEqual(Object.keys(entries[0]).sort(), ["kind", "name", "quality", "url"]);
+    assert.equal(entries[0].name, "My Clip");
+    assert.equal(entries[0].quality, "720p");
+    assert.equal(entries[0].url, url);
+  });
+
+  test("caps the popup list at eight entries", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = seedActiveTab(chrome);
+    await reportVideos(
+      chrome,
+      tabId,
+      Array.from({ length: 10 }, (_, index) => ({
+        src: `https://cdn.example.com/v/clip-${index}.mp4`,
+        blob: false,
+        height: 360,
+        title: `Clip ${index}`,
+      })),
+    );
+
+    const entries = await bg.detectedVideosForActiveTab();
+    assert.equal(entries.length, 8);
+    assert.deepEqual(entries.map((entry) => entry.name), [
+      "Clip 0", "Clip 1", "Clip 2", "Clip 3", "Clip 4", "Clip 5", "Clip 6", "Clip 7",
+    ]);
+  });
+
+  test("returns nothing without an active tab or detections", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    chrome.tabs.query = (query, cb) => cb([]);
+    assert.deepEqual(await bg.detectedVideosForActiveTab(), []);
+
+    const tabId = seedActiveTab(chrome);
+    assert.deepEqual(await bg.detectedVideosForActiveTab(), []);
+    assert.ok(tabId >= 0);
+  });
+
+  test("the video-list message answers extension pages only", async () => {
+    const chrome = makeChrome();
+    chrome.runtime.id = "test-extension";
+    chrome.runtime.getURL = (file) => `chrome-extension://test-extension/${file}`;
+    loadBackground(chrome);
+    const tabId = seedActiveTab(chrome);
+    await reportVideos(chrome, tabId, [
+      { src: "https://cdn.example.com/v/clip.mp4", blob: false, height: 480 },
+    ]);
+
+    const listener = chrome._listeners["runtime.onMessage"];    assert.equal(
+      listener({ type: "grab-video-list" }, { id: "another-extension" }, () => {}),
+      false,
+      "messages from a different extension are ignored",
+    );
+    assert.equal(
+      listener(
+        { type: "grab-video-list" },
+        { id: chrome.runtime.id, tab: { id: tabId }, url: "https://example.com/" },
+        () => {},
+      ),
+      false,
+      "content-script senders cannot read the popup video list",
+    );
+
+    const reply = await new Promise((resolve) => {
+      const kept = listener(
+        { type: "grab-video-list" },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL("popup.html") },
+        resolve,
+      );
+      assert.equal(kept, true, "channel stays open for the async answer");
+    });
+    assert.equal(reply.videos.length, 1);
+    assert.equal(reply.videos[0].url, "https://cdn.example.com/v/clip.mp4");
+  });
+
+  test("a popup click hands a detected URL to the explicit-send path", async () => {
+    const chrome = makeChrome();
+    chrome.runtime.id = "test-extension";
+    chrome.runtime.getURL = (file) => `chrome-extension://test-extension/${file}`;
+    loadBackground(chrome);
+    const tabId = seedActiveTab(chrome);
+    const url = "https://cdn.example.com/v/clip.mp4";
+    await reportVideos(chrome, tabId, [{ src: url, blob: false, height: 720 }]);
+
+    const listener = chrome._listeners["runtime.onMessage"];
+    const send = (target) => new Promise((resolve) => {
+      const kept = listener(
+        { type: "grab-send-video", url: target },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL("popup.html") },
+        resolve,
+      );
+      assert.equal(kept, true, "channel stays open for the async answer");
+    });
+
+    assert.deepEqual(await send("https://cdn.example.com/v/other.mp4"), { ok: false });
+    assert.deepEqual(
+      chrome._calls.filter(([name]) => name === "handoff"),
+      [],
+      "a URL outside the active tab's detections is not handed off",
+    );
+
+    assert.deepEqual(await send(url), { ok: true });
+    assert.deepEqual(
+      chrome._calls.filter(([name]) => name === "handoff").map(([, sent]) => sent),
+      [url],
+    );
   });
 });
 

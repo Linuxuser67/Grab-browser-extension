@@ -117,6 +117,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     );
     return true; // Keep the channel open for the async answer.
   }
+  if (msg && msg.type === "grab-video-list") {
+    if (!isExtensionPageSender(sender)) return false;
+    // The popup asks on every open; the worker may have just woken up, so the
+    // list is resolved from restored per-tab state each time.
+    detectedVideosForActiveTab().then(
+      (videos) => sendResponse({ videos }),
+      () => sendResponse({ videos: [] }),
+    );
+    return true; // Keep the channel open for the async answer.
+  }
+  if (msg && msg.type === "grab-send-video") {
+    if (!isExtensionPageSender(sender)) return false;
+    sendDetectedVideo(msg.url).then(
+      (result) => sendResponse(result),
+      () => sendResponse({ ok: false }),
+    );
+    return true; // Keep the channel open for the async answer.
+  }
   return onVideoReport(msg, sender);
 });
 
@@ -152,6 +170,9 @@ if (typeof module !== "undefined" && module.exports) {
     MAX_CAPTIONS_PER_TAB,
     videoName,
     menuRowTitle,
+    detectedVideoEntries,
+    detectedVideosForActiveTab,
+    sendDetectedVideo,
     withWorkerKeepAlive,
     KEEPALIVE_INTERVAL_MS,
     registerSniffer,
