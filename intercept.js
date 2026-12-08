@@ -68,6 +68,11 @@ async function finishClaimedDownload(id) {
 }
 
 async function interceptDownload(item) {
+  // Private downloads are left entirely to the browser: Grab would persist the
+  // URL and referer, and a private cookie store must never be read.
+  if (item.incognito === true || isPrivateCookieStoreId(item.cookieStoreId)) {
+    return;
+  }
   // A clean completion may clear only warnings that predate this attempt.
   // If another interception raises a warning while this one is in flight,
   // its newer revision wins regardless of completion order.
@@ -289,22 +294,35 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (m) decidePending(Number(m[1]));
 });
 
+// When this worker's scripts were evaluated. Only used when the session start
+// marker is missing: a download that began before this worker is unknown.
+// A download that wakes a fresh worker started moments ago; older re-fires
+// belong to a previous session and must not have their browser file removed.
+const STARTUP_GRACE_MS = 30_000;
+
 chrome.downloads.onCreated.addListener(async (item) => {
   const settings = await getSettings();
   if (!settings.interceptDownloads || !(await getPairingCode())) return;
   // Ignore downloads from a previous browser session (Varia pattern):
-  // onCreated can re-fire on startup for old downloads. Missing startTime
-  // or a missing browserStartTime (no startup seen) is treated as new.
+  // onCreated can re-fire on startup for old downloads. A missing marker is
+  // unknown, not "new": an old download re-fired on wake must not have its
+  // completed browser file removed. A download that woke this worker also
+  // predates it, so the rare missing-marker case fails safe (browser keeps it).
   if (item.startTime) {
-    const { browserStartTime } = await chrome.storage.session.get(
+    const startedAt = new Date(item.startTime).getTime();
+    let { browserStartTime } = await chrome.storage.session.get(
       "browserStartTime",
     );
-    if (
-      browserStartTime !== undefined &&
-      new Date(item.startTime).getTime() < browserStartTime
-    ) {
-      return;
+    if (!Number.isFinite(browserStartTime)) {
+      // The marker is written on startup/install, but a download can wake a
+      // fresh worker first. Seed it now and allow a startup grace so this
+      // download is handled once, while re-fired downloads from an earlier
+      // session (much older than the grace) are still skipped.
+      browserStartTime = Date.now();
+      await chrome.storage.session.set({ browserStartTime });
     }
+    const cutoff = browserStartTime - STARTUP_GRACE_MS;
+    if (Number.isFinite(startedAt) && startedAt < cutoff) return;
   }
   // Extension installs/updates must never be intercepted.
   if (item.mime === "application/x-chrome-extension") return;
