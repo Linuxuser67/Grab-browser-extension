@@ -457,6 +457,30 @@ const CAPTION_FORMAT_BY_CONTENT_TYPE = new Map([
   ["application/x-subrip", "srt"],
 ]);
 
+/// Caption tracks are forwarded only when they share the source page's
+/// origin (or the stream's, when no page referer is known): a page must not
+/// steer Grab's authenticated caption fetch at an unrelated host.
+function captionSharesSourceOrigin(captionUrl, streamUrl, referer) {
+  // Without a source page origin there is nothing to compare against; the
+  // stream host is not a reliable anchor (captions often live on another CDN).
+  if (!referer) return true;
+  let caption;
+  let anchor;
+  try {
+    caption = new URL(captionUrl);
+    anchor = new URL(referer);
+  } catch {
+    return false;
+  }
+  // Same origin, or a subdomain of the source host (caption CDNs are often
+  // served as a subdomain); anything unrelated is dropped.
+  return (
+    caption.origin === anchor.origin ||
+    caption.hostname === anchor.hostname ||
+    caption.hostname.endsWith(`.${anchor.hostname}`)
+  );
+}
+
 function normalizeCaptionCandidates(raw) {
   if (!Array.isArray(raw)) return [];
   const captions = [];
@@ -809,7 +833,11 @@ async function postToGrab(url, ctx = {}) {
           }
         : {}),
     };
-    const captions = secret ? normalizeCaptionCandidates(ctx.captions) : [];
+    const captions = secret
+      ? normalizeCaptionCandidates(ctx.captions).filter((caption) =>
+          captionSharesSourceOrigin(caption.url, url, ctx.referer),
+        )
+      : [];
     // Preserve high-value cookies within the payload budget; don't drop the jar
     // as the first fallback. The builder signs the exact body it returns.
     let request = await buildSignedRequest(
