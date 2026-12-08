@@ -136,9 +136,22 @@ function createFakeElementClass() {
   };
 }
 
+function createFakeDocument() {
+  const attributes = new Map();
+  return {
+    observers: [],
+    attributes,
+    documentElement: {
+      setAttribute(name, value) { attributes.set(name, String(value)); },
+      getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; },
+      removeAttribute(name) { attributes.delete(name); },
+    },
+  };
+}
+
 function createPage() {
   const listeners = new Map();
-  const document = { observers: [] };
+  const document = createFakeDocument();
   const dispatchMessage = (data, ports, isTrusted) => {
     let stopped = false;
     const event = {
@@ -189,6 +202,75 @@ function createPage() {
     clearTimeout,
   };
   return page;
+}
+
+// Models two content-script worlds: separate JS globals, one shared DOM and
+// one shared window event target. Expando properties must not cross worlds.
+function createWorldPair() {
+  const document = createFakeDocument();
+  const listeners = new Map();
+  const Element = createFakeElementClass();
+  let currentWorld = null;
+
+  const dispatchMessage = (data, ports, isTrusted) => {
+    let stopped = false;
+    const event = {
+      data,
+      ports,
+      isTrusted,
+      // Each world sees its own window proxy as the event source.
+      get source() { return currentWorld; },
+      stopImmediatePropagation() { stopped = true; },
+    };
+    const entries = [...(listeners.get("message") || [])]
+      .sort((left, right) => Number(right.capture) - Number(left.capture));
+    for (const entry of entries) {
+      if (stopped) break;
+      currentWorld = entry.world;
+      entry.listener(event);
+    }
+    currentWorld = null;
+  };
+
+  const createWorld = () => ({
+    location: { href: "https://player.example/watch" },
+    Element,
+    ShadowRoot: FakeShadowRoot,
+    MutationObserver: FakeMutationObserver,
+    MessageChannel: FakeMessageChannel,
+    MessagePort: FakeMessagePort,
+    crypto: {
+      getRandomValues(bytes) {
+        bytes.forEach((_value, index) => { bytes[index] = index + 1; });
+        return bytes;
+      },
+    },
+    document,
+    addEventListener(type, listener, options = false) {
+      const entries = listeners.get(type) || [];
+      entries.push({
+        listener,
+        capture: options === true || Boolean(options && options.capture),
+        world: this,
+      });
+      listeners.set(type, entries);
+    },
+    removeEventListener(type, listener) {
+      listeners.set(type, (listeners.get(type) || []).filter((entry) => entry.listener !== listener));
+    },
+    postMessage(data, _targetOrigin, transfer = []) {
+      dispatchMessage(data, Array.isArray(transfer) ? transfer : [], true);
+    },
+    dispatchSyntheticMessage(data, ports = []) {
+      dispatchMessage(data, ports, false);
+    },
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+  });
+
+  return { document, createWorld };
 }
 
 function makeVideo(source, overrides = {}) {
@@ -330,6 +412,45 @@ describe("closed Shadow DOM observer", () => {
       FakeMessagePort.prototype.postMessage = nativePortPostMessage;
       FakeMessagePort.prototype.start = nativePortStart;
     }
+  });
+
+  test("separate MAIN and isolated worlds share only the DOM readiness signal", async () => {
+    const { document, createWorld } = createWorldPair();
+    const mainWorld = createWorld();
+    const isolatedWorld = createWorld();
+    const reports = [];
+
+    assert.equal(installClosedShadowVideoSniffer(mainWorld), true);
+    assert.equal(
+      document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
+      "1",
+      "MAIN announces readiness through the shared DOM",
+    );
+    assert.equal(
+      isolatedWorld.__grabClosedShadowVideoSnifferV1,
+      undefined,
+      "the isolated world cannot see MAIN-world expando properties",
+    );
+
+    const bridge = installClosedShadowVideoBridge(isolatedWorld, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    const root = new mainWorld.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/cross-world.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+
+    const report = await waitForReport(reports, (message) =>
+      message.videos.some((entry) => entry.src === video.src)
+    );
+    assert.equal(report.videos[0].src, video.src);
   });
 
   test("a stronger ambiguous lifecycle event owns its reported timestamp", async () => {
@@ -523,7 +644,7 @@ describe("closed Shadow DOM observer", () => {
     );
   });
 
-  test("synthetic enable, disable and snapshot events are ignored", async () => {
+  test("dispatchEvent-style synthetic enable, disable and snapshot events are ignored", async () => {
     const page = createPage();
     const reports = [];
     installClosedShadowVideoSniffer(page);
