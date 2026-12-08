@@ -5,6 +5,7 @@
 bindSettingsForm(document);
 
 const pairingEl = document.getElementById("pairingCode");
+const pairingRevealEl = document.getElementById("togglePairingVisibility");
 const pairingBtn = document.getElementById("savePairing");
 const pairingStatusEl = document.getElementById("pairingStatus");
 const forwardCookiesEl = document.getElementById("forwardCookies");
@@ -203,6 +204,19 @@ pairingEl.addEventListener("input", () => {
   invalidatePairingStatus();
   pairingEl.removeAttribute("aria-invalid");
   showPairingStatus("Unsaved changes — save to verify or unpair.");
+});
+
+// The pairing code is a long-lived secret: keep it masked unless the user
+// explicitly asks to see it.
+let pairingVisible = false;
+pairingRevealEl.addEventListener("click", () => {
+  pairingVisible = !pairingVisible;
+  pairingEl.type = pairingVisible ? "text" : "password";
+  pairingRevealEl.setAttribute(
+    "aria-label",
+    pairingVisible ? "Hide pairing code" : "Show pairing code",
+  );
+  pairingRevealEl.textContent = pairingVisible ? "Hide" : "Show";
 });
 
 pairingBtn.addEventListener("click", savePairing);
