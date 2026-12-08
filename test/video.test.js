@@ -1493,7 +1493,6 @@ describe("per-video menu candidates", () => {
 
   test("ambiguous multi-video timing produces no blob candidate", async () => {
     const first = "https://cdn.example.com/first/master.m3u8";
-    const second = "https://cdn.example.com/second/master.m3u8";
     const findings = makeFinds(
       [
         {
@@ -1505,8 +1504,8 @@ describe("per-video menu candidates", () => {
           elementId: 2, loadStartedAt: 1000,
         },
       ],
-      [first, second],
-      new Map([[pathKey(first), 900], [pathKey(second), 950]]),
+      [first],
+      new Map([[pathKey(first), 900]]),
     );
 
     assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), []);
@@ -2701,47 +2700,6 @@ describe("detection wiring", () => {
         ([n, url]) => n === "handoff" && url === "https://cdn.example.com/v/clip.mp4"
       )
     );
-  });
-
-  test("a sole sniffed manifest survives a multi-video report it cannot be attributed to", async () => {
-    const chrome = makeChrome();
-    loadBackground(chrome);
-    const L = chrome._listeners;
-    const tabId = 194;
-    const manifest = "https://clips.kick.com/clips/01/clip_abc/playlist.m3u8";
-
-    await L["tabs.onActivated"]({ tabId });
-    await L["webRequest.onResponseStarted"]({
-      tabId,
-      frameId: 0,
-      url: manifest,
-      responseHeaders: [{ name: "content-type", value: "application/octet-stream" }],
-    });
-    await tick();
-    const menuEntries = () =>
-      chrome._calls.filter(([n, id]) => n === "menus.create" && id === "grabVideo:0").length;
-    assert.equal(menuEntries(), 1, "the sniffed manifest is initially in the menu");
-
-    // Two blob players, one without load timing: attribution must give up.
-    await L["runtime.onMessage"](
-      {
-        type: "grab-videos-detected",
-        videos: [
-          { src: null, blob: true, blobUrl: "blob:https://kick.com/a", elementId: 1, loadStartedAt: 1000 },
-          { src: null, blob: true, blobUrl: "blob:https://kick.com/b", elementId: 2 },
-        ],
-      },
-      { tab: { id: tabId, url: "https://kick.com/someone/clips/clip_1" }, frameId: 0 },
-    );
-    await tick();
-
-    // Switching away and back rebuilds the menu from the stored finds.
-    await L["tabs.onActivated"]({ tabId: tabId + 1 });
-    await tick();
-    await L["tabs.onActivated"]({ tabId });
-    await tick();
-
-    assert.equal(menuEntries(), 2, "the sole sniffed manifest is offered again after the report");
   });
 
   test("reports from two frames merge instead of overwriting", async () => {

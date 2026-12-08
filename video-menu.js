@@ -1046,10 +1046,6 @@ async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
     );
     if (uniqueMedia.length === 1) urls.push(uniqueMedia[0].url);
   }
-  // A multi-player report without usable element identity or load timing
-  // attributes nothing. Keep the same single-manifest rule the no-video path
-  // uses instead of silently hiding the stream that was visible before.
-  if (urls.length === 0 && manifests.length === 1) return manifests;
   return urls;
 }
 
