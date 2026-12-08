@@ -1901,7 +1901,9 @@ function compactVideoObservations(snapshot, finds) {
       for (const [url, origin] of origins) {
         if (!validSniffedOrigin(origin)) continue;
         const record = find(frameId, videoUrlIdentityKey(url, finds, frameId));
-        if (record) record[7] = origin;
+        // Exact URL only: a rekeyed sibling with the same identity must not
+        // inherit this origin.
+        if (record && record[0] === url) record[7] = origin;
       }
     }
   }
