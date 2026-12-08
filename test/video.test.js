@@ -6966,6 +6966,74 @@ describe("HLS master playlist filtering", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  test("a restored subframe keeps its requester origin for local playlist inspection", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
+    const bg = loadBackground(chrome);
+    const tabId = 944;
+    const url = "http://192.168.1.20:9999/restored/master.m3u8";
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId: 3,
+      url,
+      documentUrl: "http://192.168.1.20/player",
+      timeStamp: Date.now(),
+      responseHeaders: [
+        { name: "content-type", value: "application/vnd.apple.mpegurl" },
+      ],
+    });
+    await bg._flushVideoFindsPersistence(tabId);
+
+    const restarted = loadBackground(makeChrome({ session: chrome._session }));
+    await restarted._restoreVideoFinds(tabId);
+    const finds = restarted._videoFinds.get(tabId);
+    assert.ok(finds, "the snapshot is restored");
+
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    globalThis.fetch = async (value) => {
+      requests.push(String(value));
+      return { ok: true, text: async () => "#EXTM3U\n#EXT-X-TARGETDURATION:6\n" };
+    };
+    try {
+      await restarted.preferMasterPlaylists(
+        [url], "http://192.168.1.20/watch", [url], undefined, finds, 3,
+      );
+      assert.deepEqual(requests, [url], "the frame's own private origin authorizes the fetch");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("restore drops malformed requester origins", async () => {
+    const chrome = makeChrome();
+    const tabId = 945;
+    const validUrl = "http://192.168.1.20:9999/valid/master.m3u8";
+    const oversizedOrigin = "http://192.168.1.20/" + "a".repeat(3000);
+    chrome._session.set(`videoFinds:v2:${tabId}`, {
+      version: 3,
+      frames: [],
+      observations: [[3, [
+        [validUrl, 1, "hls", null, null, null, 0, "http://192.168.1.20"],
+        ["http://192.168.1.20:9999/bad/master.m3u8", 1, "hls", null, null, null, 0, "not-an-origin"],
+        ["http://192.168.1.20:9999/js/master.m3u8", 1, "hls", null, null, null, 0, "javascript:alert(1)"],
+        ["http://192.168.1.20:9999/path/master.m3u8", 1, "hls", null, null, null, 0, "http://192.168.1.20/player"],
+        ["http://192.168.1.20:9999/huge/master.m3u8", 1, "hls", null, null, null, 0, oversizedOrigin],
+      ]]],
+      captions: [],
+      sniffSequence: 0,
+      retiredFrames: [],
+      rotatingQueryParams: [],
+      title: "",
+      savedAt: Date.now(),
+    });
+
+    const bg = loadBackground(chrome);
+    await bg._restoreVideoFinds(tabId);
+    const origins = bg._videoFinds.get(tabId).sniffedUrlOriginsByFrame;
+    assert.deepEqual([...origins.get(3)], [[validUrl, "http://192.168.1.20"]]);
+  });
 });
 
 describe("opt-in video access", () => {

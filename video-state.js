@@ -733,6 +733,7 @@ function hasFrameUrlIdentity(urls, identityKey, identityForUrl) {
 const FRAME_MAP_KEYS = Object.freeze([
   "frames",
   "sniffedByFrame",
+  "sniffedUrlOriginsByFrame",
   "mediaByFrame",
   "wholeMediaByFrame",
   "mediaSizesByFrame",
@@ -1449,6 +1450,16 @@ function validVideoSourceUrl(value) {
   return typeof value === "string" && fitsGrabUrl(value) && parseHttpUrl(value) !== null;
 }
 
+/// A requester origin saved with a sniffed playlist is untrusted: accept only
+/// a canonical HTTP(S) origin within the URL byte bound.
+function validSniffedOrigin(value) {
+  if (typeof value !== "string" || !value || value.length > MAX_GRAB_URL_BYTES) {
+    return false;
+  }
+  const parsed = parseHttpUrl(value);
+  return parsed !== null && parsed.origin === value;
+}
+
 /// A blob URL is retained only as a short-lived element identity for matching
 /// context-menu clicks. It is never included in a handoff to Grab.
 function normalizeVideoReport(rawVideos) {
@@ -1882,6 +1893,19 @@ function compactVideoObservations(snapshot, finds) {
     Number.isSafeInteger(value) &&
     value >= MIN_WHOLE_VIDEO_MEDIA_BYTES);
 
+  // A requester origin rides on its URL's observation record: the snapshot size
+  // eviction then drops the origin together with the URL it authorizes.
+  if (finds.sniffedUrlOriginsByFrame instanceof Map) {
+    for (const [frameId, origins] of finds.sniffedUrlOriginsByFrame) {
+      if (!(origins instanceof Map)) continue;
+      for (const [url, origin] of origins) {
+        if (!validSniffedOrigin(origin)) continue;
+        const record = find(frameId, videoUrlIdentityKey(url, finds, frameId));
+        if (record) record[7] = origin;
+      }
+    }
+  }
+
   const observations = [];
   for (const [frameId, records] of byFrame) {
     const out = [...records.values()].filter((record) => record[1] !== 0);
@@ -2152,6 +2176,7 @@ function expandCompactVideoSnapshot(saved) {
   const sequences = new Map();
   const times = new Map();
   const firstSeen = new Map();
+  const origins = new Map();
   const seenFrames = new Set();
   let remainingSniffed = MAX_VIDEO_ITEMS;
   let remainingMedia = MAX_VIDEO_FRAMES * MAX_MEDIA_SNIFFS_PER_FRAME;
@@ -2180,7 +2205,7 @@ function expandCompactVideoSnapshot(saved) {
 
     for (const entry of pair[1].slice(0, MAX_SNIFFS_PER_FRAME)) {
       if (
-        !Array.isArray(entry) || entry.length !== 7 ||
+        !Array.isArray(entry) || (entry.length !== 7 && entry.length !== 8) ||
         typeof entry[0] !== "string" || !fitsGrabUrl(entry[0]) ||
         !Number.isInteger(entry[1]) || entry[1] <= 0 || entry[1] > 7
       ) continue;
@@ -2194,6 +2219,10 @@ function expandCompactVideoSnapshot(saved) {
           setFrame(sniffed, frameId).push(url);
           remainingSniffed -= 1;
           frameSniffed += 1;
+          // The origin is validated again on restore, together with its URL.
+          if (validSniffedOrigin(entry[7])) {
+            setFrame(origins, frameId).push([url, entry[7]]);
+          }
         }
       }
       if (flags & 2) {
@@ -2245,6 +2274,7 @@ function expandCompactVideoSnapshot(saved) {
   expanded.sniffSequences = toPairs(sequences);
   expanded.sniffTimes = toPairs(times);
   expanded.sniffFirstSeen = toPairs(firstSeen);
+  expanded.sniffedUrlOrigins = toPairs(origins);
   return expanded;
 }
 
@@ -2392,6 +2422,26 @@ function restoreSniffMaps(saved) {
     return urls.length ? urls : null;
   });
 
+  // Origins are persisted beside their playlist URL. Restore only canonical
+  // HTTP(S) origins for URLs that survived the sniffed-URL restore; anything
+  // else is dropped, leaving the requester unknown and the fetch refused.
+  const sniffedUrlOriginsByFrame = restoreFrameMap(saved, "sniffedUrlOrigins", (frameId, entries) => {
+    const available = new Set(sniffedByFrame.get(frameId) || []);
+    const origins = new Map();
+    for (const entry of entries.slice(0, MAX_MANIFESTS_PER_FRAME)) {
+      if (origins.size >= MAX_MANIFESTS_PER_FRAME) break;
+      if (
+        !Array.isArray(entry) ||
+        entry.length !== 2 ||
+        typeof entry[0] !== "string" ||
+        !available.has(entry[0]) ||
+        !validSniffedOrigin(entry[1])
+      ) continue;
+      origins.set(entry[0], entry[1]);
+    }
+    return origins.size ? origins : null;
+  });
+
   let remainingKinds = MAX_VIDEO_KIND_ENTRIES;
   const kindsByFrame = restoreFrameMap(saved, "kindsFrames", (frameId, entries) => {
     const kinds = restoreKeyedValues(
@@ -2450,6 +2500,7 @@ function restoreSniffMaps(saved) {
 
   return {
     sniffedByFrame,
+    sniffedUrlOriginsByFrame,
     kindsByFrame,
     mediaByFrame,
     wholeMediaByFrame,

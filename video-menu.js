@@ -1528,10 +1528,15 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   if (firstSeen.size === 0) f.sniffFirstSeenByFrame.delete(sourceFrame);
   if (kinds.size === 0) f.kindsByFrame.delete(sourceFrame);
   pruneUntrackedFrameActivity(f);
+  // Origins are keyed by the exact URL they authorize; drop entries whose URL
+  // is no longer a retained manifest so the frame map cannot outlive it.
   if (f.sniffedUrlOriginsByFrame instanceof Map) {
-    const tracked = trackedFrameIds(f);
-    for (const frameId of f.sniffedUrlOriginsByFrame.keys()) {
-      if (!tracked.has(frameId)) f.sniffedUrlOriginsByFrame.delete(frameId);
+    for (const [frameId, origins] of f.sniffedUrlOriginsByFrame) {
+      const manifests = new Set(f.sniffedByFrame.get(frameId) || []);
+      for (const sniffedUrl of origins.keys()) {
+        if (!manifests.has(sniffedUrl)) origins.delete(sniffedUrl);
+      }
+      if (origins.size === 0) f.sniffedUrlOriginsByFrame.delete(frameId);
     }
   }
   return changed;
