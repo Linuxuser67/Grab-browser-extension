@@ -212,7 +212,6 @@ let pairingVisible = false;
 pairingRevealEl.addEventListener("click", () => {
   pairingVisible = !pairingVisible;
   pairingEl.type = pairingVisible ? "text" : "password";
-  pairingRevealEl.setAttribute("aria-pressed", String(pairingVisible));
   pairingRevealEl.setAttribute(
     "aria-label",
     pairingVisible ? "Hide pairing code" : "Show pairing code",

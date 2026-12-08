@@ -473,7 +473,7 @@ test("the pairing code markup is masked with an accessible reveal toggle", () =>
   const toggle = optionsHtml.match(/<button[^>]*id="togglePairingVisibility"[^>]*>/s);
   assert.ok(toggle, "reveal toggle is missing");
   assert.match(toggle[0], /aria-controls="pairingCode"/);
-  assert.match(toggle[0], /aria-pressed="false"/);
+  assert.doesNotMatch(toggle[0], /aria-pressed/);
   assert.match(toggle[0], /aria-label="Show pairing code"/);
 });
 
@@ -485,13 +485,11 @@ test("the reveal toggle unmasks and re-masks the pairing code", () => {
 
   reveal.listeners.get("click")();
   assert.equal(codeInput.type, "text");
-  assert.equal(reveal.attributes.get("aria-pressed"), "true");
   assert.equal(reveal.attributes.get("aria-label"), "Hide pairing code");
   assert.equal(reveal.textContent, "Hide");
 
   reveal.listeners.get("click")();
   assert.equal(codeInput.type, "password");
-  assert.equal(reveal.attributes.get("aria-pressed"), "false");
   assert.equal(reveal.attributes.get("aria-label"), "Show pairing code");
   assert.equal(reveal.textContent, "Show");
 });
