@@ -922,7 +922,7 @@
 
     target.addEventListener("message", onClosedShadowConnectRequest, true);
     target.addEventListener("message", (event) => {
-      if (event.source !== target || !event.data ||
+      if (event.isTrusted !== true || event.source !== target || !event.data ||
           event.data.channel !== CHANNEL) return;
       if (event.data.type === "closed-shadow-snapshot-request") {
         reportSnapshot(true);

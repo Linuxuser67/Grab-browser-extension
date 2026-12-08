@@ -7,6 +7,7 @@
 
   const CHANNEL = "grab-video-response-sniffer-v1";
   const CLOSED_SHADOW_BRIDGE_KEY = "__grabClosedShadowVideoBridge";
+  const CLOSED_SHADOW_MAIN_FLAG = "__grabClosedShadowVideoSnifferV1";
   const ALLOWED_KINDS = new Set(["hls", "dash"]);
 
   function installClosedShadowVideoBridge(target) {
@@ -51,6 +52,7 @@
 
     function onPortTransfer(event) {
       if (
+        event.isTrusted !== true ||
         event.source !== target ||
         !event.data ||
         event.data.channel !== CHANNEL ||
@@ -91,6 +93,10 @@
 
     function requestPort() {
       if (disposed || port) return;
+      // The MAIN-world observer is the only suppressor of this handshake.
+      // Without it the page can read requestId and answer with its own port,
+      // so never expose the request until that observer is installed.
+      if (target[CLOSED_SHADOW_MAIN_FLAG] !== true) return;
       try {
         target.postMessage({
           channel: CHANNEL,

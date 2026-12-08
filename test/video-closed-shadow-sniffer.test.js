@@ -139,6 +139,22 @@ function createFakeElementClass() {
 function createPage() {
   const listeners = new Map();
   const document = { observers: [] };
+  const dispatchMessage = (data, ports, isTrusted) => {
+    let stopped = false;
+    const event = {
+      source: page,
+      data,
+      ports,
+      isTrusted,
+      stopImmediatePropagation() { stopped = true; },
+    };
+    const entries = [...(listeners.get("message") || [])]
+      .sort((left, right) => Number(right.capture) - Number(left.capture));
+    for (const entry of entries) {
+      if (stopped) break;
+      entry.listener(event);
+    }
+  };
   const page = {
     location: { href: "https://player.example/watch" },
     Element: createFakeElementClass(),
@@ -162,19 +178,10 @@ function createPage() {
       listeners.set(type, (listeners.get(type) || []).filter((entry) => entry.listener !== listener));
     },
     postMessage(data, _targetOrigin, transfer = []) {
-      let stopped = false;
-      const event = {
-        source: page,
-        data,
-        ports: Array.isArray(transfer) ? transfer : [],
-        stopImmediatePropagation() { stopped = true; },
-      };
-      const entries = [...(listeners.get("message") || [])]
-        .sort((left, right) => Number(right.capture) - Number(left.capture));
-      for (const entry of entries) {
-        if (stopped) break;
-        entry.listener(event);
-      }
+      dispatchMessage(data, Array.isArray(transfer) ? transfer : [], true);
+    },
+    dispatchSyntheticMessage(data, ports = []) {
+      dispatchMessage(data, ports, false);
     },
     setInterval,
     clearInterval,
@@ -409,6 +416,138 @@ describe("closed Shadow DOM observer", () => {
     }
   });
 
+
+  test("a page-supplied port cannot impersonate the closed-shadow observer", async () => {
+    const page = createPage();
+    const reports = [];
+    const exposedRequests = [];
+    page.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request") return;
+      exposedRequests.push(event.data.requestId);
+      const channel = new page.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/forged.mp4",
+            blob: false,
+            elementId: 900_000_001,
+          }],
+        });
+      });
+      page.postMessage(
+        { channel: CHANNEL, type: "closed-shadow-port", requestId: event.data.requestId },
+        "*",
+        [channel.port2],
+      );
+    });
+
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(
+      exposedRequests,
+      [],
+      "the handshake request never reaches the page without the MAIN-world observer",
+    );
+    assert.deepEqual(
+      reports,
+      [],
+      "page-controlled port messages are never published as closed-shadow reports",
+    );
+  });
+
+  test("a synthetic port-transfer event cannot replace the MAIN-world channel", async () => {
+    const page = createPage();
+    const reports = [];
+    let requestId = null;
+    // Registered before MAIN so it can observe the handshake request, then
+    // answer it with a page-owned port through a synthetic event.
+    page.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request" || requestId !== null) return;
+      requestId = event.data.requestId;
+      const channel = new page.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/synthetic.mp4",
+            blob: false,
+            elementId: 900_000_002,
+          }],
+        });
+      });
+      page.dispatchSyntheticMessage(
+        { channel: CHANNEL, type: "closed-shadow-port", requestId },
+        [channel.port2],
+      );
+    }, true);
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+    assert.notEqual(requestId, null, "the test observed the handshake request");
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/real-closed-root.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    const report = await waitForReport(reports, (message) =>
+      message.videos.some((entry) => entry.src === video.src)
+    );
+    assert.equal(report.videos[0].src, video.src);
+    assert.ok(
+      reports.every((message) =>
+        message.videos.every((entry) => !entry.src.startsWith("https://attacker.example/"))
+      ),
+      "the page-owned port is never used for closed-shadow reports",
+    );
+  });
+
+  test("synthetic enable, disable and snapshot events are ignored", async () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+    const hookedAttachShadow = page.Element.prototype.attachShadow;
+
+    page.dispatchSyntheticMessage({ channel: CHANNEL, type: "disable" });
+    assert.strictEqual(
+      page.Element.prototype.attachShadow,
+      hookedAttachShadow,
+      "a synthetic disable event cannot restore the native hook",
+    );
+
+    const before = reports.length;
+    page.dispatchSyntheticMessage({ channel: CHANNEL, type: "closed-shadow-snapshot-request" });
+    assert.equal(reports.length, before, "a synthetic snapshot request is ignored");
+
+    page.dispatchSyntheticMessage({ channel: CHANNEL, type: "enable" });
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/still-active.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    assert.equal((await waitForReport(reports, (next) => next.videos.length === 1)).videos[0].src, video.src);
+  });
 
   test("closed-root hook preserves the native attachShadow function surface", () => {
     const page = createPage();
