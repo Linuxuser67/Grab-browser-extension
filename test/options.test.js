@@ -457,3 +457,41 @@ test("automatic interception explains that pairing is required", () => {
   assert.ok(optionsHtml.includes("Automatic interception requires pairing with Grab; while"));
   assert.ok(optionsHtml.includes("unpaired, downloads stay in the browser."));
 });
+
+test("the pairing code markup is masked with an accessible reveal toggle", () => {
+  const optionsHtml = fs.readFileSync(
+    path.join(__dirname, "..", "options.html"),
+    "utf8",
+  );
+  const input = optionsHtml.match(/<input[^>]*id="pairingCode"[^>]*>/s);
+  assert.ok(input, "pairing code input is missing");
+  assert.match(input[0], /type="password"/);
+  assert.doesNotMatch(input[0], /type="text"/);
+  assert.match(input[0], /autocomplete="off"/);
+  assert.match(input[0], /spellcheck="false"/);
+
+  const toggle = optionsHtml.match(/<button[^>]*id="togglePairingVisibility"[^>]*>/s);
+  assert.ok(toggle, "reveal toggle is missing");
+  assert.match(toggle[0], /aria-controls="pairingCode"/);
+  assert.match(toggle[0], /aria-pressed="false"/);
+  assert.match(toggle[0], /aria-label="Show pairing code"/);
+});
+
+test("the reveal toggle unmasks and re-masks the pairing code", () => {
+  const ui = makeOptions();
+  const codeInput = ui.elements.get("pairingCode");
+  const reveal = ui.elements.get("togglePairingVisibility");
+  assert.ok(reveal.listeners.has("click"), "the reveal toggle is not wired");
+
+  reveal.listeners.get("click")();
+  assert.equal(codeInput.type, "text");
+  assert.equal(reveal.attributes.get("aria-pressed"), "true");
+  assert.equal(reveal.attributes.get("aria-label"), "Hide pairing code");
+  assert.equal(reveal.textContent, "Hide");
+
+  reveal.listeners.get("click")();
+  assert.equal(codeInput.type, "password");
+  assert.equal(reveal.attributes.get("aria-pressed"), "false");
+  assert.equal(reveal.attributes.get("aria-label"), "Show pairing code");
+  assert.equal(reveal.textContent, "Show");
+});
