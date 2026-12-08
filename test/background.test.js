@@ -3104,7 +3104,10 @@ describe("HTTP handoff to Grab", () => {
       mockPairedGrab();
       await bg.handOff(
         "https://example.com/f.zip",
-        { cookieStoreId: "firefox-private" },
+        {
+          cookieStoreId: "firefox-private",
+          referer: "https://example.com/private-page",
+        },
         [0, 0]
       );
       assert.equal(reads, 0, "the private cookie store is never queried");
@@ -3219,9 +3222,22 @@ describe("HTTP handoff to Grab", () => {
       assert.equal(getAllCalls.length, 0, "private cookie stores must not be read at all");
       assert.equal(chrome._calls.some(([name]) => name === "cancel"), false);
       assert.equal(chrome._calls.some(([name]) => name === "removeFile"), false);
+
+      // Firefox marks the private context by store id, not the incognito flag.
+      const firefoxPrivate = {
+        ...item,
+        id: 100,
+        url: "https://example.com/private.iso",
+        incognito: false,
+        cookieStoreId: "firefox-private",
+        referer: "https://example.com/private-page",
+      };
+      chrome._downloads.set(100, { ...firefoxPrivate, state: "in_progress" });
+      await chrome._listeners["downloads.onCreated"](firefoxPrivate);
+      assert.equal(posts().length, 0, "a Firefox private download is never POSTed");
+      assert.equal(getAllCalls.length, 0, "its cookie store must not be read");
     } finally {
       chrome.cookies.getAll = origGetAll;
-      delete chrome.cookies.getAllCookieStores;
     }
   });
 
@@ -3547,6 +3563,25 @@ describe("HTTP handoff to Grab", () => {
     };
     assert.equal(await bg.handOff("https://example.com/f.zip"), false);
     assert.equal(posts().length, 0, "the old challenge is rejected before any POST");
+  });
+
+  test("a Hello challenge from the future is rejected too", async () => {
+    await pair();
+    fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        const hello = createStatelessHello(
+          SECRET,
+          opts.headers["X-Grab-Client-Nonce"],
+          Date.now() + 10 * 60 * 1000,
+        );
+        return { status: 200, ok: true, json: async () => hello };
+      }
+      throw new Error("a future challenge must not authorize a POST");
+    };
+    assert.equal(await bg.handOff("https://example.com/f.zip"), false);
+    assert.equal(posts().length, 0, "the future challenge is rejected before any POST");
   });
 
   test("a /hello without a usable answer is a failure with no POST", async () => {
@@ -4394,6 +4429,36 @@ describe("interception across worker restarts and fast downloads", () => {
       typeof chrome._session.get("browserStartTime"),
       "number",
       "a fresh install/update must not leave the marker unknown"
+    );
+  });
+
+  test("a download that wakes a fresh worker is intercepted and seeds the marker", async () => {
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    loadBackground(chrome);
+    // No runtime.onStartup in this session: the marker is unknown.
+    const fresh = {
+      id: 7,
+      url: "https://example.com/fresh.iso",
+      finalUrl: "https://example.com/fresh.iso",
+      filename: "/home/user/Downloads/fresh.iso",
+      fileSize: 10,
+      state: "in_progress",
+      startTime: new Date(Date.now() - 5_000).toISOString(),
+    };
+    await chrome._listeners["downloads.onCreated"](fresh);
+    assert.equal(
+      typeof chrome._session.get("browserStartTime"),
+      "number",
+      "the marker is seeded on the first observed download"
+    );
+    assert.ok(
+      chrome._calls.some(
+        ([name, url]) => name === "handoff" && url === "https://example.com/fresh.iso"
+      ),
+      "the waking download is handled once"
     );
   });
 

@@ -296,7 +296,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 // When this worker's scripts were evaluated. Only used when the session start
 // marker is missing: a download that began before this worker is unknown.
-const WORKER_START_TIME = Date.now();
+// A download that wakes a fresh worker started moments ago; older re-fires
+// belong to a previous session and must not have their browser file removed.
+const STARTUP_GRACE_MS = 30_000;
 
 chrome.downloads.onCreated.addListener(async (item) => {
   const settings = await getSettings();
@@ -308,11 +310,18 @@ chrome.downloads.onCreated.addListener(async (item) => {
   // predates it, so the rare missing-marker case fails safe (browser keeps it).
   if (item.startTime) {
     const startedAt = new Date(item.startTime).getTime();
-    const { browserStartTime } = await chrome.storage.session.get(
+    let { browserStartTime } = await chrome.storage.session.get(
       "browserStartTime",
     );
-    const cutoff =
-      browserStartTime !== undefined ? browserStartTime : WORKER_START_TIME;
+    if (!Number.isFinite(browserStartTime)) {
+      // The marker is written on startup/install, but a download can wake a
+      // fresh worker first. Seed it now and allow a startup grace so this
+      // download is handled once, while re-fired downloads from an earlier
+      // session (much older than the grace) are still skipped.
+      browserStartTime = Date.now();
+      await chrome.storage.session.set({ browserStartTime });
+    }
+    const cutoff = browserStartTime - STARTUP_GRACE_MS;
     if (Number.isFinite(startedAt) && startedAt < cutoff) return;
   }
   // Extension installs/updates must never be intercepted.

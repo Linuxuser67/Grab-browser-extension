@@ -641,7 +641,11 @@ async function resolveStoreId(ctx) {
       return null;
     }
     if (tab && tab.cookieStoreId) {
-      if (isPrivateCookieStoreId(tab.cookieStoreId)) return null;
+      if (isPrivateCookieStoreId(tab.cookieStoreId)) {
+        // The store id alone proves a private context; never forward its referer.
+        if (ctx) ctx.privateContext = true;
+        return null;
+      }
       return tab.cookieStoreId; // Firefox containers.
     }
 
@@ -927,9 +931,9 @@ async function updateWakeBadge(tabArg, text, title) {
 
 /// Launch Grab without a URL, then wait for its local server to answer.
 /// Cookie forwarding is optional: the wake is also needed to preserve the
-/// source-page referrer when there are no cookies, forwarding is disabled, or
-/// the request comes from an incognito tab. Paired listeners must prove their
-/// identity before the retry; unpaired retries stay URL-only.
+/// source-page referrer when there are no cookies or forwarding is disabled.
+/// A private context never forwards the referer. Paired listeners must prove
+/// their identity before the retry; unpaired retries stay URL-only.
 async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
   ctx = requireHandoffContext(ctx);
   const secret = await getPairingCode();
