@@ -352,7 +352,11 @@ function loadBackground(chrome) {
 const MiB = 1024 * 1024;
 /// Interception only cancels browser downloads for a paired Grab, so the
 /// interception tests start paired. Unpaired behaviour has its own tests.
-const pairedLocal = () => ({ pairingCode: "cd".repeat(32) });
+// Most handoff tests exercise cookie forwarding, which is now opt-in.
+const pairedLocal = () => ({
+  pairingCode: "cd".repeat(32),
+  forwardCookies: true,
+});
 
 describe("toGrabUrl", () => {
   test("parseHttpUrl accepts safe HTTP(S) URLs and rejects unsafe sources", () => {
@@ -1871,7 +1875,9 @@ describe("HTTP handoff to Grab", () => {
       };
     };
   }
-  const pair = () => chrome.storage.local.set({ pairingCode: SECRET });
+  // Cookie forwarding is opt-in now; handoff tests exercise it explicitly.
+  const pair = () =>
+    chrome.storage.local.set({ pairingCode: SECRET, forwardCookies: true });
 
   /// Simulate a cold start: the first HTTP contact fails, the scheme handler
   /// launches Grab, and subsequent readiness checks and handoffs succeed.
