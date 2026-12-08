@@ -131,12 +131,12 @@ function normalizePairingCode(raw) {
 
 /// Whether the extension may forward site cookies to Grab. The toggle lives
 /// in local storage beside the pairing code and is independent of it, so
-/// pairing and unpairing never changes it. Forwarding is on unless the stored
-/// value says otherwise.
+/// pairing and unpairing never changes it. Forwarding is off unless the user
+/// explicitly enabled it: cookies are high-value and opt-in.
 async function loadForwardCookies() {
   try {
-    const stored = await chrome.storage.local.get({ forwardCookies: true });
-    return stored.forwardCookies !== false;
+    const stored = await chrome.storage.local.get({ forwardCookies: false });
+    return stored.forwardCookies === true;
   } catch {
     return false; // Unknown state: do not forward cookies.
   }

@@ -150,11 +150,17 @@ test("shared.js declares the optional page origins once", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(origins)), ORIGINS);
 });
 
-test("cookie forwarding defaults to on and round-trips through local storage", async () => {
+test("cookie forwarding is off by default and round-trips through local storage", async () => {
   const { state, context } = setup({ local: {} });
-  assert.equal(await context.loadForwardCookies(), true, "forwarding stays on until the user turns it off");
+  assert.equal(
+    await context.loadForwardCookies(),
+    false,
+    "cookies are forwarded only after an explicit opt-in",
+  );
+  await context.saveForwardCookies(true);
+  assert.equal(state.local.forwardCookies, true);
+  assert.equal(await context.loadForwardCookies(), true);
   await context.saveForwardCookies(false);
-  assert.equal(state.local.forwardCookies, false);
   assert.equal(await context.loadForwardCookies(), false);
 });
 
