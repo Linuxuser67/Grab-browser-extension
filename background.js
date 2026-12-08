@@ -70,16 +70,23 @@ restrictContentScriptStorage(chrome.storage.sync);
 // older than this is ignored so a cancelled download doesn't re-prompt on
 // every browser launch. Kept in session storage, not a variable: the worker
 // restarts whenever it idles, and a per-worker timestamp would postdate the
-// startTime of the very download that woke it.
-chrome.runtime.onStartup.addListener(() => {
+// startTime of the very download that woke it. Install/update writes it too:
+// a worker that never saw onStartup must not treat an old download as new.
+function markBrowserStartTime() {
   try {
     const saved = chrome.storage.session.set({ browserStartTime: Date.now() });
     ignoreRejection(saved);
   } catch {
     // Session storage may be full; interception still fails safe without this marker.
   }
+}
+
+chrome.runtime.onStartup.addListener(() => {
+  markBrowserStartTime();
   syncVideoScript();
 });
+
+chrome.runtime.onInstalled.addListener(markBrowserStartTime);
 
 getSettings()
   .then((s) => {

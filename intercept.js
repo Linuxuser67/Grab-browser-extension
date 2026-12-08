@@ -68,6 +68,11 @@ async function finishClaimedDownload(id) {
 }
 
 async function interceptDownload(item) {
+  // Private downloads are left entirely to the browser: Grab would persist the
+  // URL and referer, and a private cookie store must never be read.
+  if (item.incognito === true || isPrivateCookieStoreId(item.cookieStoreId)) {
+    return;
+  }
   // A clean completion may clear only warnings that predate this attempt.
   // If another interception raises a warning while this one is in flight,
   // its newer revision wins regardless of completion order.
@@ -289,22 +294,26 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (m) decidePending(Number(m[1]));
 });
 
+// When this worker's scripts were evaluated. Only used when the session start
+// marker is missing: a download that began before this worker is unknown.
+const WORKER_START_TIME = Date.now();
+
 chrome.downloads.onCreated.addListener(async (item) => {
   const settings = await getSettings();
   if (!settings.interceptDownloads || !(await getPairingCode())) return;
   // Ignore downloads from a previous browser session (Varia pattern):
-  // onCreated can re-fire on startup for old downloads. Missing startTime
-  // or a missing browserStartTime (no startup seen) is treated as new.
+  // onCreated can re-fire on startup for old downloads. A missing marker is
+  // unknown, not "new": an old download re-fired on wake must not have its
+  // completed browser file removed. A download that woke this worker also
+  // predates it, so the rare missing-marker case fails safe (browser keeps it).
   if (item.startTime) {
+    const startedAt = new Date(item.startTime).getTime();
     const { browserStartTime } = await chrome.storage.session.get(
       "browserStartTime",
     );
-    if (
-      browserStartTime !== undefined &&
-      new Date(item.startTime).getTime() < browserStartTime
-    ) {
-      return;
-    }
+    const cutoff =
+      browserStartTime !== undefined ? browserStartTime : WORKER_START_TIME;
+    if (Number.isFinite(startedAt) && startedAt < cutoff) return;
   }
   // Extension installs/updates must never be intercepted.
   if (item.mime === "application/x-chrome-extension") return;

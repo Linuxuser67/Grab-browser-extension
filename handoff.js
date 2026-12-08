@@ -15,6 +15,9 @@ const HANDOFF_RETRY_DELAYS_MS = [300, 900];
 const CONFIRM_TIMEOUT_MS = 130_000;
 /// A pairing handshake is a loopback round trip.
 const HELLO_TIMEOUT_MS = 3_000;
+/// A Hello challenge older (or newer) than this is stale. The echoed client
+/// nonce already binds it to this request; the age bound is a second replay defense.
+const MAX_HELLO_CHALLENGE_AGE_MS = 5 * 60_000;
 /// The /hello answer is a tiny JSON object; anything larger is not Grab.
 const MAX_HELLO_BODY_BYTES = 16 * 1024;
 /// Launches Grab without handing it a download. The follow-up HTTP handoff
@@ -347,6 +350,7 @@ async function fetchGrabHello() {
       challengeFields !== null &&
       challenge.length <= 118 &&
       Number.isSafeInteger(timestamp) &&
+      Math.abs(Date.now() - timestamp) <= MAX_HELLO_CHALLENGE_AGE_MS &&
       challengeFields[2].toLowerCase() === clientNonce,
   };
 }
@@ -589,6 +593,23 @@ async function readCookies(url, storeId, ctx) {
   return limitHandoffCookies(cookies);
 }
 
+/// Cookie stores that are private by identity, even when the caller's context
+/// has no incognito flag. Firefox names its private-browsing store
+/// "firefox-private"; containers (firefox-container-N) keep their isolation.
+function isPrivateCookieStoreId(storeId) {
+  return typeof storeId === "string" && /^firefox-private(?:-|$)/i.test(storeId);
+}
+
+/// True when the handoff comes from a private browsing context. Store IDs are
+/// checked too: a caller can pass an explicit private store without the flag.
+function isPrivateHandoffContext(ctx) {
+  return !!ctx && (
+    ctx.incognito === true ||
+    ctx.privateContext === true ||
+    isPrivateCookieStoreId(ctx.cookieStoreId)
+  );
+}
+
 /// Resolve the cookie store for a handoff context. Returns a store ID string,
 /// undefined for the default store, or null when cookies must not be sent.
 /// Incognito cookie forwarding is intentionally disabled. Firefox download items
@@ -599,6 +620,9 @@ async function resolveStoreId(ctx) {
 
   const explicitStoreId = ctx && ctx.cookieStoreId;
   if (typeof explicitStoreId === "string" && explicitStoreId) {
+    // Check the store itself before trusting it: an explicit private store can
+    // arrive without incognito metadata.
+    if (isPrivateCookieStoreId(explicitStoreId)) return null;
     return explicitStoreId;
   }
 
@@ -612,8 +636,14 @@ async function resolveStoreId(ctx) {
     }
     // A tab lookup can reveal a private context even when the caller lacked
     // incognito metadata; never read that store's cookies.
-    if (tab && tab.incognito === true) return null;
-    if (tab && tab.cookieStoreId) return tab.cookieStoreId; // Firefox containers.
+    if (tab && tab.incognito === true) {
+      if (ctx) ctx.privateContext = true;
+      return null;
+    }
+    if (tab && tab.cookieStoreId) {
+      if (isPrivateCookieStoreId(tab.cookieStoreId)) return null;
+      return tab.cookieStoreId; // Firefox containers.
+    }
 
     // Chrome: match the tab against the stores' tabIds.
     try {
@@ -756,8 +786,12 @@ async function postToGrab(url, ctx = {}) {
         ? navigator.userAgent
         : undefined;
     // Source-page context is sent only over the paired, authenticated handoff.
-    // Unpaired explicit sends intentionally remain URL-only.
-    const referer = secret ? normalizeReferer(ctx.referer) : undefined;
+    // Unpaired explicit sends intentionally remain URL-only, and private
+    // contexts never forward the referer even when Grab receives the URL.
+    const referer =
+      secret && !isPrivateHandoffContext(ctx)
+        ? normalizeReferer(ctx.referer)
+        : undefined;
     const manifestHint = secret ? normalizeManifestHint(url, ctx.manifestHint) : "";
     // Retrying postToGrab verifies a fresh Hello challenge and creates a new Add nonce for each POST.
     const requestMetadata = {
