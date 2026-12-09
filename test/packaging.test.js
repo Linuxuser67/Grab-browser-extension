@@ -124,7 +124,7 @@ test("packager rejects filesystem root and home directory output paths", () => {
   }
 });
 
-test("packager refuses --force destinations that contain the user's home", () => {
+test("packager refuses output destinations that contain the user's home", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-home-ancestor-"));
   try {
     const source = path.join(temporary, "repository");
@@ -145,7 +145,7 @@ test("packager refuses --force destinations that contain the user's home", () =>
       "module.ROOT = Path(source).resolve()",
       "Path.home = classmethod(lambda _cls: Path(home).resolve())",
       "try:",
-      "    module.assemble('chrome', Path(output), force=True)",
+      "    module.assemble('chrome', Path(output))",
       "except ValueError as error:",
       "    if 'output directory must be outside the source repository' not in str(error):",
       "        raise",
@@ -162,7 +162,7 @@ test("packager refuses --force destinations that contain the user's home", () =>
   }
 });
 
-test("packager refuses --force destinations that contain the source repository", () => {
+test("packager refuses output destinations that contain the source repository", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-ancestor-"));
   try {
     const source = path.join(temporary, "repository");
@@ -179,7 +179,7 @@ test("packager refuses --force destinations that contain the source repository",
       "module = importlib.util.module_from_spec(spec)",
       "spec.loader.exec_module(module)",
       "module.ROOT = Path(source).resolve()",
-      "module.assemble('chrome', Path(output), force=True)",
+      "module.assemble('chrome', Path(output))",
     ].join("\n");
 
     let failure;
@@ -197,8 +197,8 @@ test("packager refuses --force destinations that contain the source repository",
   }
 });
 
-test("packager --force refuses arbitrary directories and preserves their contents", () => {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-force-"));
+test("packager refuses non-empty output directories and preserves their contents", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-nonempty-"));
   try {
     const output = path.join(temporary, "Documents");
     fs.mkdirSync(output);
@@ -208,13 +208,13 @@ test("packager --force refuses arbitrary directories and preserves their content
     let failure;
     try {
       execFileSync("python3", [
-        PACKAGER, "--target", "chrome", "--output", output, "--force",
+        PACKAGER, "--target", "chrome", "--output", output,
       ], { stdio: "pipe" });
     } catch (error) {
       failure = error;
     }
-    assert.ok(failure, "--force must refuse arbitrary non-empty directories");
-    assert.match(String(failure.stderr), /not a previously assembled Grab package/);
+    assert.ok(failure, "a non-empty output directory must be refused");
+    assert.match(String(failure.stderr), /output directory is not empty/);
     assert.equal(fs.readFileSync(sentinel, "utf8"), "preserve me");
 
     const regularFile = path.join(temporary, "important.txt");
@@ -222,113 +222,60 @@ test("packager --force refuses arbitrary directories and preserves their content
     failure = undefined;
     try {
       execFileSync("python3", [
-        PACKAGER, "--target", "chrome", "--output", regularFile, "--force",
+        PACKAGER, "--target", "chrome", "--output", regularFile,
       ], { stdio: "pipe" });
     } catch (error) {
       failure = error;
     }
-    assert.ok(failure, "--force must refuse to unlink an arbitrary file");
-    assert.match(String(failure.stderr), /not a previously assembled Grab package/);
+    assert.ok(failure, "a regular file output path must be refused");
+    assert.match(String(failure.stderr), /output path is not a directory/);
     assert.equal(fs.readFileSync(regularFile, "utf8"), "do not unlink");
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 });
 
-test("packager --force replaces a directory created by the packager", () => {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-force-valid-"));
+test("packager refuses to replace an existing package directory", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-replace-"));
   try {
     const output = path.join(temporary, "output");
     execFileSync("python3", [
       PACKAGER, "--target", "chrome", "--output", output,
     ]);
-    execFileSync("python3", [
-      PACKAGER, "--target", "firefox", "--output", output, "--force",
-    ]);
-    assert.ok(fs.existsSync(path.join(output, "manifest.json")));
+    let failure;
+    try {
+      execFileSync("python3", [
+        PACKAGER, "--target", "firefox", "--output", output,
+      ], { stdio: "pipe" });
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure, "an existing package directory must not be replaced");
+    assert.match(String(failure.stderr), /output directory is not empty/);
     assert.deepEqual(
       JSON.parse(fs.readFileSync(path.join(output, "manifest.json"), "utf8")),
-      JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.firefox.json"), "utf8")),
+      JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")),
     );
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 });
 
-test("packager aborts when the verified output directory is swapped for a symlink before removal", () => {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-swap-"));
+test("packager CLI rejects the removed --force flag", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-force-flag-"));
   try {
     const output = path.join(temporary, "output");
-    const victim = path.join(temporary, "victim");
-    fs.mkdirSync(victim);
-    fs.writeFileSync(path.join(victim, "keep.txt"), "must survive");
-    execFileSync("python3", [PACKAGER, "--target", "chrome", "--output", output]);
-
-    const python = [
-      "import importlib.util, os, sys",
-      "from pathlib import Path",
-      "module_path, output, victim = sys.argv[1:]",
-      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
-      "module = importlib.util.module_from_spec(spec)",
-      "spec.loader.exec_module(module)",
-      "verified = module.is_previous_package",
-      "def swap(destination):",
-      "    if not verified(destination):",
-      "        return False",
-      "    os.rename(destination, destination.with_name('verified'))",
-      "    os.symlink(victim, destination)",
-      "    return True",
-      "module.is_previous_package = swap",
-      "module.assemble('chrome', Path(output), force=True)",
-    ].join("\n");
-
     let failure;
     try {
-      execFileSync("python3", ["-c", python, PACKAGER, output, victim], { stdio: "pipe" });
+      execFileSync("python3", [
+        PACKAGER, "--target", "chrome", "--output", output, "--force",
+      ], { stdio: "pipe" });
     } catch (error) {
       failure = error;
     }
-    assert.ok(failure, "a swapped output directory must abort packaging");
-    assert.match(String(failure.stderr), /output directory changed during packaging/);
-    assert.deepEqual(filesUnder(victim), ["keep.txt"]);
-  } finally {
-    fs.rmSync(temporary, { recursive: true, force: true });
-  }
-});
-
-test("packager aborts when a path is planted after the previous output directory is removed", () => {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-plant-"));
-  try {
-    const output = path.join(temporary, "output");
-    const victim = path.join(temporary, "victim");
-    fs.mkdirSync(victim);
-    fs.writeFileSync(path.join(victim, "keep.txt"), "must survive");
-    execFileSync("python3", [PACKAGER, "--target", "chrome", "--output", output]);
-
-    const python = [
-      "import importlib.util, os, sys",
-      "from pathlib import Path",
-      "module_path, output, victim = sys.argv[1:]",
-      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
-      "module = importlib.util.module_from_spec(spec)",
-      "spec.loader.exec_module(module)",
-      "remove = module.shutil.rmtree",
-      "def plant(path, *args, **kwargs):",
-      "    remove(path, *args, **kwargs)",
-      "    os.symlink(victim, output)",
-      "module.shutil.rmtree = plant",
-      "module.assemble('chrome', Path(output), force=True)",
-    ].join("\n");
-
-    let failure;
-    try {
-      execFileSync("python3", ["-c", python, PACKAGER, output, victim], { stdio: "pipe" });
-    } catch (error) {
-      failure = error;
-    }
-    assert.ok(failure, "a path planted after removal must abort packaging");
-    assert.match(String(failure.stderr), /output path changed during packaging/);
-    assert.deepEqual(filesUnder(victim), ["keep.txt"]);
+    assert.ok(failure, "--force must no longer be accepted");
+    assert.match(String(failure.stderr), /unrecognized arguments: --force/);
+    assert.ok(!fs.existsSync(output), "nothing must be written for a rejected invocation");
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
