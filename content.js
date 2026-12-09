@@ -756,7 +756,6 @@ if (
     observeShadowTree(sr);
   }
 
-  // play/playing don't bubble; capture at the document.
   // play/playing don't bubble; capture all media events at the document.
   wireVideoMediaListeners(document);
 

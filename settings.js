@@ -2,11 +2,6 @@
 // Normalization and storage reads live in shared.js so the worker and pages
 // consume the same canonical settings shape.
 
-/// Load normalized settings from sync storage, filling in defaults.
-async function loadSettings() {
-  return getSettings();
-}
-
 /// Save a single preference without overwriting values changed in another page.
 async function saveSetting(key, value) {
   if (!Object.prototype.hasOwnProperty.call(SHARED_DEFAULTS, key)) {
@@ -62,7 +57,7 @@ async function releaseUnusedPermissions() {
   let settings;
   let code;
   try {
-    [settings, code] = await Promise.all([loadSettings(), loadPairingCode()]);
+    [settings, code] = await Promise.all([getSettings(), loadPairingCode()]);
   } catch {
     return; // Unknown state: keep what is granted rather than break a feature.
   }
@@ -129,7 +124,7 @@ function bindSettingsForm(doc, options = {}) {
   }
 
   async function load() {
-    const settings = await loadSettings();
+    const settings = await getSettings();
     els.intercept.checked = settings.interceptDownloads;
     els.skip.value = settings.skipTypes;
     els.menu.checked = settings.showContextMenu;
