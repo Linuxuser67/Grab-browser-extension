@@ -1288,8 +1288,9 @@ function captionTracksFromJson(value, baseUrl) {
           ? "srt"
           : "";
       // A real caption format is required: kind alone never upgrades a
-      // page-supplied URL to trusted sniffed provenance.
-      if (!format) continue;
+      // page-supplied URL to trusted sniffed provenance. Credentialed
+      // URLs are dropped here so they never consume a candidate slot.
+      if (!format || resolved.username || resolved.password) continue;
       const language =
         captionLanguageNameFromLabel(item.label) ||
         normalizedCaptionLanguage(item.lang) ||
@@ -1409,12 +1410,14 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     // details.url was already parsed above; unreachable in practice.
   }
   for (const track of captionTracksFromJson(parsed, details.url)) {
-    // JSON naming a track on its own origin is config-equivalent to the
-    // player fetching it directly; cross-origin names stay untrusted and
-    // face the handoff origin filter like any page-supplied URL.
+    // JSON naming a track on its own HTTPS origin is config-equivalent to
+    // the player fetching it directly (the frame could do that anyway);
+    // cross-origin or plaintext-http names stay untrusted and face the
+    // handoff origin filter like any page-supplied URL.
     let trusted = false;
     try {
-      trusted = configOrigin !== "" && new URL(track.url).origin === configOrigin;
+      trusted = configOrigin.startsWith("https://") &&
+        new URL(track.url).origin === configOrigin;
     } catch {
       trusted = false;
     }

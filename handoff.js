@@ -462,10 +462,12 @@ const CAPTION_FORMAT_BY_CONTENT_TYPE = new Map([
 /// steer Grab's caption fetch at an unrelated host. The exception, applied
 /// at the filter call site, is `frameSniffed` provenance: a caption the
 /// sniffer itself observed as a network response in the stream's frame, or
-/// one named by a track-list config on its own origin. That provenance is
-/// player-issued like the stream URL. Grab still treats the fetch as
-/// untrusted input (https/public-host/size validation, public-DNS lease,
-/// no extension-supplied headers; its cookie jar is domain-scoped).
+/// one named by a same-origin HTTPS track-list config. That is exactly the
+/// trust the stream URL itself gets (the frame's own player stack chose
+/// it, and the frame could have fetched the .vtt directly), so it is
+/// accepted parity rather than a new capability. Grab still treats the
+/// fetch as untrusted input (https/public-host/size validation,
+/// public-DNS lease, no extension-supplied headers; cookie jar scoped).
 function captionSharesSourceOrigin(captionUrl, streamUrl, referer) {
   // Without a source page origin there is nothing to compare against; the
   // stream host is not a reliable anchor (captions often live on another CDN).

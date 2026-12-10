@@ -1543,6 +1543,12 @@ function normalizeVideoReport(rawVideos) {
 function normalizeCaptionEntry(entry) {
   if (!entry || typeof entry !== "object") return null;
   if (typeof entry.url !== "string" || !fitsGrabUrl(entry.url)) return null;
+  try {
+    const parsed = new URL(entry.url);
+    if (parsed.username || parsed.password) return null;
+  } catch {
+    return null;
+  }
   if (!Number.isFinite(entry.observedAt) || entry.observedAt < 0) return null;
   return {
     url: entry.url,
