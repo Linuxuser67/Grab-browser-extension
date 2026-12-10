@@ -8495,3 +8495,57 @@ test("video reports refresh frame recency independently of player load time", as
     Date.now = originalNow;
   }
 });
+
+describe("video item normalization bounds", () => {
+  test("dedupes by source and bounds elementId/loadStartedAt", () => {
+    const bg = loadBackground(makeChrome());
+    const now = Date.now();
+    const deduped = bg.normalizeVideoReport([
+      { src: "https://cdn.example.com/a.mp4", blob: false },
+      { src: "https://cdn.example.com/a.mp4", blob: false },
+    ]);
+    assert.equal(deduped.length, 1, "duplicate sources collapse to one item");
+
+    const capped = bg.normalizeVideoReport([
+      {
+        src: "https://cdn.example.com/b.mp4",
+        blob: false,
+        elementId: 1_000_000_001,
+        loadStartedAt: now + 120_000,
+      },
+      {
+        src: "https://cdn.example.com/c.mp4",
+        blob: false,
+        elementId: 1_000_000_000,
+        loadStartedAt: now + 30_000,
+      },
+    ]);
+    assert.equal(capped[0].elementId, undefined, "elementId above the cap is dropped");
+    assert.equal(capped[0].loadStartedAt, undefined, "loadStartedAt beyond +60s is dropped");
+    assert.equal(capped[1].elementId, 1_000_000_000, "elementId at the cap is kept");
+    assert.equal(capped[1].loadStartedAt, now + 30_000, "loadStartedAt within +60s is kept");
+  });
+
+  test("strict child-key validation requires canonical path-only keys", () => {
+    const bg = loadBackground(makeChrome());
+    assert.equal(bg.hlsChildKeysAreValid(["https://cdn.example.com/a.m3u8"], true), true);
+    assert.equal(
+      bg.hlsChildKeysAreValid(["https://cdn.example.com/a.m3u8?t=1"], true),
+      false,
+      "strict mode rejects query-bearing keys",
+    );
+    assert.equal(
+      bg.hlsChildKeysAreValid(["https://cdn.example.com/a.m3u8?t=1"], false),
+      true,
+      "loose mode only bounds shape",
+    );
+    assert.equal(
+      bg.hlsChildKeysAreValid(
+        Array.from({ length: 300 }, () => "https://cdn.example.com/a.m3u8"),
+        false,
+      ),
+      false,
+      "the children cap applies in both modes",
+    );
+  });
+});
