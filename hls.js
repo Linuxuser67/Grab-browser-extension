@@ -183,24 +183,7 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
       if (
         !result ||
         typeof result.is_master !== "boolean" ||
-        !Array.isArray(result.child_keys) ||
-        result.child_keys.length > MAX_HLS_INSPECT_CHILDREN ||
-        !result.child_keys.every((key) => {
-          if (!fitsGrabUrl(key)) return false;
-          try {
-            const child = new URL(key);
-            return (
-              (child.protocol === "http:" || child.protocol === "https:") &&
-              !child.username &&
-              !child.password &&
-              !child.search &&
-              !child.hash &&
-              child.origin + child.pathname === key
-            );
-          } catch {
-            return false;
-          }
-        }) ||
+        !hlsChildKeysAreValid(result.child_keys, true) ||
         (!result.is_master && result.child_keys.length !== 0)
       ) return null;
       return {
@@ -473,13 +456,35 @@ function copyHlsInspection(result) {
     };
 }
 
+/// Validate inspector child keys: bounded count, each a Grab URL. The
+/// strict form additionally requires canonical path-only keys (the
+/// loopback inspector's contract); the loose form only bounds shape.
+function hlsChildKeysAreValid(keys, strict) {
+  if (!Array.isArray(keys) || keys.length > MAX_HLS_INSPECT_CHILDREN) return false;
+  return keys.every((key) => {
+    if (!fitsGrabUrl(key)) return false;
+    if (!strict) return true;
+    try {
+      const child = new URL(key);
+      return (
+        (child.protocol === "http:" || child.protocol === "https:") &&
+        !child.username &&
+        !child.password &&
+        !child.search &&
+        !child.hash &&
+        child.origin + child.pathname === key
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
 function normalizeHlsInspection(result) {
   if (
     !result ||
     typeof result.is_master !== "boolean" ||
-    !Array.isArray(result.child_keys) ||
-    result.child_keys.length > 256 ||
-    !result.child_keys.every((key) => fitsGrabUrl(key))
+    !hlsChildKeysAreValid(result.child_keys, false)
   ) return null;
   const height = result.max_variant_height;
   return {
