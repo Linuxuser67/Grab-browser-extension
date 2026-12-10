@@ -1510,6 +1510,10 @@ function normalizeCaptionEntry(entry) {
     observedAt: entry.observedAt,
     language: typeof entry.language === "string"
       ? entry.language.slice(0, MAX_CAPTION_LANGUAGE_LENGTH) : "",
+    // Only ever set by the network sniffer for responses observed in the
+    // recording frame itself; the handoff origin filter trusts exactly
+    // this provenance (see captionSharesSourceOrigin in handoff.js).
+    frameSniffed: entry.frameSniffed === true,
   };
 }
 
@@ -1563,7 +1567,7 @@ function boundCaptionsByFrame(captionsByFrame) {
 /// bounded candidate list changed (so the caller can persist it).
 function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
   if (!tabScope(tabId)) return false;
-  const entry = normalizeCaptionEntry({ url, contentType, observedAt, language });
+  const entry = normalizeCaptionEntry({ url, contentType, observedAt, language, frameSniffed: true });
   if (!entry) return false;
   const f = getOrCreateFinds(tabId);
   if (!(f.captionsByFrame instanceof Map)) f.captionsByFrame = new Map();
@@ -1578,7 +1582,8 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
     const prior = entries[index];
     changed = prior.contentType !== entry.contentType ||
       prior.observedAt !== entry.observedAt ||
-      prior.language !== entry.language;
+      prior.language !== entry.language ||
+      prior.frameSniffed !== entry.frameSniffed;
     entries[index] = entry;
   } else {
     entries.push(entry);
