@@ -43,6 +43,7 @@ const HANDOFF_PATH = path.join(__dirname, "..", "handoff.js");
 const INTERCEPT_PATH = path.join(__dirname, "..", "intercept.js");
 const VIDEO_STATE_PATH = path.join(__dirname, "..", "video-state.js");
 const HLS_PATH = path.join(__dirname, "..", "hls.js");
+const CAPTIONS_PATH = path.join(__dirname, "..", "captions.js");
 const VIDEO_PATH = path.join(__dirname, "..", "video-menu.js");
 const VIDEO_SCRIPTS_PATH = path.join(__dirname, "..", "video-scripts.js");
 const FIREFOX_MANIFEST_PATH = path.join(__dirname, "..", "manifest.firefox.json");
@@ -56,6 +57,7 @@ const BG_SOURCE = [
   INTERCEPT_PATH,
   VIDEO_STATE_PATH,
   HLS_PATH,
+  CAPTIONS_PATH,
   VIDEO_PATH,
   VIDEO_SCRIPTS_PATH,
   BG_PATH,
