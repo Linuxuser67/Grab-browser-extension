@@ -4,6 +4,7 @@
 //   - handoff.js: pairing, cookies, HTTP/grab:// handoff, explicit sends.
 //   - intercept.js: automatic download interception.
 //   - video-state.js: per-tab video detections and their session persistence.
+//   - captions.js: caption track detection and track-list parsing.
 //   - video-menu.js: video detection and the right-click menu.
 // This file wires worker startup and runtime message dispatch.
 //
@@ -29,6 +30,7 @@ const BACKGROUND_SCRIPTS = Object.freeze([
   "intercept.js",
   "video-state.js",
   "hls.js",
+  "captions.js",
   "video-menu.js",
   "video-scripts.js",
 ]);
