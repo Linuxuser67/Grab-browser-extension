@@ -503,6 +503,21 @@ describe("classifyStream", () => {
     assert.equal(restarted.manifestHintForHandoff(restored, dash, 0), "dash");
   });
 
+  test("storyboard thumbnail tracks are not captions", () => {
+    // Players load preview/storyboard WebVTT (sprite image cues) alongside
+    // real dialogue captions; classifying it as a caption hands Grab a
+    // track whose cues are raw image URLs.
+    assert.equal(bg.classifyStream("https://cdn.example.com/thumbs.vtt", ""), null);
+    assert.equal(bg.classifyStream("https://cdn.example.com/storyboard.vtt", ""), null);
+    assert.equal(bg.classifyStream("https://cdn.example.com/sprite-en.vtt", ""), null);
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/thumbs", "text/vtt"),
+      null,
+    );
+    assert.equal(bg.classifyStream("https://cdn.example.com/en.vtt", ""), "caption");
+    assert.equal(bg.classifyStream("https://cdn.example.com/thumbelina.en.vtt", ""), "caption");
+  });
+
   test("an extension in the query string is not a media file", () => {
     assert.equal(bg.classifyStream("https://example.com/page?file=a.mp4", ""), null);
     assert.equal(bg.classifyStream("https://example.com/watch?u=x.m3u8#t", ""), null);

@@ -122,6 +122,15 @@ function isExtensionlessMediaSegmentUrl(url) {
   }
 }
 
+/// Whether a URL path names a storyboard/thumbnail caption track. Matches
+/// whole filename tokens (thumbs.vtt, sprite-en.vtt), so dialogue files
+/// merely containing those letters (thumbelina.en.vtt) stay captions.
+function isStoryboardCaptionPath(path) {
+  return /(?:^|[^a-z])(?:thumbs?|storyboard|sprite)(?:[^a-z]|$)/.test(
+    String(path || "").toLowerCase(),
+  );
+}
+
 /// Classify a sniffed response URL: "manifest" for HLS/DASH playlists,
 /// "media" for direct video files, "caption" for .vtt/.srt subtitle responses,
 /// null for everything else (segments, audio, images, pages). Manifests win on
@@ -169,7 +178,10 @@ function classifyStream(url, contentType, responseDetails = null) {
     wholeVideoMediaSize(responseDetails) !== null
   ) return "media";
   // Captions are fetched as separate .vtt/.srt responses. text/plain alone is
-  // never enough: ordinary text files must stay unclassified.
+  // never enough: ordinary text files must stay unclassified. Storyboard /
+  // thumbnail tracks (sprite image cues, e.g. thumbs.vtt) are preview
+  // metadata, not dialogue captions: never hand them to Grab as captions.
+  if (isStoryboardCaptionPath(path)) return null;
   if (/\.(vtt|srt)$/.test(path)) return "caption";
   if (ct === "text/vtt" || ct === "text/webvtt" || ct === "application/x-subrip") {
     return "caption";

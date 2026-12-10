@@ -106,6 +106,7 @@ function captionTracksFromJson(value, baseUrl) {
       // page-supplied URL to trusted sniffed provenance. Credentialed
       // URLs are dropped here so they never consume a candidate slot.
       if (!format || resolved.username || resolved.password) continue;
+      if (isStoryboardCaptionPath(resolved.pathname)) continue;
       const language =
         captionLanguageNameFromLabel(item.label) ||
         normalizedCaptionLanguage(item.lang) ||
