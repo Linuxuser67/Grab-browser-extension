@@ -13,6 +13,7 @@ const EXPECTED_RUNTIME_FILES = [
   "LICENSES/LUCIDE-SETTINGS-ICON.txt",
   "LICENSES/media-bridge.txt",
   "background.js",
+  "captions.js",
   "content.js",
   "handoff.js",
   "hls.js",
