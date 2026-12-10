@@ -1260,6 +1260,137 @@ function captionLanguageFor(url, contentLanguage = "") {
   return normalizedCaptionLanguage(contentLanguage);
 }
 
+const CAPTION_LANGUAGE_NAMES = {
+  english: "en", arabic: "ar", german: "de", spanish: "es", castilian: "es",
+  french: "fr", hindi: "hi", indonesian: "id", italian: "it", japanese: "ja",
+  korean: "ko", dutch: "nl", polish: "pl", portuguese: "pt", russian: "ru",
+  turkish: "tr", vietnamese: "vi", chinese: "zh",
+};
+
+/// Language code from a player track label such as "English - English" or
+/// "Spanish (es)": first token that is a known code or language name.
+function captionLanguageFromLabel(label) {
+  if (typeof label !== "string") return "";
+  for (const token of label.split(/[^a-zA-Z-]+/).filter(Boolean)) {
+    const coded = normalizedCaptionLanguage(token);
+    if (coded) return coded;
+    const named = CAPTION_LANGUAGE_NAMES[token.toLowerCase()];
+    if (named) return named;
+  }
+  return "";
+}
+
+/// Extract caption tracks from a parsed player config value: a bare track
+/// array, or an object carrying one under a well-known key. Items qualify
+/// by kind (captions/subtitles) or by a .vtt/.srt file, mirroring how
+/// players describe tracks (JWPlayer-style {file, label, kind}).
+function captionTracksFromJson(value, baseUrl) {
+  const arrays = [];
+  if (Array.isArray(value)) arrays.push(value);
+  else if (value && typeof value === "object") {
+    for (const key of ["tracks", "subtitles", "captions", "subs"]) {
+      if (Array.isArray(value[key])) arrays.push(value[key]);
+    }
+  }
+  const tracks = [];
+  for (const array of arrays) {
+    for (const item of array) {
+      if (!item || typeof item !== "object") continue;
+      const file = item.file ?? item.url ?? item.src;
+      if (typeof file !== "string" || !file) continue;
+      let resolved;
+      try {
+        resolved = new URL(file, baseUrl);
+      } catch {
+        continue;
+      }
+      const kind = String(item.kind ?? item.type ?? "").toLowerCase();
+      const isCaptionKind = ["captions", "caption", "subtitles", "subtitle"].includes(kind);
+      const path = resolved.pathname.toLowerCase();
+      const format = path.endsWith(".vtt")
+        ? "vtt"
+        : path.endsWith(".srt")
+          ? "srt"
+          : "";
+      if (!isCaptionKind && !format) continue;
+      const language =
+        captionLanguageFromLabel(item.label ?? item.lang ?? item.language) ||
+        captionLanguageFor(resolved.href);
+      tracks.push({
+        url: resolved.href,
+        contentType: format === "srt" ? "application/x-subrip" : "text/vtt",
+        language,
+      });
+      if (tracks.length >= MAX_CAPTIONS_PER_FRAME) return tracks;
+    }
+  }
+  return tracks;
+}
+
+const trackListAttempts = new Set();
+
+/// Players often fetch a small track-list JSON (captions configured
+/// out-of-band, e.g. a `sub.info` tracks payload) and only fetch the VTT
+/// itself when captions are toggled on. When a video was already sniffed
+/// in this tab, parse such a response once (bounded size/time, attempted
+/// URLs cached) and record its caption tracks for the requesting frame.
+async function noteSniffedTrackListCaptions(details, contentType) {
+  const ct = String(contentType || "").toLowerCase();
+  let path = "";
+  try {
+    path = new URL(details.url).pathname.toLowerCase();
+  } catch {
+    return;
+  }
+  if (!ct.includes("json") && !path.endsWith(".json")) return;
+  const declared = Number(sniffedHeader(details.responseHeaders, "content-length"));
+  if (Number.isFinite(declared) && declared > 65536) return;
+  const key = `${details.tabId}\n${details.frameId}\n${details.url}`;
+  if (trackListAttempts.has(key)) return;
+  if (trackListAttempts.size > 512) trackListAttempts.clear();
+  trackListAttempts.add(key);
+  // No detected-video gate: players fetch their track config before (or
+  // without) any sniffable manifest, and orphan captions with no owning
+  // stream are discarded later by stream attribution. The bounded size,
+  // attempt cache, and strict track schema are the guards here.
+  let text;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const response = await fetch(details.url, {
+      credentials: "include",
+      signal: controller.signal,
+    });
+    if (!response || response.ok === false) return;
+    text = await response.text();
+  } catch {
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (typeof text !== "string" || text.length > 65536) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return;
+  }
+  const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
+  let changed = false;
+  for (const track of captionTracksFromJson(parsed, details.url)) {
+    changed =
+      noteCaption(
+        details.tabId,
+        details.frameId,
+        track.url,
+        track.contentType,
+        observedAt,
+        track.language,
+      ) || changed;
+  }
+  if (changed) await persistVideoFinds(details.tabId);
+}
+
 /// Select the unique nearest playback/session anchor for one caption event.
 /// A nearest match outside the attribution window or tied with another anchor
 /// is intentionally ambiguous and must not be assigned to any stream.
@@ -1849,7 +1980,10 @@ async function onSniffedResponse(details) {
   // so unrelated traffic is discarded before touching detection state.
   const contentType = sniffedHeader(details.responseHeaders, "content-type");
   const kind = classifyStream(details.url, contentType, details);
-  if (kind === null) return;
+  if (kind === null) {
+    await noteSniffedTrackListCaptions(details, contentType);
+    return;
+  }
   // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
   if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
   await restoreVideoFinds(details.tabId);

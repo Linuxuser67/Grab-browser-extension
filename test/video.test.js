@@ -7869,7 +7869,7 @@ describe("caption sniffing", () => {
     const restarted = loadBackground(makeChrome(shared));
     await restarted._restoreVideoFinds(tabId);
     assert.deepEqual(restarted.captionCandidatesForFrame(tabId, 7), [{
-      url, contentType: "text/vtt", observedAt: 1500, language: "de",
+      url, contentType: "text/vtt", observedAt: 1500, language: "de", frameSniffed: true,
     }]);
   });
 });
