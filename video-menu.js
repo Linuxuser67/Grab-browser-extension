@@ -1299,8 +1299,9 @@ function captionLanguageCodeFromLabel(label) {
 
 /// Extract caption tracks from a parsed player config value: a bare track
 /// array, or an object carrying one under a well-known key. Items qualify
-/// by kind (captions/subtitles) or by a .vtt/.srt file, mirroring how
-/// players describe tracks (JWPlayer-style {file, label, kind}).
+/// Items qualify only with a real caption format (.vtt/.srt by path or
+/// declared MIME), mirroring how players describe tracks
+/// (JWPlayer-style {file, label, kind}).
 function captionTracksFromJson(value, baseUrl) {
   const arrays = [];
   if (Array.isArray(value)) arrays.push(value);
@@ -1379,7 +1380,10 @@ async function readTrackListText(response) {
     return new TextDecoder().decode(merged);
   }
   const text = await response.text();
-  return typeof text === "string" && text.length <= MAX_TRACK_LIST_BYTES ? text : null;
+  return typeof text === "string" &&
+    new TextEncoder().encode(text).byteLength <= MAX_TRACK_LIST_BYTES
+    ? text
+    : null;
 }
 
 /// Players often fetch a small track-list JSON (captions configured

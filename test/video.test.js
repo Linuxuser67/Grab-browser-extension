@@ -7718,6 +7718,74 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("track-list streaming reads enforce the byte budget and merge split codepoints", async () => {
+    const originalFetch = globalThis.fetch;
+    const payload = JSON.stringify([{
+      file: "https://subs.example.net/captions.es.vtt",
+      label: "Español",
+      kind: "captions",
+    }]);
+    const bytes = new TextEncoder().encode(payload);
+    // Split inside the two-byte "ñ" so only merged decoding survives.
+    const splitAt = bytes.indexOf(0xc3) + 1;
+    let cancelled = false;
+    const chunkReader = (chunks) => {
+      let index = 0;
+      return {
+        getReader: () => ({
+          read: async () => (index < chunks.length
+            ? { done: false, value: chunks[index++] }
+            : { done: true, value: undefined }),
+          cancel: async () => {
+            cancelled = true;
+          },
+        }),
+      };
+    };
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.includes("subs/token.json")) {
+        return {
+          ok: true,
+          body: chunkReader([bytes.slice(0, splitAt), bytes.slice(splitAt)]),
+        };
+      }
+      if (target.includes("subs/too-big.json")) {
+        return {
+          ok: true,
+          body: chunkReader([
+            new Uint8Array(40000).fill(0x61),
+            new Uint8Array(40000).fill(0x61),
+          ]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 406;
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+        header("content-type", "application/json"),
+      ], 0, 1000);
+      const candidates = bg.captionCandidatesForFrame(tabId, 0);
+      assert.deepEqual(candidates.map((c) => c.url), [
+        "https://subs.example.net/captions.es.vtt",
+      ]);
+      assert.deepEqual(candidates.map((c) => c.language), ["es"]);
+
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/too-big.json", [
+        header("content-type", "application/json"),
+      ], 0, 2000);
+      assert.equal(cancelled, true, "an oversize stream is cancelled at the budget");
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url), [
+        "https://subs.example.net/captions.es.vtt",
+      ], "the oversize response records nothing");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("generic text/plain responses are ignored", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
