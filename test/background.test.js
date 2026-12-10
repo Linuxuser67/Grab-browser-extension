@@ -4623,8 +4623,8 @@ describe("video detection bounds and cookie-priority names", () => {
     }));
     const urls = bg.snapshotVideoFinds({
       frames: new Map([[0, videos]]),
-      sniffed: [],
-      kinds: new Map(),
+      sniffedByFrame: new Map(),
+      kindsByFrame: new Map(),
       title: "Multiple videos",
     }).frames.flatMap(([, entries]) => entries.map((video) => video.src));
     assert.equal(bg.MAX_VIDEO_ITEMS, 50);
@@ -4647,8 +4647,8 @@ describe("video detection bounds and cookie-priority names", () => {
     ]);
     const snapshot = bg.snapshotVideoFinds({
       frames,
-      sniffed: [],
-      kinds: new Map(),
+      sniffedByFrame: new Map(),
+      kindsByFrame: new Map(),
       title: "Many videos",
     });
     assert.equal(

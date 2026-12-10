@@ -1107,8 +1107,6 @@ async function resolvedVideoCandidates(tabId) {
   }
   if (finds.mediaByFrame instanceof Map) {
     for (const frameId of finds.mediaByFrame.keys()) frameIds.add(frameId);
-  } else if (Array.isArray(finds.sniffed) && finds.sniffed.length > 0) {
-    frameIds.add(0);
   }
 
   const candidates = [];
@@ -1147,8 +1145,7 @@ function detectedKindForUrl(finds, url, frameId = null) {
       if (kind) return kind;
     }
   }
-  const key = videoUrlIdentityKey(url, finds, frameId);
-  return finds && finds.kinds instanceof Map ? finds.kinds.get(key) || null : null;
+  return null;
 }
 
 /// Resolve the unique player-reported decoded height for one menu URL.
