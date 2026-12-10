@@ -510,7 +510,8 @@ describe("classifyStream", () => {
 
   test("a click without a real tab falls back to the active tab", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
+    bg._setWakeTimeout(0);
     const originalFetch = globalThis.fetch;
     try {
       // Grab down: handoff fails, falls back to tab navigation.

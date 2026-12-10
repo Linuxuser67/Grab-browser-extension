@@ -1391,7 +1391,8 @@ describe("handoff tab separation (review fix 1)", () => {
 
   test("explicit context-menu send falls back to tab navigation when Grab is down", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
+    bg._setWakeTimeout(0);
     globalThis.fetch = async () => {
       throw new Error("connection refused");
     };
