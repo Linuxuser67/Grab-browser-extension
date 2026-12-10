@@ -2888,6 +2888,39 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("explicit send drops untrusted cross-origin captions end to end", async () => {
+    mockPairedGrab();
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: false });
+    await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
+      tabId: 7,
+      incognito: false,
+      referer: "https://example.com/watch",
+      captions: [
+        {
+          url: "https://evil.example.net/caption.vtt",
+          contentType: "text/vtt",
+          language: "en",
+          frameSniffed: false,
+        },
+        {
+          url: "https://subs.example.com/caption.vtt",
+          contentType: "text/vtt",
+          language: "en",
+          frameSniffed: false,
+        },
+      ],
+    });
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post);
+    const urls = JSON.parse(post.opts.body).captions.map((caption) => caption.url);
+    assert.deepEqual(
+      urls,
+      ["https://subs.example.com/caption.vtt"],
+      "untrusted cross-origin captions are dropped; same-origin ones still pass the filter"
+    );
+  });
+
   test("video-menu click restores frame-matched captions after a worker restart", async () => {
     const shared = {
       localSettings: { pairingCode: SECRET, forwardCookies: false },
