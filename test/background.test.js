@@ -2917,7 +2917,7 @@ describe("HTTP handoff to Grab", () => {
     assert.deepEqual(
       urls,
       ["https://subs.example.com/caption.vtt"],
-      "untrusted cross-origin captions are dropped; same-origin ones still pass the filter"
+      "untrusted cross-origin captions are dropped; same-origin/subdomain ones still pass the filter"
     );
   });
 

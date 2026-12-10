@@ -7899,17 +7899,47 @@ describe("caption sniffing", () => {
       const tracksUrl = "https://cdn.example.net/subs/token.json";
       const trackFetches = () => fetchCalls.filter((u) => u.includes("subs/token.json")).length;
 
-      // Config arrives before any detected video: not re-fetched, and the
-      // attempt is not burned - a later identical response can still parse.
+      // Config arrives before any detected video: not re-fetched yet, and
+      // the attempt is not burned - it is queued for the drain below.
       await sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 1000);
       assert.equal(trackFetches(), 0, "no re-fetch without detected video in the tab");
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+
+      // A DOM video report (frames-only detection) drains the queued config.
+      await chrome._listeners["tabs.onActivated"]({ tabId });
+      await new Promise((r) => setTimeout(r, 10));
+      await chrome._listeners["runtime.onMessage"](
+        { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/movie.mp4", blob: false }] },
+        { tab: { id: tabId } },
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(trackFetches(), 1, "queued config drains once video is detected");
+      assert.deepEqual(
+        bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
+        ["https://cdn.example.net/captions.en.vtt"],
+      );
+
+      // Media-only detection (no DOM frames, no manifest) also opens the gate.
+      const mediaTabId = 412;
+      await sniff(chrome, mediaTabId, tracksUrl, [header("content-type", "application/json")], 0, 1000);
+      assert.equal(trackFetches(), 1, "still gated before any detection on the new tab");
+      await sniff(chrome, mediaTabId, "https://cdn.example.com/clip.mp4", [
+        header("content-type", "video/mp4"),
+        header("content-length", "2048"),
+      ], 0, 2000);
+      await new Promise((r) => setTimeout(r, 50));
+      await sniff(chrome, mediaTabId, tracksUrl, [header("content-type", "application/json")], 0, 3000);
+      assert.equal(trackFetches(), 2, "media sniff opens the gate for a later config sniff");
+      assert.deepEqual(
+        bg.captionCandidatesForFrame(mediaTabId, 0).map((c) => c.url),
+        ["https://cdn.example.net/captions.en.vtt"],
+      );
 
       await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
         header("content-type", "application/vnd.apple.mpegurl"),
       ], 0, 2000);
       await sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 3000);
-      assert.equal(trackFetches(), 1, "same URL parses once video exists");
+      assert.equal(trackFetches(), 2, "same URL parses once video exists");
       assert.deepEqual(
         bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
         ["https://cdn.example.net/captions.en.vtt"],

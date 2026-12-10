@@ -1312,6 +1312,8 @@ const MAX_TRACK_LIST_BYTES = 65536;
 const MAX_TRACK_LIST_ATTEMPTS = 512;
 const TRACK_LIST_FETCH_TIMEOUT_MS = 3000;
 const trackListAttempts = new Set();
+const MAX_PENDING_TRACK_LISTS = 64;
+const pendingTrackLists = new Map();
 
 /// Read a track-list response with a hard byte budget enforced while
 /// streaming (Content-Length can lie or be absent/chunked).
@@ -1376,7 +1378,22 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     finds.frames, finds.sniffedByFrame, finds.mediaByFrame,
   ].some((map) => map instanceof Map &&
     [...map.values()].some((entries) => Array.isArray(entries) && entries.length > 0));
-  if (!hasDetectedVideo) return;
+  if (!hasDetectedVideo) {
+    // Queue for a drain when video is first detected: configs often load
+    // before any sniffable manifest and may never be re-issued. Bounded
+    // FIFO so a busy tab cannot grow this without limit.
+    const pendingKey = `${details.tabId}\n${details.frameId}\n${details.url}`;
+    if (pendingTrackLists.size >= MAX_PENDING_TRACK_LISTS) {
+      pendingTrackLists.delete(pendingTrackLists.keys().next().value);
+    }
+    pendingTrackLists.set(pendingKey, {
+      tabId: details.tabId,
+      frameId: details.frameId,
+      url: details.url,
+      timeStamp: details.timeStamp,
+    });
+    return;
+  }
   const key = `${details.tabId}\n${details.frameId}\n${details.url}`;
   if (trackListAttempts.has(key)) return;
   if (trackListAttempts.size >= MAX_TRACK_LIST_ATTEMPTS) {
@@ -1441,6 +1458,25 @@ async function noteSniffedTrackListCaptions(details, contentType) {
       ) || changed;
   }
   if (changed) await persistVideoFinds(details.tabId);
+}
+
+/// Re-run track-list fetches that arrived before any video was detected
+/// in their tab. Fire-and-forget: the fetcher swallows its own failures.
+function drainPendingTrackLists(tabId) {
+  for (const [key, pending] of [...pendingTrackLists]) {
+    if (pending.tabId !== tabId) continue;
+    pendingTrackLists.delete(key);
+    void noteSniffedTrackListCaptions(
+      {
+        tabId: pending.tabId,
+        frameId: pending.frameId,
+        url: pending.url,
+        timeStamp: pending.timeStamp,
+        responseHeaders: [],
+      },
+      "application/json",
+    );
+  }
 }
 
 /// Select the unique nearest playback/session anchor for one caption event.
@@ -2064,6 +2100,7 @@ async function onSniffedResponse(details) {
   if (!changed) return;
   await persistVideoFinds(details.tabId);
   onVideoEvent(details.tabId);
+  drainPendingTrackLists(details.tabId);
   // A sniffed manifest may belong to a shadow-root player whose play
   // events never reach the document. Nudge the requesting frame to re-sweep
   // (wiring shadow roots); debounced, with one retry in case the player mounts
@@ -2440,6 +2477,7 @@ async function onVideoReport(msg, sender) {
   if (changed) {
     await persistVideoFinds(tabId);
     onVideoEvent(tabId);
+    drainPendingTrackLists(tabId);
   }
 }
 
@@ -2463,6 +2501,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   const attemptPrefix = `${tabId}\n`;
   for (const key of [...trackListAttempts]) {
     if (key.startsWith(attemptPrefix)) trackListAttempts.delete(key);
+  }
+  for (const key of [...pendingTrackLists.keys()]) {
+    if (key.startsWith(attemptPrefix)) pendingTrackLists.delete(key);
   }
   manifestCandidateRateLimits.delete(tabId);
   videoFinds.delete(tabId);
