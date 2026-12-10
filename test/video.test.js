@@ -7869,6 +7869,50 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("track-list JSON is only re-fetched once video is detected in the tab", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetchCalls = [];
+    globalThis.fetch = async (url, opts) => {
+      fetchCalls.push(String(url));
+      if (String(url).includes("subs/token.json")) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify([{
+            file: "https://cdn.example.net/captions.en.vtt",
+            label: "English",
+            kind: "captions",
+          }]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 411;
+      const tracksUrl = "https://cdn.example.net/subs/token.json";
+      const trackFetches = () => fetchCalls.filter((u) => u.includes("subs/token.json")).length;
+
+      // Config arrives before any detected video: not re-fetched, and the
+      // attempt is not burned - a later identical response can still parse.
+      await sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 1000);
+      assert.equal(trackFetches(), 0, "no re-fetch without detected video in the tab");
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+
+      await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 2000);
+      await sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 3000);
+      assert.equal(trackFetches(), 1, "same URL parses once video exists");
+      assert.deepEqual(
+        bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
+        ["https://cdn.example.net/captions.en.vtt"],
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("generic text/plain responses are ignored", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
