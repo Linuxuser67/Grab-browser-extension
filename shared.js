@@ -72,6 +72,16 @@ function toGrabUrl(url) {
 const fitsGrabUrl = (u) =>
   typeof u === "string" && utf8Bytes(u) <= MAX_GRAB_URL_BYTES;
 
+/// Parse the comma-separated skip-types setting into normalized
+/// extensions (trimmed, lowercased, leading dot stripped, empties
+/// dropped). Shared by isSkipped and normalizeSettings so the saved
+/// setting and the interception check can never drift apart.
+const parseSkipTypes = (list) =>
+  String(list || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
+    .filter(Boolean);
+
 function isSkipped(url, skipTypes, filename = "") {
   if (!skipTypes) return false;
   const extensionOf = (value) => {
@@ -88,10 +98,7 @@ function isSkipped(url, skipTypes, filename = "") {
   if (typeof filename === "string" && filename) {
     extensions.push(extensionOf(filename));
   }
-  return skipTypes
-    .split(",")
-    .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
-    .some((s) => s !== "" && extensions.includes(s));
+  return parseSkipTypes(skipTypes).some((s) => extensions.includes(s));
 }
 
 /// Normalize settings at the storage boundary so both UI pages and the
@@ -99,11 +106,7 @@ function isSkipped(url, skipTypes, filename = "") {
 function normalizeSettings(raw = {}) {
   return {
     interceptDownloads: !!raw.interceptDownloads,
-    skipTypes: String(raw.skipTypes || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
-      .filter((s) => s !== "")
-      .join(", "),
+    skipTypes: parseSkipTypes(raw.skipTypes).join(", "),
     showContextMenu: raw.showContextMenu !== false,
     detectVideos: raw.detectVideos !== false,
     minSizeMB: Math.max(0, Math.floor(Number(raw.minSizeMB) || 0)),
