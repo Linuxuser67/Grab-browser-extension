@@ -1,0 +1,30 @@
+/* Shared by popup.html and options.html. Page-specific variables and rules
+   stay in each page's inline style block, which loads after this sheet. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1e1e1e;
+  --border: #d0d0d0;
+  --input-bg: #ffffff;
+  --saved: #1a7f37;
+  --accent: #1a73e8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e;
+    --fg: #e8e8e8;
+    --border: #404040;
+    --input-bg: #2d2d2d;
+    --saved: #4caf50;
+    --accent: #8ab4f8;
+  }
+}
+label.checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+label.checkbox input {
+  accent-color: var(--accent);
+}
