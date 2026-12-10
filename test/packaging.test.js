@@ -11,6 +11,7 @@ const PACKAGER = path.join(ROOT, "build-aux", "package-extension.py");
 const EXPECTED_RUNTIME_FILES = [
   "LICENSE",
   "LICENSES/LUCIDE-SETTINGS-ICON.txt",
+  "LICENSES/media-bridge.txt",
   "background.js",
   "content.js",
   "handoff.js",
