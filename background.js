@@ -29,6 +29,7 @@ const BACKGROUND_SCRIPTS = Object.freeze([
   "intercept.js",
   "video-state.js",
   "hls.js",
+  "captions.js",
   "video-menu.js",
   "video-scripts.js",
 ]);
