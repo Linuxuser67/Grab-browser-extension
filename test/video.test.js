@@ -7601,6 +7601,11 @@ describe("caption sniffing", () => {
           ok: true,
           text: async () => JSON.stringify([
             {
+              file: "https://user:pass@cdn.example.net/captions.it.vtt",
+              label: "Italian",
+              kind: "captions",
+            },
+            {
               file: "https://cdn.example.net/captions.en.vtt",
               label: "English - English",
               kind: "captions",
@@ -7609,6 +7614,16 @@ describe("caption sniffing", () => {
             {
               file: "https://subs.example.net/captions.es.vtt",
               label: "Spanish",
+              kind: "captions",
+            },
+            {
+              file: "captions.fr.vtt",
+              label: "French",
+              kind: "captions",
+            },
+            {
+              file: "//evil.example.org/captions.de.vtt",
+              label: "German",
               kind: "captions",
             },
             {
@@ -7642,11 +7657,15 @@ describe("caption sniffing", () => {
       assert.deepEqual(candidates.map((c) => c.url), [
         "https://cdn.example.net/captions.en.vtt",
         "https://subs.example.net/captions.es.vtt",
+        "https://cdn.example.net/subs/captions.fr.vtt",
+        "https://evil.example.org/captions.de.vtt",
       ]);
-      assert.deepEqual(candidates.map((c) => c.language), ["en", "es"]);
+      assert.deepEqual(candidates.map((c) => c.language), ["en", "es", "fr", "de"]);
       // Only the same-origin-as-config track earns sniffed trust; the
       // cross-origin JSON-named track stays subject to the origin filter.
-      assert.deepEqual(candidates.map((c) => c.frameSniffed), [true, false]);
+      // Same-origin-as-config (absolute or resolved-relative) is trusted;
+      // cross-origin and protocol-relative names are recorded untrusted.
+      assert.deepEqual(candidates.map((c) => c.frameSniffed), [true, false, true, false]);
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), [], "other frames stay empty");
 
       const trackFetches = fetchCalls.filter(([url]) => url.includes("subs/token.json"));
@@ -7815,6 +7834,36 @@ describe("caption sniffing", () => {
         "private/loopback config URLs are never re-requested from the worker",
       );
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("an http track-list config never mints sniffed trust", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("subs/token.json")) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify([{
+            file: "http://cdn.example.net/captions.en.vtt",
+            label: "English",
+            kind: "captions",
+          }]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 410;
+      await sniff(chrome, tabId, "http://cdn.example.net/subs/token.json", [
+        header("content-type", "application/json"),
+      ], 0, 1000);
+      const candidates = bg.captionCandidatesForFrame(tabId, 0);
+      assert.equal(candidates.length, 1, "the http track is still recorded");
+      assert.equal(candidates[0].frameSniffed, false, "http configs cannot mint trust");
     } finally {
       globalThis.fetch = originalFetch;
     }
