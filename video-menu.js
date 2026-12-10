@@ -1358,6 +1358,10 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     return;
   }
   if (!ct.includes("json") && !path.endsWith(".json")) return;
+  // Never re-request private/loopback/credentialed URLs from the worker:
+  // reuse the HLS inspection fetch guard (public hosts only here, since a
+  // track config has no same-host private requester to vouch for it).
+  if (!isHlsPlaylistFetchAllowed(details.url)) return;
   const declared = Number(sniffedHeader(details.responseHeaders, "content-length"));
   if (Number.isFinite(declared) && declared > MAX_TRACK_LIST_BYTES) return;
   const key = `${details.tabId}\n${details.frameId}\n${details.url}`;
@@ -1398,7 +1402,22 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   await restoreVideoFinds(details.tabId);
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   let changed = false;
+  let configOrigin = "";
+  try {
+    configOrigin = new URL(details.url).origin;
+  } catch {
+    // details.url was already parsed above; unreachable in practice.
+  }
   for (const track of captionTracksFromJson(parsed, details.url)) {
+    // JSON naming a track on its own origin is config-equivalent to the
+    // player fetching it directly; cross-origin names stay untrusted and
+    // face the handoff origin filter like any page-supplied URL.
+    let trusted = false;
+    try {
+      trusted = configOrigin !== "" && new URL(track.url).origin === configOrigin;
+    } catch {
+      trusted = false;
+    }
     changed =
       noteCaption(
         details.tabId,
@@ -1407,6 +1426,7 @@ async function noteSniffedTrackListCaptions(details, contentType) {
         track.contentType,
         observedAt,
         track.language,
+        trusted,
       ) || changed;
   }
   if (changed) await persistVideoFinds(details.tabId);
@@ -2011,6 +2031,7 @@ async function onSniffedResponse(details) {
         details.url,
         sniffedHeader(details.responseHeaders, "content-language"),
       ),
+      true,
     );
     if (added) await persistVideoFinds(details.tabId);
     return;

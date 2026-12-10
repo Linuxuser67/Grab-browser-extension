@@ -7601,7 +7601,7 @@ describe("caption sniffing", () => {
           ok: true,
           text: async () => JSON.stringify([
             {
-              file: "https://subs.example.net/captions.en.vtt",
+              file: "https://cdn.example.net/captions.en.vtt",
               label: "English - English",
               kind: "captions",
               default: true,
@@ -7640,11 +7640,13 @@ describe("caption sniffing", () => {
 
       const candidates = bg.captionCandidatesForFrame(tabId, 2);
       assert.deepEqual(candidates.map((c) => c.url), [
-        "https://subs.example.net/captions.en.vtt",
+        "https://cdn.example.net/captions.en.vtt",
         "https://subs.example.net/captions.es.vtt",
       ]);
       assert.deepEqual(candidates.map((c) => c.language), ["en", "es"]);
-      assert.ok(candidates.every((c) => c.frameSniffed === true));
+      // Only the same-origin-as-config track earns sniffed trust; the
+      // cross-origin JSON-named track stays subject to the origin filter.
+      assert.deepEqual(candidates.map((c) => c.frameSniffed), [true, false]);
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), [], "other frames stay empty");
 
       const trackFetches = fetchCalls.filter(([url]) => url.includes("subs/token.json"));
@@ -7673,7 +7675,7 @@ describe("caption sniffing", () => {
         return {
           ok: true,
           text: async () => JSON.stringify([{
-            file: "https://subs.example.net/captions.en.vtt",
+            file: "https://cdn.example.net/captions.en.vtt",
             label: "English",
             kind: "captions",
           }]),
@@ -7705,7 +7707,7 @@ describe("caption sniffing", () => {
       await third._restoreVideoFinds(tabId);
       const candidates = third.captionCandidatesForFrame(tabId, 2);
       assert.deepEqual(candidates.map((c) => c.url), [
-        "https://subs.example.net/captions.en.vtt",
+        "https://cdn.example.net/captions.en.vtt",
       ]);
       assert.ok(candidates.every((c) => c.frameSniffed === true));
       assert.ok(
@@ -7782,6 +7784,37 @@ describe("caption sniffing", () => {
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url), [
         "https://subs.example.net/captions.es.vtt",
       ], "the oversize response records nothing");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a track-list JSON on a private host is never re-fetched", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetchCalls = [];
+    globalThis.fetch = async (url, opts) => {
+      fetchCalls.push([String(url), opts]);
+      return { ok: true, text: async () => "[]" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 409;
+      await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 1000);
+      await sniff(chrome, tabId, "https://127.0.0.1:8765/config.json", [
+        header("content-type", "application/json"),
+      ], 0, 2000);
+      await sniff(chrome, tabId, "http://192.168.1.5/config.json", [
+        header("content-type", "application/json"),
+      ], 0, 3000);
+      assert.equal(
+        fetchCalls.filter(([url]) => url.includes("config.json")).length,
+        0,
+        "private/loopback config URLs are never re-requested from the worker",
+      );
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
     } finally {
       globalThis.fetch = originalFetch;
     }

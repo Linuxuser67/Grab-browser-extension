@@ -1606,9 +1606,16 @@ function boundCaptionsByFrame(captionsByFrame) {
 
 /// Record one sniffed caption response for a tab/frame. Returns true when the
 /// bounded candidate list changed (so the caller can persist it).
-function noteCaption(tabId, frameId, url, contentType, observedAt, language) {
+/// Record one caption candidate. `trusted` marks provenance the handoff
+/// origin filter exempts: an actual .vtt/.srt network response observed
+/// in this frame, or a track named by a same-origin track-list config.
+/// Page-supplied JSON naming a cross-origin URL is recorded untrusted and
+/// stays subject to captionSharesSourceOrigin at handoff.
+function noteCaption(tabId, frameId, url, contentType, observedAt, language, trusted = false) {
   if (!tabScope(tabId)) return false;
-  const entry = normalizeCaptionEntry({ url, contentType, observedAt, language, frameSniffed: true });
+  const entry = normalizeCaptionEntry({
+    url, contentType, observedAt, language, frameSniffed: trusted === true,
+  });
   if (!entry) return false;
   const f = getOrCreateFinds(tabId);
   if (!(f.captionsByFrame instanceof Map)) f.captionsByFrame = new Map();
