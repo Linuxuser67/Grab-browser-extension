@@ -2859,6 +2859,34 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("explicit send forwards same-frame sniffed captions from an unrelated CDN", async () => {
+    mockPairedGrab();
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: false });
+    await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
+      tabId: 7,
+      incognito: false,
+      referer: "https://example.com/watch",
+      captions: [
+        {
+          url: "https://unrelated.example.net/captions.en.vtt",
+          contentType: "text/vtt",
+          language: "en",
+          frameSniffed: true,
+        },
+        { url: "https://evil.example.net/caption.vtt", contentType: "text/vtt", language: "en" },
+      ],
+    });
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post);
+    const urls = JSON.parse(post.opts.body).captions.map((caption) => caption.url);
+    assert.deepEqual(
+      urls,
+      ["https://unrelated.example.net/captions.en.vtt"],
+      "same-frame sniffed captions forward regardless of caption CDN; unprovenanced ones do not"
+    );
+  });
+
   test("video-menu click restores frame-matched captions after a worker restart", async () => {
     const shared = {
       localSettings: { pairingCode: SECRET, forwardCookies: false },

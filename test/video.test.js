@@ -7573,7 +7573,7 @@ describe("caption sniffing", () => {
       ], 0, 1234);
 
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), [{
-        url, contentType: "text/vtt", observedAt: 1234, language: "en",
+        url, contentType: "text/vtt", observedAt: 1234, language: "en", frameSniffed: true,
       }]);
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 3), [], "other frames stay empty");
       const finds = bg._videoFinds.get(tabId);
@@ -7584,6 +7584,60 @@ describe("caption sniffing", () => {
         chrome._calls.some(([name, id]) => name === "menus.create" && String(id).startsWith("grabVideo:")),
         false,
       );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a track-list JSON response records its caption tracks for the frame", async () => {
+    const originalFetch = globalThis.fetch;
+    const tracksUrl = "https://cdn.example.net/subs/token.json";
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("subs/token.json")) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify([
+            {
+              file: "https://subs.example.net/captions.en.vtt",
+              label: "English - English",
+              kind: "captions",
+              default: true,
+            },
+            {
+              file: "https://subs.example.net/captions.es.vtt",
+              label: "Spanish",
+              kind: "captions",
+            },
+            {
+              file: "https://example.net/poster.jpg",
+              label: "Poster",
+              kind: "metadata",
+            },
+          ]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 403;
+      // A sniffed manifest first: track lists only pair with detected video.
+      await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 2, 1000);
+      await sniff(chrome, tabId, tracksUrl, [
+        header("content-type", "application/json"),
+      ], 2, 2000);
+
+      const candidates = bg.captionCandidatesForFrame(tabId, 2);
+      assert.deepEqual(candidates.map((c) => c.url), [
+        "https://subs.example.net/captions.en.vtt",
+        "https://subs.example.net/captions.es.vtt",
+      ]);
+      assert.deepEqual(candidates.map((c) => c.language), ["en", "es"]);
+      assert.ok(candidates.every((c) => c.frameSniffed === true));
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), [], "other frames stay empty");
     } finally {
       globalThis.fetch = originalFetch;
     }
