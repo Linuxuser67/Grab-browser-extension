@@ -24,6 +24,7 @@ RUNTIME_FILES = (
     "options.js",
     "popup.html",
     "popup.js",
+    "settings.css",
     "settings.js",
     "shared.js",
     "video-menu.js",

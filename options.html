@@ -4,28 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Grab Options</title>
+    <link rel="stylesheet" href="settings.css" />
     <style>
       :root {
-        color-scheme: light dark;
-        --bg: #ffffff;
-        --fg: #1e1e1e;
         --hint: #666666;
-        --border: #d0d0d0;
-        --input-bg: #ffffff;
-        --accent: #1a73e8;
-        --saved: #1a7f37;
         --danger: #c5221f;
         --button-fg: #ffffff;
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #1e1e1e;
-          --fg: #e8e8e8;
-          --hint: #b0b0b0;
           --border: #484848;
-          --input-bg: #2d2d2d;
-          --accent: #8ab4f8;
-          --saved: #4caf50;
+          --hint: #b0b0b0;
           --danger: #f28b82;
           --button-fg: #1e1e1e;
         }
@@ -67,16 +56,9 @@
         display: block;
         margin: 0 0 4px;
       }
-      label.checkbox {
-        display: flex;
-        align-items: flex-start;
-        gap: 8px;
-        cursor: pointer;
-      }
       label.checkbox input {
         flex: 0 0 auto;
         margin: 4px 0 0;
-        accent-color: var(--accent);
       }
       .hint {
         margin: 4px 0 0;
