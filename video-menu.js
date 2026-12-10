@@ -886,6 +886,18 @@ async function resolvedBlobVideoUrlForFrame(tabId, frameId, targetVideo = null) 
   const manifests = sniffedManifestsForFrame(finds, frameId);
   const sniffTimes = sniffTimesForFrame(finds, frameId);
   const firstSeenTimes = sniffFirstSeenTimesForFrame(finds, frameId);
+  return resolveBlobVideoUrl(
+    tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
+  );
+}
+
+/// Shared core of blob resolution: the attributed manifest winner, else a
+/// unique attributed whole-media URL. Used by the shipped per-frame loop
+/// and by the single-element right-click seam above, so the tests that
+/// exercise the seam prove the shipped path too.
+async function resolveBlobVideoUrl(
+  tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
+) {
   const attributed = attributedManifestUrlsForVideo(
     videos,
     video,
@@ -1077,36 +1089,10 @@ async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
       continue;
     }
     if (!video || video.blob !== true) continue;
-    const attributed = attributedManifestUrlsForVideo(
-      videos,
-      video,
-      manifests,
-      sniffTimes,
-      firstSeenTimes,
-      finds,
-      frameId,
+    const resolved = await resolveBlobVideoUrl(
+      tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
     );
-    const best = await bestManifestForVideo(tabId, finds, frameId, attributed, video);
-    if (best) {
-      urls.push(best);
-      continue;
-    }
-
-    const wholeMedia = wholeMediaUrlsForFrame(finds, frameId);
-    const attributedMedia = attributedManifestUrlsForVideo(
-      videos,
-      video,
-      wholeMedia,
-      sniffTimes,
-      firstSeenTimes,
-      finds,
-      frameId,
-    );
-    const uniqueMedia = dedupeVideoUrlsByPath(
-      attributedMedia.map((url) => ({ url, frameId })),
-      finds,
-    );
-    if (uniqueMedia.length === 1) urls.push(uniqueMedia[0].url);
+    if (resolved) urls.push(resolved);
   }
   return urls;
 }
