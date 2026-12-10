@@ -208,13 +208,6 @@ function hlsRequesterOriginFor(finds, frameId, url, tabOrigin = null) {
     (frameId === 0 ? tabOrigin : null);
 }
 
-/// Classify a sniffed response URL: "manifest" for HLS/DASH playlists,
-/// "media" for direct video files, "caption" for .vtt/.srt subtitle responses,
-/// null for everything else (segments, audio, images, pages). Manifests win on
-/// content type alone because some are served extensionless; extensionless
-/// media is NOT guessed because DASH segments look exactly like that.
-
-
 // Keep the complete context-menu name, including a truncation ellipsis,
 // within 32 grapheme clusters. File/folder names and page titles share the cap.
 const NAME_MAX = 32;
@@ -353,8 +346,6 @@ function menuRowTitle(name, quality) {
     .replace(/%/g, "%%");
 }
 
-/// "hls", "dash" or null (a direct file), by URL extension only.
-
 /// Menu model for one detected URL: {url, kind, rows}. `ctx.height` is
 /// the height the player reported for a direct file.
 function buildVideoEntry(url, ctx = {}) {
@@ -376,10 +367,6 @@ function uniqueLabels(labels) {
 }
 
 
-/// Group HLS/DASH manifests and their sibling rendition URLs using a
-/// site-agnostic stream-directory key. Exact URLs with rotating auth tokens
-/// are also compared by origin + path.
-
 /// Directory key for standard-named HLS/DASH manifests. A direct rendition
 /// beside the manifest belongs to the same stream family, not a second video.
 function manifestFolderKey(url, kind) {
@@ -399,9 +386,6 @@ function manifestFolderKey(url, kind) {
     return null;
   }
 }
-
-/// A sniffed/DOM kind that denotes a playlist rather than a direct file.
-
 
 /// Prefer confirmed HLS masters over only the child playlists they explicitly
 /// reference. Public hosts are inspected by Grab through its guarded resolver;
@@ -810,7 +794,6 @@ function videoManifestPriority(url, kinds, finds = null, frameId = null) {
 
 /// A lone active player owns every manifest observed in its frame. With
 /// concurrent players, use each stream's first request time to disambiguate.
-
 async function bestManifestForVideo(tabId, finds, frameId, candidates, targetVideo = null) {
   if (!candidates || candidates.length === 0) return null;
   const kinds = kindsForFrame(finds, frameId);
@@ -982,28 +965,6 @@ function videoUrlCandidatePriority(finds, url, frameId = null) {
     : 10;
 }
 
-
-/// Query parameter values used for adaptive HLS identity.
-
-/// Promote a name only after four distinct values for one HLS path/frame in 30s.
-/// The bounded manifest list and last-seen map provide the rolling history.
-
-/// Re-key one frame's URL lists and metadata from a supplied previous identity
-/// to the identity currently selected by videoUrlIdentityKey.
-
-/// Expired adaptive names must be removed from identity *and* metadata keys.
-/// Otherwise the URL helper would restore the query while the maps still use the
-/// collapsed key, breaking timing and attribution after an idle period.
-
-/// Re-key state for one path when one or more new parameters become volatile.
-/// Previously rotating names stay excluded; newly promoted names are restored
-/// in the old key so metadata moves cleanly to the new, more compact identity.
-
-/// Build a stable request identity while ignoring recognized auth parameters
-/// and parameters observed rotating for this frame/path.
-
-/// Retained non-auth query parameters identify a stream variant. Used when
-/// matching path-only child keys returned by the paired HLS inspection API.
 
 /// Deduplicate URL/frame candidates while retaining non-auth query parameters.
 /// Identity may span frames, but ranking always uses the frame that observed
@@ -1559,17 +1520,6 @@ function captionCandidatesForStream(tabId, frameId, url, peerUrls = []) {
       Math.abs(b.observedAt - (targetAnchor ?? 0)))
     .slice(0, 4);
 }
-
-/// Origin + pathname of a URL, ignoring query strings and fragments.
-/// Used to dedupe and match playlists whose auth tokens rotate.
-/// (Path-key technique ported from jvillegasd/media-bridge, MIT,
-/// Copyright (c) 2026 Johnny Villegas.)
-
-/// True for a URL that asks the server for part of a file: "bytestart" /
-/// "byteend" / "byte_range" parameters (Facebook-style CDNs) or a numeric
-/// "range=0-999" (googlevideo). Such a URL is a slice, not the video. Applied
-/// to whole-media candidates only, never to manifests.
-
 
 function wholeMediaUrlsForFrame(finds, frameId) {
   const urls = finds.wholeMediaByFrame instanceof Map
@@ -2232,7 +2182,6 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   }
 });
 
-/// Content-script video reports. Dispatched from the single runtime listener below.
 function classifyVideoReport(msg, finds, frameId) {
   const candidates = normalizeVideoReport(msg.videos);
   const previousVideos = finds.frames.get(frameId) || [];
@@ -2395,7 +2344,6 @@ function updateVideoReportTitle(finds, frameId, msg) {
   return true;
 }
 
-/// Content-script video reports. Dispatched from the single runtime listener below.
 async function onManifestBodyDetection(msg, sender) {
   if (!videoUi.detectVideosOn) return;
   const tabId = sender && sender.tab && sender.tab.id;

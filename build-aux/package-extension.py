@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_FILES = (
     "LICENSE",
     "LICENSES/LUCIDE-SETTINGS-ICON.txt",
+    "LICENSES/media-bridge.txt",
     "background.js",
     "content.js",
     "handoff.js",

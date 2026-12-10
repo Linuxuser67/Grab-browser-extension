@@ -122,6 +122,11 @@ function isExtensionlessMediaSegmentUrl(url) {
   }
 }
 
+/// Classify a sniffed response URL: "manifest" for HLS/DASH playlists,
+/// "media" for direct video files, "caption" for .vtt/.srt subtitle responses,
+/// null for everything else (segments, audio, images, pages). Manifests win on
+/// content type alone because some are served extensionless; extensionless
+/// media is NOT guessed because DASH segments look exactly like that.
 function classifyStream(url, contentType, responseDetails = null) {
   const u = String(url || "").toLowerCase();
   if (!/^https?:\/\//i.test(u)) return null;
@@ -346,6 +351,8 @@ function queryParameterSignatures(url, parsedUrl = null) {
   return signatures;
 }
 
+/// Promote a name only after four distinct values for one HLS path/frame in 30s.
+/// The bounded manifest list and last-seen map provide the rolling history.
 function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
   let parsed;
   try { parsed = new URL(url); } catch { return []; }
@@ -432,6 +439,9 @@ function observeAdaptiveQueryVariants(finds, frameId, url, observedAt) {
   return promotedNames;
 }
 
+/// Re-key state for one path when one or more new parameters become volatile.
+/// Previously rotating names stay excluded; newly promoted names are restored
+/// in the old key so metadata moves cleanly to the new, more compact identity.
 function rekeyAdaptiveQueryPath(finds, frameId, pathKey, oldIdentityForUrl) {
   const listMaps = [finds.sniffedByFrame, finds.mediaByFrame, finds.wholeMediaByFrame];
   const urls = [];
@@ -486,6 +496,9 @@ function rekeyAdaptiveQueryPath(finds, frameId, pathKey, oldIdentityForUrl) {
   return true;
 }
 
+/// Expired adaptive names must be removed from identity *and* metadata keys.
+/// Otherwise the URL helper would restore the query while the maps still use the
+/// collapsed key, breaking timing and attribution after an idle period.
 function pruneExpiredAdaptiveQueryMarkers(finds, frameId, now = Date.now()) {
   const paths = finds && finds.rotatingQueryParamsByFrame instanceof Map
     ? finds.rotatingQueryParamsByFrame.get(frameId)
@@ -535,6 +548,8 @@ function collapseAdaptiveQueryPath(finds, frameId, pathKey, newlyRotatingNames) 
   );
 }
 
+/// Retained non-auth query parameters identify a stream variant. Used when
+/// matching path-only child keys returned by the paired HLS inspection API.
 function videoUrlIdentityKeyFromParsed(
   parsed,
   finds = null,
@@ -576,6 +591,8 @@ function videoUrlIdentityKeyFromParsed(
   return pathKey + (query ? `?${query}` : "");
 }
 
+/// Build a stable request identity while ignoring recognized auth parameters
+/// and parameters observed rotating for this frame/path.
 function videoUrlIdentityKey(url, finds = null, frameId = null, additionallyIgnoredNames = null) {
   try {
     return videoUrlIdentityKeyFromParsed(
@@ -599,6 +616,10 @@ function videoUrlQueryIdentityKey(url, finds = null, frameId = null) {
   }
 }
 
+/// Origin + pathname of a URL, ignoring query strings and fragments.
+/// Used to dedupe and match playlists whose auth tokens rotate.
+/// (Path-key technique ported from jvillegasd/media-bridge, MIT,
+/// Copyright (c) 2026 Johnny Villegas; see LICENSES/media-bridge.txt.)
 function urlPathKey(u) {
   try {
     const p = new URL(u);
@@ -608,6 +629,10 @@ function urlPathKey(u) {
   }
 }
 
+/// True for a URL that asks the server for part of a file: "bytestart" /
+/// "byteend" / "byte_range" parameters (Facebook-style CDNs) or a numeric
+/// "range=0-999" (googlevideo). Such a URL is a slice, not the video. Applied
+/// to whole-media candidates only, never to manifests.
 function isByteRangeSliceUrl(url) {
   try {
     const { searchParams } = new URL(url);
@@ -2335,6 +2360,8 @@ function restoreKeyedValues(candidates, limit, valid) {
   return out;
 }
 
+/// Re-key one frame's URL lists and metadata from a supplied previous identity
+/// to the identity currently selected by videoUrlIdentityKey.
 function rekeyRestoredVideoMetadata(map, urlsForFrame, finds) {
   if (!(map instanceof Map)) return;
   for (const [frameId, values] of map) {
