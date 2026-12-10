@@ -236,13 +236,13 @@ function manifestProtocolHint(url, contentType) {
 }
 
 function sniffedUrlsForFrame(finds, frameId) {
-  if (finds.sniffedByFrame instanceof Map) return finds.sniffedByFrame.get(frameId) || [];
-  return frameId === 0 && Array.isArray(finds.sniffed) ? finds.sniffed : [];
+  return finds.sniffedByFrame instanceof Map ? finds.sniffedByFrame.get(frameId) || [] : [];
 }
 
 function kindsForFrame(finds, frameId) {
-  if (finds.kindsByFrame instanceof Map) return finds.kindsByFrame.get(frameId) || new Map();
-  return frameId === 0 && finds.kinds instanceof Map ? finds.kinds : new Map();
+  return finds.kindsByFrame instanceof Map
+    ? finds.kindsByFrame.get(frameId) || new Map()
+    : new Map();
 }
 
 function sniffTimesForFrame(finds, frameId) {
