@@ -35,6 +35,7 @@ function normalizeVideoLifecycle(value) {
 // Shared stream classification, URL identity and adaptive-query bookkeeping.
 /// Bound menu creation and per-tab DOM snapshots while retaining many videos.
 const MAX_VIDEO_ITEMS = 50;
+const MAX_VIDEO_ELEMENT_ID = 1_000_000_000;
 const MAX_VIDEO_HEIGHT = 8640;
 
 /// Normalize page-reported intrinsic height before it enters worker state.
@@ -1462,34 +1463,49 @@ function validSniffedOrigin(value) {
 
 /// A blob URL is retained only as a short-lived element identity for matching
 /// context-menu clicks. It is never included in a handoff to Grab.
+/// Clean one page-reported or restored video entry, or null to drop it.
+/// `seen` dedupes by resolved source/blob identity across the whole list.
+function normalizeVideoItem(video, seen) {
+  if (!video || typeof video !== "object") return null;
+  const src = validVideoSourceUrl(video.src) ? video.src : null;
+  const blobUrl = validBlobUrl(video.blobUrl);
+  if (!src && video.blob !== true) return null;
+  const identity = src || blobUrl;
+  if (identity) {
+    if (seen.has(identity)) return null;
+    seen.add(identity);
+  }
+  const item = { src, blob: video.blob === true };
+  const title = boundedVideoTitle(video.title);
+  if (title) item.title = title;
+  if (blobUrl) item.blobUrl = blobUrl;
+  const height = normalizedVideoHeight(video.height);
+  if (height > 0) item.height = height;
+  if (
+    Number.isSafeInteger(video.elementId) &&
+    video.elementId > 0 &&
+    video.elementId <= MAX_VIDEO_ELEMENT_ID
+  ) {
+    item.elementId = video.elementId;
+  }
+  if (
+    Number.isFinite(video.loadStartedAt) &&
+    video.loadStartedAt >= 0 &&
+    video.loadStartedAt <= Date.now() + 60_000
+  ) {
+    item.loadStartedAt = video.loadStartedAt;
+  }
+  return item;
+}
+
 function normalizeVideoReport(rawVideos) {
   const input = Array.isArray(rawVideos) ? rawVideos.slice(0, MAX_VIDEO_ITEMS) : [];
   const out = [];
   const seen = new Set();
   for (const video of input) {
     if (out.length >= MAX_VIDEO_ITEMS) break;
-    if (!video || typeof video !== "object") continue;
-    const src = validVideoSourceUrl(video.src) ? video.src : null;
-    const blobUrl = validBlobUrl(video.blobUrl);
-    if (!src && video.blob !== true) continue;
-    const key = src || blobUrl;
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
-    const item = { src, blob: video.blob === true };
-    const title = boundedVideoTitle(video.title);
-    if (title) item.title = title;
-    if (blobUrl) item.blobUrl = blobUrl;
-    const height = normalizedVideoHeight(video.height);
-    if (height > 0) item.height = height;
-    if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
-      item.elementId = video.elementId;
-    }
-    if (
-      Number.isFinite(video.loadStartedAt) &&
-      video.loadStartedAt >= 0 &&
-      video.loadStartedAt <= Date.now() + 60_000
-    ) item.loadStartedAt = video.loadStartedAt;
-    out.push(item);
+    const item = normalizeVideoItem(video, seen);
+    if (item) out.push(item);
   }
   return out;
 }
@@ -1631,28 +1647,8 @@ function snapshotVideoEntries(_frameId, videos, remaining) {
   const seen = new Set();
   for (const video of videos) {
     if (remaining <= out.length) break;
-    if (!video || typeof video !== "object") continue;
-    const src = validVideoSourceUrl(video.src) ? video.src : null;
-    const blobUrl = validBlobUrl(video.blobUrl);
-    if (!src && video.blob !== true) continue;
-    const identity = src || blobUrl;
-    if (identity && seen.has(identity)) continue;
-    if (identity) seen.add(identity);
-    const saved = { src, blob: video.blob === true };
-    const title = boundedVideoTitle(video.title);
-    if (title) saved.title = title;
-    if (blobUrl) saved.blobUrl = blobUrl;
-    const height = normalizedVideoHeight(video.height);
-    if (height > 0) saved.height = height;
-    if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
-      saved.elementId = video.elementId;
-    }
-    if (
-      Number.isFinite(video.loadStartedAt) &&
-      video.loadStartedAt >= 0 &&
-      video.loadStartedAt <= Date.now() + 60_000
-    ) saved.loadStartedAt = video.loadStartedAt;
-    out.push(saved);
+    const saved = normalizeVideoItem(video, seen);
+    if (saved) out.push(saved);
   }
   return out;
 }
@@ -2392,27 +2388,9 @@ function restoreSavedVideoFrames(savedFrames) {
     const videos = [];
     const seen = new Set();
     for (const video of savedVideos.slice(0, MAX_VIDEO_ITEMS)) {
-      if (remaining <= 0 || !video || typeof video !== "object") continue;
-      const src = validVideoSourceUrl(video.src) ? video.src : null;
-      const blobUrl = validBlobUrl(video.blobUrl);
-      if (!src && video.blob !== true) continue;
-      const identity = src || blobUrl;
-      if (identity && seen.has(identity)) continue;
-      if (identity) seen.add(identity);
-      const item = { src, blob: video.blob === true };
-      const title = boundedVideoTitle(video.title);
-      if (title) item.title = title;
-      if (blobUrl) item.blobUrl = blobUrl;
-      const height = normalizedVideoHeight(video.height);
-      if (height > 0) item.height = height;
-      if (Number.isSafeInteger(video.elementId) && video.elementId > 0 && video.elementId <= 1_000_000_000) {
-        item.elementId = video.elementId;
-      }
-      if (
-        Number.isFinite(video.loadStartedAt) &&
-        video.loadStartedAt >= 0 &&
-        video.loadStartedAt <= Date.now() + 60_000
-      ) item.loadStartedAt = video.loadStartedAt;
+      if (remaining <= 0) continue;
+      const item = normalizeVideoItem(video, seen);
+      if (!item) continue;
       videos.push(item);
       remaining -= 1;
     }
