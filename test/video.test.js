@@ -7787,6 +7787,9 @@ describe("caption sniffing", () => {
       const chrome = makeChrome();
       const bg = loadBackground(chrome);
       const tabId = 406;
+      await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 500);
       await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
         header("content-type", "application/json"),
       ], 0, 1000);
@@ -7858,6 +7861,9 @@ describe("caption sniffing", () => {
       const chrome = makeChrome();
       const bg = loadBackground(chrome);
       const tabId = 410;
+      await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 500);
       await sniff(chrome, tabId, "http://cdn.example.net/subs/token.json", [
         header("content-type", "application/json"),
       ], 0, 1000);

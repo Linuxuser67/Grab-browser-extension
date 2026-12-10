@@ -1365,16 +1365,24 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   if (!isHlsPlaylistFetchAllowed(details.url)) return;
   const declared = Number(sniffedHeader(details.responseHeaders, "content-length"));
   if (Number.isFinite(declared) && declared > MAX_TRACK_LIST_BYTES) return;
+  // Only re-fetch configs in tabs with detected video: without that gate
+  // every public JSON response in every tab costs a worker re-request.
+  // Restore first so a post-restart config still sees the tab's evidence;
+  // a config that arrives before any video does not burn its attempt
+  // slot, so its later re-issue (after a manifest sniff) can still parse.
+  await restoreVideoFinds(details.tabId);
+  const finds = videoFinds.get(details.tabId);
+  const hasDetectedVideo = finds && [
+    finds.frames, finds.sniffedByFrame, finds.mediaByFrame,
+  ].some((map) => map instanceof Map &&
+    [...map.values()].some((entries) => Array.isArray(entries) && entries.length > 0));
+  if (!hasDetectedVideo) return;
   const key = `${details.tabId}\n${details.frameId}\n${details.url}`;
   if (trackListAttempts.has(key)) return;
   if (trackListAttempts.size >= MAX_TRACK_LIST_ATTEMPTS) {
     trackListAttempts.delete(trackListAttempts.values().next().value);
   }
   trackListAttempts.add(key);
-  // No detected-video gate: players fetch their track config before (or
-  // without) any sniffable manifest, and orphan captions with no owning
-  // stream are discarded later by stream attribution. The bounded size,
-  // attempt cache, and strict track schema are the guards here.
   let text;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TRACK_LIST_FETCH_TIMEOUT_MS);
@@ -1398,9 +1406,6 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   } catch {
     return;
   }
-  // Restore first: after a worker restart the in-memory finds are empty,
-  // and persisting captions-only state would clobber the session snapshot.
-  await restoreVideoFinds(details.tabId);
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   let changed = false;
   let configOrigin = "";
@@ -1410,9 +1415,12 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     // details.url was already parsed above; unreachable in practice.
   }
   for (const track of captionTracksFromJson(parsed, details.url)) {
-    // JSON naming a track on its own HTTPS origin is config-equivalent to
-    // the player fetching it directly (the frame could do that anyway);
-    // cross-origin or plaintext-http names stay untrusted and face the
+    // JSON naming a track on its own HTTPS origin earns sniffed trust.
+    // That trust is frame-requested, not player-issued: the frame's own
+    // script chose this config, so a page can mint it for its own host -
+    // the same capability direct .vtt sniffing already grants (the frame
+    // could fetch the .vtt itself), bounded by Grab-side validation.
+    // Cross-origin or plaintext-http names stay untrusted and face the
     // handoff origin filter like any page-supplied URL.
     let trusted = false;
     try {
