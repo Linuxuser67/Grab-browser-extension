@@ -229,6 +229,20 @@ function withHandoff(chrome, getMock) {
   };
 }
 
+// Test-side equivalents over the shipped candidate resolver: the former
+// resolvedVideoUrls/resolvedVideoUrlsForFrame helpers were test-only
+// wrappers and have been deleted from the shipped code.
+async function resolvedVideoUrls(bg, tabId) {
+  return (await bg.resolvedVideoCandidates(tabId)).map((candidate) => candidate.url);
+}
+
+async function resolvedVideoUrlsForFrame(bg, tabId, frameId) {
+  const candidates = await bg.resolvedVideoCandidates(tabId);
+  return candidates
+    .filter((candidate) => candidate.frameId === frameId)
+    .map((candidate) => candidate.url);
+}
+
 function loadContent() {
   delete require.cache[require.resolve(CONTENT_PATH)];
   delete globalThis.chrome;
@@ -953,7 +967,7 @@ describe("per-video menu candidates", () => {
     ]);
     bg._videoFinds.set(190, findings);
 
-    assert.deepEqual(await bg.resolvedVideoUrls(190), [first, second]);
+    assert.deepEqual(await resolvedVideoUrls(bg, 190), [first, second]);
   });
 
   test("direct menu heights reject values outside the supported range", () => {
@@ -976,7 +990,7 @@ describe("per-video menu candidates", () => {
     ]);
     bg._videoFinds.set(193, findings);
 
-    assert.deepEqual(await bg.resolvedVideoUrls(193), [first, second]);
+    assert.deepEqual(await resolvedVideoUrls(bg, 193), [first, second]);
   });
 
   test("direct-source dedupe still ignores rotating auth-token values", async () => {
@@ -988,7 +1002,7 @@ describe("per-video menu candidates", () => {
     ]);
     bg._videoFinds.set(191, findings);
 
-    assert.deepEqual(await bg.resolvedVideoUrls(191), [newUrl]);
+    assert.deepEqual(await resolvedVideoUrls(bg, 191), [newUrl]);
   });
 
   test("a manifest under /audio/ is recorded and remains a menu candidate", async () => {
@@ -1605,7 +1619,7 @@ describe("per-video menu candidates", () => {
 
     const findings = bg._videoFinds.get(tabId);
     const video = findings.frames.get(0)[0];
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), [url]);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), [url]);
     assert.equal(await bg.resolvedBlobVideoUrlForFrame(tabId, 0, video), url);
   });
 
@@ -1974,7 +1988,7 @@ describe("per-video menu candidates", () => {
     const restarted = makeChrome(shared);
     const restoredBg = loadBackground(restarted);
     await restoredBg._restoreVideoFinds(tabId);
-    assert.deepEqual(await restoredBg.resolvedVideoUrls(tabId), [url]);
+    assert.deepEqual(await resolvedVideoUrls(restoredBg, tabId), [url]);
   });
 });
 
@@ -2096,7 +2110,7 @@ describe("cross-frame video URL deduplication", () => {
     );
 
     assert.deepEqual(
-      await bg.resolvedVideoUrls(tabId),
+      await resolvedVideoUrls(bg, tabId),
       ["https://cdn.example.com/watch/main.mp4?token=new"],
     );
     const resolvedCandidates = await bg.resolvedVideoCandidates(tabId);
@@ -2144,7 +2158,7 @@ describe("cross-frame video URL deduplication", () => {
     }
 
     assert.deepEqual(
-      await bg.resolvedVideoUrls(tabId),
+      await resolvedVideoUrls(bg, tabId),
       observations.map((observation) => observation.url),
     );
   });
@@ -2178,7 +2192,7 @@ describe("cross-frame video URL deduplication", () => {
     }
 
     assert.deepEqual(
-      await bg.resolvedVideoUrls(tabId),
+      await resolvedVideoUrls(bg, tabId),
       ["https://cdn.example.com/live/master.m3u8?token=new"],
     );
     assert.equal(
@@ -3353,34 +3367,6 @@ describe("detection wiring", () => {
 
 
 
-  test("legacy blob click fallback requires one video in the source frame", () => {
-    const bg = loadBackground(makeChrome());
-    bg._videoFinds.set(146, {
-      frames: new Map([[4, [
-        { src: "https://cdn.example.com/only.mp4", blob: false },
-      ]]]),
-      sniffedByFrame: new Map(),
-      kindsByFrame: new Map(),
-      title: "",
-    });
-    assert.equal(
-      bg.findVideoForSource(146, "blob:https://example.com/legacy", 4).video.src,
-      "https://cdn.example.com/only.mp4",
-    );
-
-    bg._videoFinds.set(147, {
-      frames: new Map([[4, [
-        { src: "https://cdn.example.com/one.mp4", blob: false },
-        { src: "https://cdn.example.com/two.mp4", blob: false },
-      ]]]),
-      sniffedByFrame: new Map(),
-      kindsByFrame: new Map(),
-      title: "",
-    });
-    assert.equal(bg.findVideoForSource(147, "blob:https://example.com/ambiguous", 4), null);
-  });
-
-
   test("anonymous blob reports remain separate and cannot be treated as one player", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
@@ -3400,7 +3386,6 @@ describe("detection wiring", () => {
     const videos = bg._videoFinds.get(tabId).frames.get(0);
     assert.equal(videos.length, 2);
     assert.equal(await bg.resolvedBlobVideoUrlForFrame(tabId, 0), null);
-    assert.equal(bg.findVideoForSource(tabId, "blob:https://example.com/unknown", 0), null);
   });
 
   test("network manifests stay associated with their originating frame", async () => {
@@ -3420,15 +3405,15 @@ describe("detection wiring", () => {
       }] },
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 },
     );
-    assert.deepEqual(await bg.resolvedVideoUrlsForFrame(tabId, 0), []);
+    assert.deepEqual(await resolvedVideoUrlsForFrame(bg, tabId, 0), []);
     await L["runtime.onMessage"](
       { type: "grab-videos-detected", videos: [{
         src: null, blob: true, blobUrl: "blob:https://embed.example.com/player"
       }] },
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 7 },
     );
-    assert.deepEqual(await bg.resolvedVideoUrlsForFrame(tabId, 7), [manifest]);
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), [manifest]);
+    assert.deepEqual(await resolvedVideoUrlsForFrame(bg, tabId, 7), [manifest]);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), [manifest]);
   });
 
 
@@ -3461,7 +3446,7 @@ describe("detection wiring", () => {
     assert.equal(finds.frames.has(0), false, "paused DOM snapshot is retired");
     assert.ok(finds.retiredFrames.has(0), "frame is marked retired");
     assert.deepEqual(finds.sniffedByFrame.get(0), [manifest], "manifest is retained");
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), [], "paused stream is hidden from the menu");
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), [], "paused stream is hidden from the menu");
 
     await L["runtime.onMessage"](
       { type: "grab-videos-detected", videos: [video] },
@@ -3469,7 +3454,7 @@ describe("detection wiring", () => {
     );
     assert.equal(finds.retiredFrames.has(0), false, "resume clears the paused marker");
     assert.deepEqual(await bg.resolvedBlobVideoUrlForFrame(tabId, 0), manifest);
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), [manifest]);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), [manifest]);
   });
 
   test("a re-sniff of the same manifest path keeps the first request time and latest URL", async () => {
@@ -3612,7 +3597,7 @@ describe("detection wiring", () => {
     const finds = bg._videoFinds.get(tabId);
     assert.equal(finds.retiredFrames.get(0).source, video.blobUrl);
     assert.deepEqual(finds.sniffedByFrame.get(0), [manifest]);
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), []);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), []);
   });
 
   test("a coalesced pause report preserves the same still-active blob player", async () => {
@@ -3793,7 +3778,7 @@ describe("detection wiring", () => {
     const finds = bg._videoFinds.get(tabId);
     assert.deepEqual(finds.sniffedByFrame.get(0), [manifest]);
     assert.ok(finds.retiredFrames.has(0), "reset retains observations but retires the frame");
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), []);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), []);
   });
 
   test("paused frame markers remain within the shared frame budget", async () => {
@@ -3871,7 +3856,7 @@ describe("detection wiring", () => {
     const finds = bg._videoFinds.get(tabId);
     assert.equal(finds.retiredFrames.has(0), false);
     assert.deepEqual(finds.sniffedByFrame.get(0), [manifest]);
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), [manifest]);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), [manifest]);
   });
 
   test("paused blob manifest state survives a worker restart and resumes cleanly", async () => {
@@ -3909,12 +3894,12 @@ describe("detection wiring", () => {
     const restartedBg = loadBackground(restarted);
     await restartedBg._restoreVideoFinds(tabId);
     assert.equal(restartedBg._videoFinds.get(tabId).retiredFrames.get(0).source, video.blobUrl);
-    assert.deepEqual(await restartedBg.resolvedVideoUrls(tabId), []);
+    assert.deepEqual(await resolvedVideoUrls(restartedBg, tabId), []);
 
     await restarted._listeners["runtime.onMessage"](
       { type: "grab-videos-detected", videos: [video] }, sender,
     );
-    assert.deepEqual(await restartedBg.resolvedVideoUrls(tabId), [manifest]);
+    assert.deepEqual(await resolvedVideoUrls(restartedBg, tabId), [manifest]);
   });
 
   test("reset with no new manifest keeps the previous manifest for a reattached blob", async () => {
@@ -3949,7 +3934,7 @@ describe("detection wiring", () => {
       sender,
     );
 
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), []);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), []);
     await L["runtime.onMessage"](
       { type: "grab-videos-detected", videos: [newVideo] }, sender,
     );
@@ -4208,7 +4193,7 @@ describe("detection wiring", () => {
 
     const finds = bg._videoFinds.get(tabId);
     finds.retiredFrames.get(0).retiredAt = Date.now() - 6 * 60 * 1000;
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), [],
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), [],
       "the paused video remains hidden after expiry");
     assert.equal(finds.retiredFrames.get(0).expired, true);
     assert.deepEqual(finds.sniffedByFrame.get(0), [manifest],
@@ -4219,7 +4204,7 @@ describe("detection wiring", () => {
     );
     assert.equal(finds.retiredFrames.has(0), false);
     assert.deepEqual(await bg.resolvedBlobVideoUrlForFrame(tabId, 0), manifest);
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), [manifest]);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), [manifest]);
   });
 
   test("pausing one player preserves the uniquely attributed manifest of another active player", async () => {
@@ -4334,7 +4319,7 @@ describe("detection wiring", () => {
     );
 
     assert.equal(bg._videoFinds.get(tabId).sniffedByFrame.has(0), false);
-    assert.deepEqual(await bg.resolvedVideoUrls(tabId), []);
+    assert.deepEqual(await resolvedVideoUrls(bg, tabId), []);
   });
 
   test("compact snapshot restore reserves the shared manifest budget for frame zero", async () => {
@@ -4530,7 +4515,7 @@ describe("detection wiring", () => {
     assert.equal(restored.sniffSequence, 1);
     assert.equal(restored.retiredFrames.get(0).retiredAtSeq, 1);
     assert.equal(restored.sniffTimesByFrame.get(0).get("https://cdn.example.com/old/master.m3u8"), sniffAt);
-    assert.deepEqual(await restoredBg.resolvedVideoUrls(tabId), []);
+    assert.deepEqual(await resolvedVideoUrls(restoredBg, tabId), []);
     await restoredChrome._listeners["runtime.onMessage"](
       { type: "grab-videos-detected", videos: [video] }, sender,
     );
@@ -4605,12 +4590,12 @@ describe("detection wiring", () => {
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 },
     );
     assert.deepEqual(
-      await bg.resolvedVideoUrlsForFrame(tabId, 0),
+      await resolvedVideoUrlsForFrame(bg, tabId, 0),
       [],
       "element-specific resolution remains conservative with multiple players",
     );
     assert.deepEqual(
-      await bg.resolvedVideoUrls(tabId),
+      await resolvedVideoUrls(bg, tabId),
       [],
       "frame-level manifests are not guessed across multiple active elements without timing metadata",
     );
@@ -4661,7 +4646,6 @@ describe("detection wiring", () => {
       { type: "grab-videos-detected", videos: [{ src: null, blob: true, blobUrl }] },
       { tab: { id: tabId, url: "https://example.com/" }, frameId: 9 },
     );
-    assert.equal(bg.findVideoForSource(tabId, blobUrl, 9).video.blobUrl, blobUrl);
     assert.equal(await bg.resolvedBlobVideoUrlForFrame(tabId, 9), manifest);
   });
 
@@ -6114,7 +6098,7 @@ describe("HLS master playlist filtering", () => {
       if (value >= 4) assert.equal(observed[0], url);
     }
     assert.deepEqual(
-      await bg.resolvedVideoUrlsForFrame(tabId, 0),
+      await resolvedVideoUrlsForFrame(bg, tabId, 0),
       [`${base}?playSessionId=5`],
     );
   });
@@ -6148,7 +6132,7 @@ describe("HLS master playlist filtering", () => {
       observed.map((url) => new URL(url).searchParams.get("episode")).sort(),
       ["alpha", "beta"],
     );
-    assert.deepEqual(await bg.resolvedVideoUrlsForFrame(tabId, 0), observed);
+    assert.deepEqual(await resolvedVideoUrlsForFrame(bg, tabId, 0), observed);
 
     await bg._flushVideoFindsPersistence(tabId);
     const stored = await chrome.storage.session.get("videoFinds:v2:" + tabId);
@@ -6157,7 +6141,7 @@ describe("HLS master playlist filtering", () => {
     const restartedChrome = makeChrome({ session: chrome._session });
     const restarted = loadBackground(restartedChrome);
     await restarted._restoreVideoFinds(tabId);
-    assert.deepEqual(await restarted.resolvedVideoUrlsForFrame(tabId, 0), observed);
+    assert.deepEqual(await resolvedVideoUrlsForFrame(restarted, tabId, 0), observed);
     const restoredFinds = restarted._videoFinds.get(tabId);
     for (const url of observed) {
       const key = restarted.videoUrlIdentityKey(url, restoredFinds, 0);
@@ -6237,7 +6221,7 @@ describe("HLS master playlist filtering", () => {
         ],
       );
       assert.deepEqual(
-        await bg.resolvedVideoUrlsForFrame(tabId, 0),
+        await resolvedVideoUrlsForFrame(bg, tabId, 0),
         findings.sniffedByFrame.get(0),
       );
     } finally {

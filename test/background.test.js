@@ -4680,7 +4680,12 @@ describe("explicit context-menu page URL", () => {
       ])]]),
       title: "Episode",
     });
-    assert.deepEqual(await bg.resolvedVideoUrlsForFrame(148, 0), [first]);
+    assert.deepEqual(
+      (await bg.resolvedVideoCandidates(148))
+        .filter((candidate) => candidate.frameId === 0)
+        .map((candidate) => candidate.url),
+      [first],
+    );
     assert.equal(await bg.resolvedBlobVideoUrlForFrame(148, 0), first);
   });
 
