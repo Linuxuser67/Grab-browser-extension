@@ -7592,7 +7592,9 @@ describe("caption sniffing", () => {
   test("a track-list JSON response records its caption tracks for the frame", async () => {
     const originalFetch = globalThis.fetch;
     const tracksUrl = "https://cdn.example.net/subs/token.json";
-    globalThis.fetch = async (url) => {
+    const fetchCalls = [];
+    globalThis.fetch = async (url, opts) => {
+      fetchCalls.push([String(url), opts]);
       if (String(url).includes("subs/token.json")) {
         return {
           ok: true,
@@ -7609,6 +7611,11 @@ describe("caption sniffing", () => {
               kind: "captions",
             },
             {
+              file: "https://subs.example.net/captions.fr",
+              label: "French",
+              kind: "captions",
+            },
+            {
               file: "https://example.net/poster.jpg",
               label: "Poster",
               kind: "metadata",
@@ -7622,7 +7629,7 @@ describe("caption sniffing", () => {
       const chrome = makeChrome();
       const bg = loadBackground(chrome);
       const tabId = 403;
-      // A sniffed manifest first: track lists only pair with detected video.
+      // A sniffed manifest first, mirroring a real player session.
       await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
         header("content-type", "application/vnd.apple.mpegurl"),
       ], 2, 1000);
@@ -7638,6 +7645,142 @@ describe("caption sniffing", () => {
       assert.deepEqual(candidates.map((c) => c.language), ["en", "es"]);
       assert.ok(candidates.every((c) => c.frameSniffed === true));
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), [], "other frames stay empty");
+
+      const trackFetches = fetchCalls.filter(([url]) => url.includes("subs/token.json"));
+      assert.equal(trackFetches.length, 1, "the track list is fetched once");
+      assert.equal(trackFetches[0][1].credentials, "omit", "no cookies are sent cross-origin");
+      assert.equal(trackFetches[0][1].redirect, "error", "redirects are not followed");
+
+      // A repeat sniff of the same config URL does not refetch.
+      await sniff(chrome, tabId, tracksUrl, [
+        header("content-type", "application/json"),
+      ], 2, 3000);
+      assert.equal(
+        fetchCalls.filter(([url]) => url.includes("subs/token.json")).length,
+        1,
+        "attempted track-list URLs are cached",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("track-list captions survive a restart that lands before the JSON sniff", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("subs/token.json")) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify([{
+            file: "https://subs.example.net/captions.en.vtt",
+            label: "English",
+            kind: "captions",
+          }]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const shared = {};
+      const tabId = 404;
+      const firstChrome = makeChrome(shared);
+      const first = loadBackground(firstChrome);
+      await sniff(firstChrome, tabId, "https://cdn.example.com/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 2, 1000);
+      await first._flushVideoFindsPersistence(tabId);
+
+      // Worker restarted: in-memory finds are gone, session snapshot remains.
+      // The track-list sniff must restore before recording, or persisting the
+      // captions-only state would clobber the manifest evidence.
+      const secondChrome = makeChrome(shared);
+      const second = loadBackground(secondChrome);
+      await sniff(secondChrome, tabId, "https://cdn.example.net/subs/token.json", [
+        header("content-type", "application/json"),
+      ], 2, 2000);
+      await second._flushVideoFindsPersistence(tabId);
+
+      const third = loadBackground(makeChrome(shared));
+      await third._restoreVideoFinds(tabId);
+      const candidates = third.captionCandidatesForFrame(tabId, 2);
+      assert.deepEqual(candidates.map((c) => c.url), [
+        "https://subs.example.net/captions.en.vtt",
+      ]);
+      assert.ok(candidates.every((c) => c.frameSniffed === true));
+      assert.ok(
+        (third._videoFinds.get(tabId).sniffedByFrame.get(2) || []).includes(
+          "https://cdn.example.com/master.m3u8",
+        ),
+        "the earlier manifest evidence survives the track-list append",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("track-list streaming reads enforce the byte budget and merge split codepoints", async () => {
+    const originalFetch = globalThis.fetch;
+    const payload = JSON.stringify([{
+      file: "https://subs.example.net/captions.es.vtt",
+      label: "Español",
+      kind: "captions",
+    }]);
+    const bytes = new TextEncoder().encode(payload);
+    // Split inside the two-byte "ñ" so only merged decoding survives.
+    const splitAt = bytes.indexOf(0xc3) + 1;
+    let cancelled = false;
+    const chunkReader = (chunks) => {
+      let index = 0;
+      return {
+        getReader: () => ({
+          read: async () => (index < chunks.length
+            ? { done: false, value: chunks[index++] }
+            : { done: true, value: undefined }),
+          cancel: async () => {
+            cancelled = true;
+          },
+        }),
+      };
+    };
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.includes("subs/token.json")) {
+        return {
+          ok: true,
+          body: chunkReader([bytes.slice(0, splitAt), bytes.slice(splitAt)]),
+        };
+      }
+      if (target.includes("subs/too-big.json")) {
+        return {
+          ok: true,
+          body: chunkReader([
+            new Uint8Array(40000).fill(0x61),
+            new Uint8Array(40000).fill(0x61),
+          ]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 406;
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+        header("content-type", "application/json"),
+      ], 0, 1000);
+      const candidates = bg.captionCandidatesForFrame(tabId, 0);
+      assert.deepEqual(candidates.map((c) => c.url), [
+        "https://subs.example.net/captions.es.vtt",
+      ]);
+      assert.deepEqual(candidates.map((c) => c.language), ["es"]);
+
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/too-big.json", [
+        header("content-type", "application/json"),
+      ], 0, 2000);
+      assert.equal(cancelled, true, "an oversize stream is cancelled at the budget");
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url), [
+        "https://subs.example.net/captions.es.vtt",
+      ], "the oversize response records nothing");
     } finally {
       globalThis.fetch = originalFetch;
     }

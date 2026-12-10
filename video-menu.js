@@ -1265,25 +1265,43 @@ const CAPTION_LANGUAGE_NAMES = {
   french: "fr", hindi: "hi", indonesian: "id", italian: "it", japanese: "ja",
   korean: "ko", dutch: "nl", polish: "pl", portuguese: "pt", russian: "ru",
   turkish: "tr", vietnamese: "vi", chinese: "zh",
+  "español": "es", castellano: "es", "français": "fr", deutsch: "de",
+  "português": "pt", italiano: "it", nederlands: "nl",
 };
 
-/// Language code from a player track label such as "English - English" or
-/// "Spanish (es)": first token that is a known code or language name.
-function captionLanguageFromLabel(label) {
-  if (typeof label !== "string") return "";
-  for (const token of label.split(/[^a-zA-Z-]+/).filter(Boolean)) {
+function captionLabelTokens(label) {
+  if (typeof label !== "string") return [];
+  return label.split(/[^\p{L}-]+/u).filter(Boolean);
+}
+
+/// Language name token from a player track label ("English - English",
+/// "CC English", "Español"): known names win over codes, and descriptive
+/// tokens (CC/SDH/forced/…) never mislabel the track.
+function captionLanguageNameFromLabel(label) {
+  for (const token of captionLabelTokens(label)) {
+    const lower = token.toLowerCase();
+    if (CAPTION_LANGUAGE_NON_LANGUAGE.test(lower)) continue;
+    if (Object.hasOwn(CAPTION_LANGUAGE_NAMES, lower)) {
+      return CAPTION_LANGUAGE_NAMES[lower];
+    }
+  }
+  return "";
+}
+
+function captionLanguageCodeFromLabel(label) {
+  for (const token of captionLabelTokens(label)) {
+    if (CAPTION_LANGUAGE_NON_LANGUAGE.test(token)) continue;
     const coded = normalizedCaptionLanguage(token);
     if (coded) return coded;
-    const named = CAPTION_LANGUAGE_NAMES[token.toLowerCase()];
-    if (named) return named;
   }
   return "";
 }
 
 /// Extract caption tracks from a parsed player config value: a bare track
 /// array, or an object carrying one under a well-known key. Items qualify
-/// by kind (captions/subtitles) or by a .vtt/.srt file, mirroring how
-/// players describe tracks (JWPlayer-style {file, label, kind}).
+/// Items qualify only with a real caption format (.vtt/.srt by path or
+/// declared MIME), mirroring how players describe tracks
+/// (JWPlayer-style {file, label, kind}).
 function captionTracksFromJson(value, baseUrl) {
   const arrays = [];
   if (Array.isArray(value)) arrays.push(value);
@@ -1304,17 +1322,21 @@ function captionTracksFromJson(value, baseUrl) {
       } catch {
         continue;
       }
-      const kind = String(item.kind ?? item.type ?? "").toLowerCase();
-      const isCaptionKind = ["captions", "caption", "subtitles", "subtitle"].includes(kind);
+      const mime = String(item.type ?? "").toLowerCase().split(";")[0].trim();
       const path = resolved.pathname.toLowerCase();
-      const format = path.endsWith(".vtt")
+      const format = path.endsWith(".vtt") || mime === "text/vtt" || mime === "text/webvtt"
         ? "vtt"
-        : path.endsWith(".srt")
+        : path.endsWith(".srt") || mime === "application/x-subrip"
           ? "srt"
           : "";
-      if (!isCaptionKind && !format) continue;
+      // A real caption format is required: kind alone never upgrades a
+      // page-supplied URL to trusted sniffed provenance.
+      if (!format) continue;
       const language =
-        captionLanguageFromLabel(item.label ?? item.lang ?? item.language) ||
+        captionLanguageNameFromLabel(item.label) ||
+        normalizedCaptionLanguage(item.lang) ||
+        normalizedCaptionLanguage(item.language) ||
+        captionLanguageCodeFromLabel(item.label) ||
         captionLanguageFor(resolved.href);
       tracks.push({
         url: resolved.href,
@@ -1327,13 +1349,48 @@ function captionTracksFromJson(value, baseUrl) {
   return tracks;
 }
 
+const MAX_TRACK_LIST_BYTES = 65536;
+const MAX_TRACK_LIST_ATTEMPTS = 512;
+const TRACK_LIST_FETCH_TIMEOUT_MS = 3000;
 const trackListAttempts = new Set();
+
+/// Read a track-list response with a hard byte budget enforced while
+/// streaming (Content-Length can lie or be absent/chunked).
+async function readTrackListText(response) {
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_TRACK_LIST_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return new TextDecoder().decode(merged);
+  }
+  const text = await response.text();
+  return typeof text === "string" &&
+    new TextEncoder().encode(text).byteLength <= MAX_TRACK_LIST_BYTES
+    ? text
+    : null;
+}
 
 /// Players often fetch a small track-list JSON (captions configured
 /// out-of-band, e.g. a `sub.info` tracks payload) and only fetch the VTT
-/// itself when captions are toggled on. When a video was already sniffed
-/// in this tab, parse such a response once (bounded size/time, attempted
-/// URLs cached) and record its caption tracks for the requesting frame.
+/// itself when captions are toggled on. Parse such a response once
+/// (bounded size/time, attempted URLs cached, no cookies or redirects)
+/// and record its caption tracks for the requesting frame.
 async function noteSniffedTrackListCaptions(details, contentType) {
   const ct = String(contentType || "").toLowerCase();
   let path = "";
@@ -1344,10 +1401,12 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   }
   if (!ct.includes("json") && !path.endsWith(".json")) return;
   const declared = Number(sniffedHeader(details.responseHeaders, "content-length"));
-  if (Number.isFinite(declared) && declared > 65536) return;
+  if (Number.isFinite(declared) && declared > MAX_TRACK_LIST_BYTES) return;
   const key = `${details.tabId}\n${details.frameId}\n${details.url}`;
   if (trackListAttempts.has(key)) return;
-  if (trackListAttempts.size > 512) trackListAttempts.clear();
+  if (trackListAttempts.size >= MAX_TRACK_LIST_ATTEMPTS) {
+    trackListAttempts.delete(trackListAttempts.values().next().value);
+  }
   trackListAttempts.add(key);
   // No detected-video gate: players fetch their track config before (or
   // without) any sniffable manifest, and orphan captions with no owning
@@ -1355,26 +1414,30 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   // attempt cache, and strict track schema are the guards here.
   let text;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), TRACK_LIST_FETCH_TIMEOUT_MS);
   try {
     const response = await fetch(details.url, {
-      credentials: "include",
+      credentials: "omit",
+      redirect: "error",
       signal: controller.signal,
     });
     if (!response || response.ok === false) return;
-    text = await response.text();
+    text = await readTrackListText(response);
   } catch {
     return;
   } finally {
     clearTimeout(timer);
   }
-  if (typeof text !== "string" || text.length > 65536) return;
+  if (typeof text !== "string") return;
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
     return;
   }
+  // Restore first: after a worker restart the in-memory finds are empty,
+  // and persisting captions-only state would clobber the session snapshot.
+  await restoreVideoFinds(details.tabId);
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   let changed = false;
   for (const track of captionTracksFromJson(parsed, details.url)) {
@@ -2420,6 +2483,10 @@ if (chrome.windows && chrome.windows.onFocusChanged) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  const attemptPrefix = `${tabId}\n`;
+  for (const key of [...trackListAttempts]) {
+    if (key.startsWith(attemptPrefix)) trackListAttempts.delete(key);
+  }
   manifestCandidateRateLimits.delete(tabId);
   videoFinds.delete(tabId);
   forgetVideoFinds(tabId);
