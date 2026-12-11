@@ -2254,7 +2254,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     clearVideoUi(tabId);
     // The new document (re)injects persisted detector scripts, possibly
     // default-active: re-sync so it receives the final wanted state.
-    syncVideoScript();
+    // Coalesced: tab-restores fire one loading event per tab.
+    queueVideoScriptSync();
   }
 });
 

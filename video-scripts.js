@@ -207,6 +207,19 @@ async function syncVideoScriptNow() {
   return !failed;
 }
 
+/// Coalesce navigation-triggered syncs: restoring many tabs fires a
+/// loading event per tab, and each full sync scans every open tab to
+/// notify. One trailing sync per burst reads the same final wanted
+/// state and notifies every tab open at fire time.
+let navSyncTimer = null;
+function queueVideoScriptSync() {
+  if (navSyncTimer !== null) return;
+  navSyncTimer = setTimeout(() => {
+    navSyncTimer = null;
+    syncVideoScript();
+  }, 50);
+}
+
 function syncVideoScript() {
   videoScriptSync = videoScriptSync
     .then(syncVideoScriptNow, syncVideoScriptNow)
