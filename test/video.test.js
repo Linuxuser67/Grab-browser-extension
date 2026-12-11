@@ -4722,6 +4722,77 @@ describe("detection wiring", () => {
     );
   });
 
+  test("video report parked in restore records nothing after detection is turned off", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const resolvers = [];
+    chrome.storage.session.get = () =>
+      new Promise((resolve) => { resolvers.push(() => resolve({})); });
+
+    const reported = L["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }],
+      },
+      { tab: { id: 5 } },
+    );
+    await tick();
+    await L["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+    for (const release of resolvers) release();
+    await reported;
+    await tick();
+    assert.equal(bg._videoFinds.has(5), false, "the opt-out clear is not undone");
+  });
+
+  test("sniffed response parked in restore records nothing after detection is turned off", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const resolvers = [];
+    chrome.storage.session.get = () =>
+      new Promise((resolve) => { resolvers.push(() => resolve({})); });
+
+    const sniffed = L["webRequest.onResponseStarted"]({
+      tabId: 6,
+      frameId: 0,
+      url: "https://cdn.example.com/s/stream.m3u8",
+      statusCode: 200,
+      timeStamp: 7000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await tick();
+    await L["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+    for (const release of resolvers) release();
+    await sniffed;
+    await tick();
+    assert.equal(bg._videoFinds.has(6), false, "the opt-out clear is not undone");
+  });
+
+  test("manifest-body candidate parked in restore records nothing after detection is turned off", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const resolvers = [];
+    chrome.storage.session.get = () =>
+      new Promise((resolve) => { resolvers.push(() => resolve({})); });
+
+    const reported = L["runtime.onMessage"](
+      {
+        type: "grab-manifest-body-detected",
+        kind: "hls",
+        url: "https://cdn.example.com/s/stream.m3u8",
+      },
+      { tab: { id: 7 }, frameId: 0 },
+    );
+    await tick();
+    await L["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+    for (const release of resolvers) release();
+    await reported;
+    await tick();
+    assert.equal(bg._videoFinds.has(7), false, "the opt-out clear is not undone");
+  });
+
   test("navigation clears the tab's finds", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
