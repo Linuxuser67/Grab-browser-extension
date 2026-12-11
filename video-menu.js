@@ -1622,6 +1622,7 @@ async function doRefreshVideoMenu(tabId) {
 }
 
 function clearVideoUi(tabId) {
+  bumpTrackListGeneration(tabId);
   videoFinds.delete(tabId);
   forgetVideoFinds(tabId);
   warnedTabs.delete(tabId);
@@ -1637,6 +1638,7 @@ function clearVideoUi(tabId) {
 function clearAllVideoUi() {
   const tabIds = [...new Set([...videoFinds.keys(), videoUi.activeTabId])]
     .filter((id) => tabScope(id) !== null);
+  purgeAllTrackListState();
   videoFinds.clear();
   lastMenuSignature = null;
   lastMenuSignatureTabId = null;
@@ -2159,13 +2161,7 @@ if (chrome.windows && chrome.windows.onFocusChanged) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  const attemptPrefix = `${tabId}\n`;
-  for (const key of [...trackListAttempts]) {
-    if (key.startsWith(attemptPrefix)) trackListAttempts.delete(key);
-  }
-  for (const key of [...pendingTrackLists.keys()]) {
-    if (key.startsWith(attemptPrefix)) pendingTrackLists.delete(key);
-  }
+  bumpTrackListGeneration(tabId);
   manifestCandidateRateLimits.delete(tabId);
   videoFinds.delete(tabId);
   forgetVideoFinds(tabId);
