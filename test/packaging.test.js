@@ -200,6 +200,47 @@ test("packager refuses output destinations that contain the source repository", 
   }
 });
 
+test("packager writes stay in the created directory if it is swapped for a symlink mid-copy", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-race-"));
+  try {
+    const source = path.join(temporary, "repository");
+    const victim = path.join(temporary, "victim");
+    fs.mkdirSync(victim);
+    fs.mkdirSync(source);
+    for (const relative of [...EXPECTED_RUNTIME_FILES, "manifest.json"]) {
+      const target = path.join(source, relative);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, "fixture");
+    }
+    const output = path.join(temporary, "staging");
+    const python = [
+      "import importlib.util, os, shutil, sys",
+      "from pathlib import Path",
+      "module_path, source, output, victim = sys.argv[1:]",
+      "spec = importlib.util.spec_from_file_location('package_extension', module_path)",
+      "module = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(module)",
+      "module.ROOT = Path(source).resolve()",
+      "real_copy2 = shutil.copy2",
+      "state = {'swapped': False}",
+      "def racy_copy2(src, dst, *args, **kwargs):",
+      "    if not state['swapped']:",
+      "        state['swapped'] = True",
+      "        os.rename(output, output + '-real')",
+      "        os.symlink(victim, output)",
+      "    return real_copy2(src, dst, *args, **kwargs)",
+      "shutil.copy2 = racy_copy2",
+      "module.assemble('chrome', Path(output))",
+    ].join("\n");
+
+    execFileSync("python3", ["-c", python, PACKAGER, source, output, victim]);
+    assert.deepEqual(fs.readdirSync(victim), [], "no packaged file lands in the swapped-in victim");
+    assert.ok(fs.existsSync(path.join(output, "manifest.json")), "packaging completed in the real destination");
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
 test("packager refuses non-empty output directories and preserves their contents", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-nonempty-"));
   try {
