@@ -312,6 +312,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 const STARTUP_GRACE_MS = 30_000;
 
 chrome.downloads.onCreated.addListener(async (item) => {
+  // A claim proves Grab already accepted this download: finish its
+  // cleanup before any settings/marker gate can strand it (mirrors
+  // decidePending's precedence).
+  if (await isClaimed(item.id)) {
+    await finishClaimedDownload(item.id);
+    return;
+  }
   const settings = await getSettings();
   if (!settings.interceptDownloads || !(await getPairingCode())) return;
   // Ignore downloads from a previous browser session (Varia pattern):
@@ -374,10 +381,16 @@ chrome.downloads.onCreated.addListener(async (item) => {
     } catch {
       return;
     }
-    await interceptDownload(item);
     try {
-      await chrome.storage.session.remove(pendingHandoffAttemptKey(item.id));
-    } catch {}
+      await interceptDownload(item);
+    } finally {
+      // Even on a throw the attempt is resolved enough to clear here;
+      // only a worker death mid-POST leaves the marker wedged (fail-safe:
+      // that download's browser copy stays and is never replayed).
+      try {
+        await chrome.storage.session.remove(pendingHandoffAttemptKey(item.id));
+      } catch {}
+    }
   } finally {
     deciding.delete(item.id);
   }
