@@ -251,7 +251,38 @@ async function videoUrlsForFrame(bg, tabId, frameId) {
 }
 
 describe("coalesced video-state persistence", () => {
-  test("3000 distinct manifest observations produce one trailing storage write", async () => {
+  test("sniffed manifests beyond the per-frame burst are dropped", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 17;
+    const originalNow = Date.now;
+    Date.now = () => 1700000000000;
+    try {
+      for (let i = 0; i < 80; i++) {
+        await L["webRequest.onResponseStarted"]({
+          tabId,
+          frameId: 0,
+          url: `https://cdn.example.com/flood/${i}.m3u8`,
+          statusCode: 200,
+          timeStamp: 1000 + i,
+          responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+        });
+      }
+    } finally {
+      Date.now = originalNow;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    const finds = bg._videoFinds.get(tabId);
+    assert.equal(
+      finds.sniffSequence,
+      64,
+      "only the sniff frame burst is recorded; the rest hit the rate limit",
+    );
+    assert.equal(finds.sniffedByFrame.get(0).length, 20, "the bounded ring keeps the latest burst");
+  });
+
+  test("300 distinct manifest observations produce one trailing storage write", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const tabId = 731;
@@ -264,18 +295,27 @@ describe("coalesced video-state persistence", () => {
       return originalSet(values);
     };
 
-    const listener = chrome._listeners["webRequest.onResponseStarted"];
-    const reports = Array.from({ length: 3000 }, (_, index) => listener({
-      tabId,
-      frameId: 0,
-      url: `https://cdn.example.com/live/manifest-${index}.m3u8`,
-      timeStamp: Date.now() + index,
-      responseHeaders: [{
-        name: "content-type",
-        value: "application/vnd.apple.mpegurl",
-      }],
-    }));
-    await Promise.all(reports);
+    // Pace the fake clock so every observation passes the sniff rate
+    // budget (30/s tab, 16/s frame) while still flooding persistence.
+    const originalNow = Date.now;
+    let fakeNow = originalNow();
+    Date.now = () => (fakeNow += 100);
+    try {
+      const listener = chrome._listeners["webRequest.onResponseStarted"];
+      const reports = Array.from({ length: 300 }, (_, index) => listener({
+        tabId,
+        frameId: 0,
+        url: `https://cdn.example.com/live/manifest-${index}.m3u8`,
+        timeStamp: fakeNow + index,
+        responseHeaders: [{
+          name: "content-type",
+          value: "application/vnd.apple.mpegurl",
+        }],
+      }));
+      await Promise.all(reports);
+    } finally {
+      Date.now = originalNow;
+    }
     await bg._flushVideoFindsPersistence(tabId);
 
     assert.equal(videoSnapshotWrites, 1, "only the final per-tab snapshot is written");
@@ -283,7 +323,7 @@ describe("coalesced video-state persistence", () => {
     assert.ok(saved);
     assert.ok(
       bg._videoFinds.get(tabId).sniffedByFrame.get(0).some((url) =>
-        url.endsWith("/manifest-2999.m3u8")),
+        url.endsWith("/manifest-299.m3u8")),
       "the latest observation remains in the bounded in-memory state",
     );
   });
