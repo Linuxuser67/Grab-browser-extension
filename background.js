@@ -121,7 +121,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // The caller drops the scripting permission only after this resolves, so
     // persisted dynamic content scripts are unregistered first.
     syncVideoScript().then(
-      () => sendResponse({ ok: true }),
+      (settled) => sendResponse({ ok: settled === true }),
       () => sendResponse({ ok: false }),
     );
     return true; // Keep the channel open for the async answer.

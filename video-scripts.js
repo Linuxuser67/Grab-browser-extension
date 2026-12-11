@@ -120,25 +120,28 @@ function cloneVideoScriptDefinition(definition) {
   return { ...definition, matches: [...definition.matches], js: [...definition.js] };
 }
 
+/// Sync registrations toward the wanted state. Resolves true only when
+/// every needed register/unregister succeeded, so callers that are about
+/// to drop the scripting permission know cleanup actually settled.
 async function syncVideoScriptNow() {
   const scripting = chrome.scripting;
   if (!scripting ||
       typeof scripting.getRegisteredContentScripts !== "function" ||
       typeof scripting.registerContentScripts !== "function" ||
-      typeof scripting.unregisterContentScripts !== "function") return;
+      typeof scripting.unregisterContentScripts !== "function") return false;
 
   const settings = await getSettings();
   const wanted = settings.detectVideos !== false && (await hasVideoAccess());
-  notifyVideoSniffersInOpenTabs(wanted);
 
   let found;
   try {
     found = await scripting.getRegisteredContentScripts({ ids: [...VIDEO_SCRIPT_IDS] });
   } catch (error) {
     warnVideoScriptSync("inspect", "all", error);
-    return;
+    return false;
   }
-  if (!Array.isArray(found)) return;
+  if (!Array.isArray(found)) return false;
+  let failed = false;
 
   const registeredById = new Map(found.map((script) => [script.id, script]));
   let mainObserverReady = false;
@@ -151,6 +154,7 @@ async function syncVideoScriptNow() {
         try {
           await scripting.unregisterContentScripts({ ids: [definition.id] });
         } catch (error) {
+          failed = true;
           warnVideoScriptSync("unregister", definition.id, error);
         }
         continue;
@@ -163,6 +167,7 @@ async function syncVideoScriptNow() {
         try {
           await scripting.unregisterContentScripts({ ids: [definition.id] });
         } catch (error) {
+          failed = true;
           warnVideoScriptSync("unregister", definition.id, error);
           continue;
         }
@@ -171,6 +176,7 @@ async function syncVideoScriptNow() {
         await scripting.registerContentScripts([cloneVideoScriptDefinition(definition)]);
         if (definition.id === VIDEO_PAGE_SNIFFER_SCRIPT_ID) mainObserverReady = true;
       } catch (error) {
+        failed = true;
         // A MAIN-world failure must not disable the ordinary DOM detector,
         // but the bridge stays out until the observer registers.
         warnVideoScriptSync("register", definition.id, error);
@@ -179,16 +185,25 @@ async function syncVideoScriptNow() {
       try {
         await scripting.unregisterContentScripts({ ids: [definition.id] });
       } catch (error) {
+        failed = true;
         warnVideoScriptSync("unregister", definition.id, error);
       }
     }
   }
+  // Notify only after registrations settle: a tab that navigates during
+  // the loop then still receives the final wanted state in its new
+  // document (unregistering does not unload an injected copy).
+  notifyVideoSniffersInOpenTabs(wanted);
+  return !failed;
 }
 
 function syncVideoScript() {
   videoScriptSync = videoScriptSync
     .then(syncVideoScriptNow, syncVideoScriptNow)
-    .catch((error) => warnVideoScriptSync("sync", "all", error));
+    .catch((error) => {
+      warnVideoScriptSync("sync", "all", error);
+      return false;
+    });
   return videoScriptSync;
 }
 
@@ -199,5 +214,18 @@ if (chrome.permissions && chrome.permissions.onAdded) {
   });
 }
 if (chrome.permissions && chrome.permissions.onRemoved) {
-  chrome.permissions.onRemoved.addListener(() => { syncVideoScript(); });
+  chrome.permissions.onRemoved.addListener((removed) => {
+    const permissions = (removed && removed.permissions) || [];
+    const origins = (removed && removed.origins) || [];
+    if (
+      permissions.includes("webRequest") ||
+      permissions.includes("scripting") ||
+      origins.some((origin) => SHARED_PAGE_ORIGINS.includes(origin))
+    ) {
+      // Detection can no longer run: fail closed until settings re-enable
+      // it, instead of trusting the stale in-memory flag.
+      videoUi.detectVideosOn = false;
+    }
+    syncVideoScript();
+  });
 }

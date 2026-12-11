@@ -2179,6 +2179,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo && changeInfo.status === "loading") {
     videoSnifferNotifiedByTab.delete(tabId);
     clearVideoUi(tabId);
+    // The new document (re)injects persisted detector scripts, possibly
+    // default-active: re-sync so it receives the final wanted state.
+    syncVideoScript();
   }
 });
 
