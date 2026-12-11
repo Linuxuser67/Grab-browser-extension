@@ -39,6 +39,15 @@ const MANIFEST_CANDIDATE_TAB_REFILL_PER_MS = 6 / 1000;
 const MANIFEST_CANDIDATE_FRAME_BURST = 6;
 const MANIFEST_CANDIDATE_FRAME_REFILL_PER_MS = 3 / 1000;
 const manifestCandidateRateLimits = new Map();
+/// The webRequest sniff path is the primary detection route, not the rare
+/// page-message path: legitimate volume (multi-frame players, variant and
+/// audio playlists, live polls) far exceeds the body-candidate budget.
+/// Its bucket is correspondingly generous while still bounding floods.
+const MANIFEST_SNIFF_TAB_BURST = 120;
+const MANIFEST_SNIFF_TAB_REFILL_PER_MS = 30 / 1000;
+const MANIFEST_SNIFF_FRAME_BURST = 64;
+const MANIFEST_SNIFF_FRAME_REFILL_PER_MS = 16 / 1000;
+const sniffCandidateRateLimits = new Map();
 
 function refillManifestCandidateBucket(bucket, now, capacity, refillPerMs) {
   const elapsed = Math.max(0, now - bucket.updatedAt);
@@ -48,26 +57,31 @@ function refillManifestCandidateBucket(bucket, now, capacity, refillPerMs) {
 
 /// Consume one tab-wide and one frame-specific slot for a page-originated
 /// manifest candidate. The LRU maps stay bounded across tabs and frames.
-function allowManifestBodyCandidate(tabId, frameId, now = Date.now()) {
+function allowManifestBodyCandidate(tabId, frameId, now = Date.now(), limits = null) {
   if (
     !Number.isInteger(tabId) || tabId < 0 ||
     !Number.isInteger(frameId) || frameId < 0 ||
     !Number.isFinite(now)
   ) return false;
+  const buckets = limits ? limits.buckets : manifestCandidateRateLimits;
+  const tabBurst = limits ? limits.tabBurst : MANIFEST_CANDIDATE_TAB_BURST;
+  const tabRefill = limits ? limits.tabRefillPerMs : MANIFEST_CANDIDATE_TAB_REFILL_PER_MS;
+  const frameBurst = limits ? limits.frameBurst : MANIFEST_CANDIDATE_FRAME_BURST;
+  const frameRefill = limits ? limits.frameRefillPerMs : MANIFEST_CANDIDATE_FRAME_REFILL_PER_MS;
 
-  let tab = manifestCandidateRateLimits.get(tabId);
+  let tab = buckets.get(tabId);
   if (!tab) {
-    if (manifestCandidateRateLimits.size >= MAX_MANIFEST_CANDIDATE_RATE_LIMIT_TABS) {
-      manifestCandidateRateLimits.delete(manifestCandidateRateLimits.keys().next().value);
+    if (buckets.size >= MAX_MANIFEST_CANDIDATE_RATE_LIMIT_TABS) {
+      buckets.delete(buckets.keys().next().value);
     }
     tab = {
-      bucket: { tokens: MANIFEST_CANDIDATE_TAB_BURST, updatedAt: now },
+      bucket: { tokens: tabBurst, updatedAt: now },
       frames: new Map(),
     };
-    manifestCandidateRateLimits.set(tabId, tab);
+    buckets.set(tabId, tab);
   } else {
-    manifestCandidateRateLimits.delete(tabId);
-    manifestCandidateRateLimits.set(tabId, tab);
+    buckets.delete(tabId);
+    buckets.set(tabId, tab);
   }
 
   let frameBucket = tab.frames.get(frameId);
@@ -75,25 +89,15 @@ function allowManifestBodyCandidate(tabId, frameId, now = Date.now()) {
     if (tab.frames.size >= MAX_VIDEO_FRAMES) {
       tab.frames.delete(tab.frames.keys().next().value);
     }
-    frameBucket = { tokens: MANIFEST_CANDIDATE_FRAME_BURST, updatedAt: now };
+    frameBucket = { tokens: frameBurst, updatedAt: now };
     tab.frames.set(frameId, frameBucket);
   } else {
     tab.frames.delete(frameId);
     tab.frames.set(frameId, frameBucket);
   }
 
-  refillManifestCandidateBucket(
-    tab.bucket,
-    now,
-    MANIFEST_CANDIDATE_TAB_BURST,
-    MANIFEST_CANDIDATE_TAB_REFILL_PER_MS,
-  );
-  refillManifestCandidateBucket(
-    frameBucket,
-    now,
-    MANIFEST_CANDIDATE_FRAME_BURST,
-    MANIFEST_CANDIDATE_FRAME_REFILL_PER_MS,
-  );
+  refillManifestCandidateBucket(tab.bucket, now, tabBurst, tabRefill);
+  refillManifestCandidateBucket(frameBucket, now, frameBurst, frameRefill);
 
   if (tab.bucket.tokens < 1 || frameBucket.tokens < 1) return false;
   tab.bucket.tokens -= 1;
@@ -1724,6 +1728,23 @@ async function onSniffedResponse(details) {
   }
   // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
   if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
+  // Same per-tab/per-frame budget as the body-verified path: this sniff
+  // route reaches the same noteSniffed result and must not bypass it.
+  if (
+    (kind === "manifest" || kind === "media") &&
+    !allowManifestBodyCandidate(
+      details.tabId,
+      Number.isInteger(details.frameId) && details.frameId >= 0 ? details.frameId : 0,
+      Date.now(),
+      {
+        buckets: sniffCandidateRateLimits,
+        tabBurst: MANIFEST_SNIFF_TAB_BURST,
+        tabRefillPerMs: MANIFEST_SNIFF_TAB_REFILL_PER_MS,
+        frameBurst: MANIFEST_SNIFF_FRAME_BURST,
+        frameRefillPerMs: MANIFEST_SNIFF_FRAME_REFILL_PER_MS,
+      },
+    )
+  ) return;
   await restoreVideoFinds(details.tabId);
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   // Captions are stored as bounded candidates for the later handoff; they do
