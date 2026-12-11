@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Assemble the explicit runtime file set used by Firefox lint and release archives."""
+"""Assemble the explicit runtime file set used by Firefox lint and release archives.
+
+POSIX-only: destination pinning uses dir_fd/O_NOFOLLOW, so packaging
+targets Linux/macOS (the CI and release environments).
+"""
 
 from __future__ import annotations
 
@@ -126,14 +130,26 @@ def assemble(target: str, output: Path) -> None:
     # Pin the created directory by fd: if it is renamed and replaced with
     # a symlink from here on, O_NOFOLLOW refuses the swap, and writes
     # relative to the fd cannot follow a later rename of a component.
+    # The dev/ino comparison also refuses a same-shaped real-directory
+    # replacement between creation and open. Residual: parent components
+    # above the destination are resolved by pathname at mkdir/open time;
+    # callers pass freshly created private directories (mkdtemp), and a
+    # parent swap before creation cannot be pinned from here.
     try:
+        created = destination.lstat()
         dest_fd = os.open(
             destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         )
+        opened = os.fstat(dest_fd)
     except OSError:
         raise ValueError(
             "output path changed during packaging; refusing to write into it"
         ) from None
+    if (created.st_dev, created.st_ino) != (opened.st_dev, opened.st_ino):
+        os.close(dest_fd)
+        raise ValueError(
+            "output path changed during packaging; refusing to write into it"
+        )
     try:
         for relative in RUNTIME_FILES:
             source = ROOT / relative
