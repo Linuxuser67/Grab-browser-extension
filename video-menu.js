@@ -51,6 +51,20 @@ const MANIFEST_SNIFF_TAB_REFILL_PER_MS = 30 / 1000;
 const MANIFEST_SNIFF_FRAME_BURST = 64;
 const MANIFEST_SNIFF_FRAME_REFILL_PER_MS = 16 / 1000;
 const sniffCandidateRateLimits = new Map();
+const MANIFEST_BODY_CANDIDATE_LIMITS = Object.freeze({
+  buckets: manifestCandidateRateLimits,
+  tabBurst: MANIFEST_CANDIDATE_TAB_BURST,
+  tabRefillPerMs: MANIFEST_CANDIDATE_TAB_REFILL_PER_MS,
+  frameBurst: MANIFEST_CANDIDATE_FRAME_BURST,
+  frameRefillPerMs: MANIFEST_CANDIDATE_FRAME_REFILL_PER_MS,
+});
+const MANIFEST_SNIFF_LIMITS = Object.freeze({
+  buckets: sniffCandidateRateLimits,
+  tabBurst: MANIFEST_SNIFF_TAB_BURST,
+  tabRefillPerMs: MANIFEST_SNIFF_TAB_REFILL_PER_MS,
+  frameBurst: MANIFEST_SNIFF_FRAME_BURST,
+  frameRefillPerMs: MANIFEST_SNIFF_FRAME_REFILL_PER_MS,
+});
 
 function refillManifestCandidateBucket(bucket, now, capacity, refillPerMs) {
   const elapsed = Math.max(0, now - bucket.updatedAt);
@@ -60,17 +74,19 @@ function refillManifestCandidateBucket(bucket, now, capacity, refillPerMs) {
 
 /// Consume one tab-wide and one frame-specific slot for a page-originated
 /// manifest candidate. The LRU maps stay bounded across tabs and frames.
-function allowManifestBodyCandidate(tabId, frameId, now = Date.now(), limits = null) {
+function allowManifestBodyCandidate(
+  tabId,
+  frameId,
+  now = Date.now(),
+  limits = MANIFEST_BODY_CANDIDATE_LIMITS,
+) {
   if (
     !Number.isInteger(tabId) || tabId < 0 ||
     !Number.isInteger(frameId) || frameId < 0 ||
     !Number.isFinite(now)
   ) return false;
-  const buckets = limits ? limits.buckets : manifestCandidateRateLimits;
-  const tabBurst = limits ? limits.tabBurst : MANIFEST_CANDIDATE_TAB_BURST;
-  const tabRefill = limits ? limits.tabRefillPerMs : MANIFEST_CANDIDATE_TAB_REFILL_PER_MS;
-  const frameBurst = limits ? limits.frameBurst : MANIFEST_CANDIDATE_FRAME_BURST;
-  const frameRefill = limits ? limits.frameRefillPerMs : MANIFEST_CANDIDATE_FRAME_REFILL_PER_MS;
+  const { buckets, tabBurst, tabRefillPerMs: tabRefill } = limits;
+  const { frameBurst, frameRefillPerMs: frameRefill } = limits;
 
   let tab = buckets.get(tabId);
   if (!tab) {
@@ -1770,13 +1786,7 @@ async function onSniffedResponse(details) {
       details.tabId,
       Number.isInteger(details.frameId) && details.frameId >= 0 ? details.frameId : 0,
       Date.now(),
-      {
-        buckets: sniffCandidateRateLimits,
-        tabBurst: MANIFEST_SNIFF_TAB_BURST,
-        tabRefillPerMs: MANIFEST_SNIFF_TAB_REFILL_PER_MS,
-        frameBurst: MANIFEST_SNIFF_FRAME_BURST,
-        frameRefillPerMs: MANIFEST_SNIFF_FRAME_REFILL_PER_MS,
-      },
+      MANIFEST_SNIFF_LIMITS,
     )
   ) return;
   await restoreVideoFinds(details.tabId);
