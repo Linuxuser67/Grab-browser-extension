@@ -742,8 +742,7 @@ async function resolveHandoffCookies(url, ctx, secret) {
   }
   if (
     Array.isArray(ctx.preparedCookies) &&
-    (ctx.preparedCookieSecret === undefined ||
-      ctx.preparedCookieSecret === secret)
+    ctx.preparedCookieSecret === secret
   ) {
     // Reuse the preflight snapshot instead of reading after grab:// navigation.
     // A snapshot stamped with another secret was prepared before an
