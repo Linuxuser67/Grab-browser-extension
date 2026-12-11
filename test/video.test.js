@@ -7876,6 +7876,27 @@ describe("opt-in video access", () => {
     );
   });
 
+  test("rapid navigations coalesce into one registration sync", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    let inspectCalls = 0;
+    const originalInspect = chrome.scripting.getRegisteredContentScripts;
+    chrome.scripting.getRegisteredContentScripts = async (arg) => {
+      inspectCalls += 1;
+      return originalInspect(arg);
+    };
+    for (const tabId of [41, 42, 43]) {
+      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
+    }
+    await tick(150);
+    assert.equal(inspectCalls, 1, "three rapid navigations run one coalesced sync");
+  });
+
   test("permission revocation turns detection off in the worker", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, true);
