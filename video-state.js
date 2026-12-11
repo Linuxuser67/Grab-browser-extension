@@ -126,9 +126,10 @@ function isExtensionlessMediaSegmentUrl(url) {
 /// whole filename tokens (thumbs.vtt, sprite-en.vtt), so dialogue files
 /// merely containing those letters (thumbelina.en.vtt) stay captions.
 function isStoryboardCaptionPath(path) {
-  return /(?:^|[^a-z])(?:thumbs?|storyboard|sprite)(?:[^a-z]|$)/.test(
-    String(path || "").toLowerCase(),
-  );
+  // Filename segment only: a dialogue track under a thumbnail-named
+  // directory (/assets/thumbs/en.vtt) is still a caption.
+  const base = String(path || "").toLowerCase().split("/").pop() || "";
+  return /(?:^|[^a-z])(?:thumbs?|storyboard|sprite)(?:[^a-z]|$)/.test(base);
 }
 
 /// Classify a sniffed response URL: "manifest" for HLS/DASH playlists,
