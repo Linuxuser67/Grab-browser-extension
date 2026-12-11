@@ -251,6 +251,30 @@ async function videoUrlsForFrame(bg, tabId, frameId) {
 }
 
 describe("coalesced video-state persistence", () => {
+  test("sniffed manifests beyond the per-frame burst are dropped", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 17;
+    for (let i = 0; i < 10; i++) {
+      await L["webRequest.onResponseStarted"]({
+        tabId,
+        frameId: 0,
+        url: `https://cdn.example.com/flood/${i}.m3u8`,
+        statusCode: 200,
+        timeStamp: 1000 + i,
+        responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+      });
+    }
+    await tick();
+    const finds = bg._videoFinds.get(tabId);
+    assert.equal(
+      finds.sniffedByFrame.get(0).length,
+      6,
+      "only the frame burst is recorded; the rest hit the rate limit",
+    );
+  });
+
   test("3000 distinct manifest observations produce one trailing storage write", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
