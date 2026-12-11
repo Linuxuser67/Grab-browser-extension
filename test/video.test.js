@@ -4691,6 +4691,17 @@ describe("detection wiring", () => {
     assert.equal(shared.session.has("videoFinds:v2:100"), false);
   });
 
+  test("video reports before settings load are dropped when detection is stored off", async () => {
+    const chrome = makeChrome({ syncSettings: { detectVideos: false } });
+    const bg = loadBackground(chrome);
+    const tabId = 418;
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/movie.mp4", blob: false }] },
+      { tab: { id: tabId } },
+    );
+    assert.equal(bg._videoFinds.has(tabId), false);
+  });
+
   test("detection off stays silent", async () => {
     const chrome = makeChrome({ syncSettings: { detectVideos: false } });
     loadBackground(chrome);

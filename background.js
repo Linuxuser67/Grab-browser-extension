@@ -90,11 +90,16 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.runtime.onInstalled.addListener(markBrowserStartTime);
 
-getSettings()
+/// Fail-closed startup gate: detection stays off until the stored setting
+/// loads, and a loaded false clears anything recorded in the load window.
+/// Creators await this promise before trusting videoUi.detectVideosOn.
+const videoSettingsReady = getSettings()
   .then((s) => {
     videoUi.detectVideosOn = s.detectVideos !== false;
+    if (!videoUi.detectVideosOn) clearAllVideoUi();
   })
   .catch((error) => {
+    videoUi.detectVideosOn = false;
     console.error("Grab: could not load settings at startup", error);
   });
 

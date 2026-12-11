@@ -14,7 +14,9 @@ const videoUi = {
   menuTabId: undefined,
   menuUrls: [],
   menuFrames: [],
-  detectVideosOn: SHARED_DEFAULTS.detectVideos,
+  // Fail closed until the stored setting loads (background.js): creators
+  // await videoSettingsReady before trusting this flag.
+  detectVideosOn: false,
 };
 
 // --- Video detection ------------------------------------------------------
@@ -1714,6 +1716,7 @@ function onVideoEvent(tabId) {
 
 /// Sniff stream manifests and media responses. Registered by registerSniffer().
 async function onSniffedResponse(details) {
+  await videoSettingsReady;
   if (!videoUi.detectVideosOn) return;
   if (details.tabId == null || details.tabId < 0) return;
   // Classify first: it is synchronous and rejects nearly every response,
@@ -2077,6 +2080,7 @@ function updateVideoReportTitle(finds, frameId, msg) {
 }
 
 async function onManifestBodyDetection(msg, sender) {
+  await videoSettingsReady;
   if (!videoUi.detectVideosOn) return;
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
@@ -2122,6 +2126,7 @@ async function onVideoReport(msg, sender) {
     return onManifestBodyDetection(msg, sender);
   }
   if (msg.type !== "grab-videos-detected") return;
+  await videoSettingsReady;
   if (!videoUi.detectVideosOn) return;
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
