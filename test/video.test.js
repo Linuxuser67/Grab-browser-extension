@@ -6319,6 +6319,32 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("HLS playlist fallback rejects declared-oversize bodies without reading them", async () => {
+    const originalFetch = globalThis.fetch;
+    let textCalls = 0;
+    globalThis.fetch = async () => ({
+      ok: true,
+      headers: {
+        get: (name) => (name.toLowerCase() === "content-length" ? "300000" : null),
+      },
+      text: async () => {
+        textCalls += 1;
+        return "#EXTM3U\n".padEnd(300000, "x");
+      },
+    });
+    try {
+      const bg = loadBackground(makeChrome());
+      const result = await bg.fetchHlsPlaylistText(
+        "http://192.168.1.20/hls/huge.m3u8",
+        "http://192.168.1.20/watch",
+      );
+      assert.equal(result, null);
+      assert.equal(textCalls, 0, "the declared-oversize body is never buffered");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("drops only explicit variant and audio playlist references", async () => {
     const master = "https://cdn.example.com/v/42/master.m3u8";
     const variant = "https://cdn.example.com/v/42/renditions/720/chunklist.m3u8";
@@ -7126,6 +7152,55 @@ describe("HLS master playlist filtering", () => {
       assert.deepEqual(second?.child_keys, []);
       assert.equal(badTokens, 0, "no inspection is signed with the revoked secret");
       assert.equal(helloRequests, 2, "the inspector re-verifies after rotation");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("paired HLS inspector streams its response under the byte budget", async () => {
+    const secret = "1a".repeat(32);
+    const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+    const bg = loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    let textCalls = 0;
+    globalThis.fetch = async (value, options = {}) => {
+      const url = new URL(String(value));
+      if (url.pathname === "/hello") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => createStatelessVideoHello(secret, options.headers?.["X-Grab-Client-Nonce"]),
+        };
+      }
+      if (url.pathname === "/inspect-hls") {
+        let sent = false;
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (sent) return { done: true, value: undefined };
+                sent = true;
+                return { done: false, value: new Uint8Array(20000).fill(0x78) };
+              },
+              cancel: async () => {},
+            }),
+          },
+          text: async () => {
+            textCalls += 1;
+            return "x".repeat(20000);
+          },
+        };
+      }
+      throw new Error("unexpected request: " + String(value));
+    };
+    try {
+      const result = await bg.inspectHlsPlaylistWithGrab(
+        "https://cdn.example.com/master.m3u8",
+      );
+      assert.equal(result, null, "an oversize inspector response is rejected");
+      assert.equal(textCalls, 0, "the response is streamed under the budget, not buffered whole");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -8243,6 +8318,37 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("track-list attempt cache fails closed at capacity instead of evicting", async () => {
+    const originalFetch = globalThis.fetch;
+    let trackFetches = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/subs/t")) trackFetches += 1;
+      return { ok: true, text: async () => "[]" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 416;
+      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+        header("content-type", "video/mp4"),
+        header("content-length", "2048"),
+      ], 0, 2000);
+      for (let i = 0; i < 513; i++) {
+        await sniff(
+          chrome, tabId, `https://cdn.example.net/subs/t${i}.json`,
+          [header("content-type", "application/json")], 0, 3000 + i,
+        );
+      }
+      assert.equal(trackFetches, 512, "attempts stop at capacity");
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/t0.json", [
+        header("content-type", "application/json"),
+      ], 0, 9000);
+      assert.equal(trackFetches, 512, "the first attempted URL is not evicted into a re-fetch");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("track-list captions survive a restart that lands before the JSON sniff", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url) => {
@@ -8362,6 +8468,42 @@ describe("caption sniffing", () => {
       assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url), [
         "https://subs.example.net/captions.es.vtt",
       ], "the oversize response records nothing");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("track-list fallback rejects declared-oversize bodies without reading them", async () => {
+    const originalFetch = globalThis.fetch;
+    let textCalls = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/subs/huge.json")) {
+        return {
+          ok: true,
+          headers: {
+            get: (name) => (name.toLowerCase() === "content-length" ? "70000" : null),
+          },
+          text: async () => {
+            textCalls += 1;
+            return " ".repeat(70000);
+          },
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 417;
+      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+        header("content-type", "video/mp4"),
+        header("content-length", "2048"),
+      ], 0, 2000);
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/huge.json", [
+        header("content-type", "application/json"),
+      ], 0, 3000);
+      assert.equal(textCalls, 0, "the declared-oversize body is never buffered");
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
     } finally {
       globalThis.fetch = originalFetch;
     }
