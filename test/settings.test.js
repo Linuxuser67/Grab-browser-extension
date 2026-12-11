@@ -231,6 +231,14 @@ test("releaseUnusedPermissions: video detection keeps page access and webRequest
   assert.deepEqual(state.removals, [{ permissions: ["cookies"] }]);
 });
 
+test("releaseUnusedPermissions: default-on without page access counts as off", async () => {
+  const { state, context } = setup({ sync: {}, grant: false });
+  await context.releaseUnusedPermissions();
+  assert.deepEqual(state.removals, [
+    { permissions: ["webRequest", "scripting", "cookies"], origins: ORIGINS },
+  ]);
+});
+
 test("releaseUnusedPermissions: both features in use removes nothing", async () => {
   const { state, context } = setup({
     sync: { detectVideos: true },
