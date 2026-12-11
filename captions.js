@@ -193,6 +193,11 @@ async function readTrackListText(response) {
     }
     return new TextDecoder().decode(merged);
   }
+  // No streaming reader: a declared over-budget length rejects before
+  // buffering. (Chunked bodies without a reader remain bounded only by
+  // the post-read check below; real browsers expose getReader.)
+  const declared = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_TRACK_LIST_BYTES) return null;
   const text = await response.text();
   return typeof text === "string" &&
     new TextEncoder().encode(text).byteLength <= MAX_TRACK_LIST_BYTES
@@ -260,9 +265,9 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   }
   const key = `${details.tabId}\n${details.frameId}\n${details.url}`;
   if (trackListAttempts.has(key)) return;
-  if (trackListAttempts.size >= MAX_TRACK_LIST_ATTEMPTS) {
-    trackListAttempts.delete(trackListAttempts.values().next().value);
-  }
+  // Fail closed at capacity: evicting would forget attempted URLs and
+  // let a page with endless distinct configs force unbounded re-fetches.
+  if (trackListAttempts.size >= MAX_TRACK_LIST_ATTEMPTS) return;
   trackListAttempts.add(key);
   const generation = trackListGeneration(details.tabId);
   const epoch = trackListEpoch;
