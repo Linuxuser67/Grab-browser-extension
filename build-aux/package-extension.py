@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 from pathlib import Path
 
@@ -54,6 +55,46 @@ def validate_output_destination(destination: Path) -> None:
         raise ValueError("output directory must be outside the source repository")
 
 
+def _copy_into(dest_fd: int, relative: str, source: Path) -> None:
+    """Copy one file beneath dest_fd without following path components.
+
+    Every directory level is opened relative to its parent fd with
+    O_NOFOLLOW and the file itself is created O_EXCL|O_NOFOLLOW, so a
+    destination swapped for a symlink after creation cannot redirect
+    writes outside the directory that was created.
+    """
+    parts = Path(relative).parts
+    dir_fd = dest_fd
+    opened: list[int] = []
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, dir_fd=dir_fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(
+                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd
+            )
+            opened.append(next_fd)
+            dir_fd = next_fd
+        stat = source.stat()
+        out_fd = os.open(
+            parts[-1],
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o644,
+            dir_fd=dir_fd,
+        )
+        with os.fdopen(out_fd, "wb") as outfile:
+            with open(source, "rb") as infile:
+                shutil.copyfileobj(infile, outfile)
+            os.utime(
+                outfile.fileno(), ns=(stat.st_atime_ns, stat.st_mtime_ns)
+            )
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
 def assemble(target: str, output: Path) -> None:
     if target not in {"chrome", "firefox"}:
         raise ValueError(f"unsupported package target: {target}")
@@ -78,32 +119,41 @@ def assemble(target: str, output: Path) -> None:
     try:
         destination.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
-        # The copy below still resolves paths by name, so a directory renamed
-        # in after creation could redirect it; fd-relative copies would be
-        # needed to close that residual window.
         raise ValueError(
             "output path changed during packaging; refusing to write into it"
         ) from None
 
-    for relative in RUNTIME_FILES:
-        source = ROOT / relative
-        resolved = source.resolve()
-        if source.is_symlink() or not source.is_file() or ROOT not in resolved.parents:
-            raise FileNotFoundError(f"required runtime file is missing or unsafe: {relative}")
-        target_path = destination / relative
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target_path)
+    # Pin the created directory by fd: if it is renamed and replaced with
+    # a symlink from here on, O_NOFOLLOW refuses the swap, and writes
+    # relative to the fd cannot follow a later rename of a component.
+    try:
+        dest_fd = os.open(
+            destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        )
+    except OSError:
+        raise ValueError(
+            "output path changed during packaging; refusing to write into it"
+        ) from None
+    try:
+        for relative in RUNTIME_FILES:
+            source = ROOT / relative
+            resolved = source.resolve()
+            if source.is_symlink() or not source.is_file() or ROOT not in resolved.parents:
+                raise FileNotFoundError(f"required runtime file is missing or unsafe: {relative}")
+            _copy_into(dest_fd, relative, source)
 
-    manifest_name = "manifest.json" if target == "chrome" else "manifest.firefox.json"
-    manifest_source = ROOT / manifest_name
-    resolved_manifest = manifest_source.resolve()
-    if (
-        manifest_source.is_symlink()
-        or not manifest_source.is_file()
-        or ROOT not in resolved_manifest.parents
-    ):
-        raise FileNotFoundError(f"required package manifest is missing or unsafe: {manifest_name}")
-    shutil.copy2(manifest_source, destination / "manifest.json")
+        manifest_name = "manifest.json" if target == "chrome" else "manifest.firefox.json"
+        manifest_source = ROOT / manifest_name
+        resolved_manifest = manifest_source.resolve()
+        if (
+            manifest_source.is_symlink()
+            or not manifest_source.is_file()
+            or ROOT not in resolved_manifest.parents
+        ):
+            raise FileNotFoundError(f"required package manifest is missing or unsafe: {manifest_name}")
+        _copy_into(dest_fd, "manifest.json", manifest_source)
+    finally:
+        os.close(dest_fd)
 
 
 def main() -> None:
