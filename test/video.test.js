@@ -5961,6 +5961,81 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("named private hosts are not fetched locally even for a same-host frame", async () => {
+    const bg = loadBackground(makeChrome());
+    for (const host of ["nas.local", "myserver", "localhost"]) {
+      assert.equal(
+        bg.isHlsPlaylistFetchAllowed(`http://${host}/master.m3u8`, `http://${host}/watch`),
+        false,
+        `${host} is a name, not an IP literal: refuse the local fetch`,
+      );
+    }
+    assert.equal(
+      bg.isHlsPlaylistFetchAllowed("http://192.168.1.20/master.m3u8", "http://192.168.1.20/watch"),
+      true,
+      "an IP-literal private host stays fetchable for its own frame",
+    );
+  });
+
+  test("private playlist fetches share the inspection concurrency budget", async () => {
+    const originalFetch = globalThis.fetch;
+    let active = 0;
+    let maximumActive = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    globalThis.fetch = async () => {
+      active += 1;
+      maximumActive = Math.max(maximumActive, active);
+      await gate;
+      active -= 1;
+      return { ok: true, text: async () => "#EXTM3U\n#EXT-X-TARGETDURATION:4\n" };
+    };
+    try {
+      const bg = loadBackground(makeChrome());
+      const origin = "http://192.168.1.20/watch";
+      const pending = Array.from({ length: 6 }, (_, i) =>
+        bg.inspectHlsPlaylist(`http://192.168.1.20/hls/${i}.m3u8`, origin));
+      await new Promise((r) => setTimeout(r, 30));
+      release();
+      await Promise.all(pending);
+      assert.ok(
+        maximumActive <= 4,
+        `private fetches stay within the inspection concurrency budget (saw ${maximumActive})`,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("concurrent fetches of one playlist share a single network request", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetches = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    globalThis.fetch = async () => {
+      fetches += 1;
+      await gate;
+      return { ok: true, text: async () => "#EXTM3U\n#EXT-X-TARGETDURATION:4\n" };
+    };
+    try {
+      const bg = loadBackground(makeChrome());
+      const url = "http://192.168.1.20/hls/shared.m3u8";
+      const origin = "http://192.168.1.20/watch";
+      const pending = [
+        bg.fetchHlsPlaylistText(url, origin),
+        bg.fetchHlsPlaylistText(url, origin),
+        bg.fetchHlsPlaylistText(url, origin),
+      ];
+      await new Promise((r) => setTimeout(r, 20));
+      release();
+      const results = await Promise.all(pending);
+      assert.equal(fetches, 1, "duplicate concurrent fetches are deduped");
+      assert.ok(results.every((text) => text && text.includes("#EXTM3U")));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("drops only explicit variant and audio playlist references", async () => {
     const master = "https://cdn.example.com/v/42/master.m3u8";
     const variant = "https://cdn.example.com/v/42/renditions/720/chunklist.m3u8";
