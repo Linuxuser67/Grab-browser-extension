@@ -2676,6 +2676,111 @@ describe("detection wiring", () => {
     );
   });
 
+  test("menu refresh parked in height checks publishes nothing after detection is turned off", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 9;
+    let releaseHeights;
+    let inspectorCalled = false;
+    bg._setManifestHeightInspector(() => {
+      inspectorCalled = true;
+      return new Promise((resolve) => { releaseHeights = () => resolve(720); });
+    });
+    await L["tabs.onActivated"]({ tabId });
+    await L["webRequest.onResponseStarted"]({
+      tabId,
+      frameId: 0,
+      url: "http://192.168.1.5/live/master.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    for (let i = 0; i < 50 && !inspectorCalled; i++) await tick();
+    assert.equal(inspectorCalled, true, "the refresh is parked in the height checks");
+
+    await L["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+    chrome._calls.length = 0;
+    releaseHeights();
+    await tick();
+    await tick();
+    assert.equal(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideos"),
+      false,
+      "no submenu is published after the opt-out",
+    );
+    assert.equal(
+      chrome._calls.some(([n, id]) => n === "menus.create" && String(id).startsWith("grabVideo:")),
+      false,
+      "no clickable rows are published after the opt-out",
+    );
+  });
+
+  test("menu click after detection is turned off sends nothing to Grab", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 5;
+    await L["tabs.onActivated"]({ tabId });
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }] },
+      { tab: { id: tabId, url: "https://example.com/watch" } },
+    );
+    await tick();
+    assert.ok(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:0"),
+      "initial menu exists",
+    );
+
+    const resolvers = [];
+    chrome.storage.session.get = () =>
+      new Promise((resolve) => { resolvers.push(() => resolve({})); });
+    await L["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+    chrome._calls.length = 0;
+    const clicked = L["menus.onClicked"](
+      { menuItemId: "grabVideo:0" },
+      { id: tabId, url: "https://example.com/watch" },
+    );
+    for (const release of resolvers) release();
+    await clicked;
+    await tick();
+    assert.equal(
+      chrome._calls.some(([n]) => n === "handoff"),
+      false,
+      "the stale snapshot is not sent after opt-out",
+    );
+  });
+
+  test("menu click after navigation cleared the finds sends nothing to Grab", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 5;
+    await L["tabs.onActivated"]({ tabId });
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }] },
+      { tab: { id: tabId, url: "https://example.com/watch" } },
+    );
+    await tick();
+    assert.ok(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:0"),
+      "initial menu exists",
+    );
+
+    await L["tabs.onUpdated"](tabId, { status: "loading" });
+    chrome._calls.length = 0;
+    await L["menus.onClicked"](
+      { menuItemId: "grabVideo:0" },
+      { id: tabId, url: "https://example.com/other-page" },
+    );
+    await tick();
+    assert.equal(
+      chrome._calls.some(([n]) => n === "handoff"),
+      false,
+      "a snapshot whose finds were cleared is not sent",
+    );
+  });
+
   test("a click from another window cannot use the stale detected-video menu snapshot", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);

@@ -1474,7 +1474,7 @@ async function doRefreshVideoMenu(tabId) {
   // Re-read after the awaits above: a refresh queued before the user
   // disabled detection must not publish stale menu rows or a non-empty
   // badge after the setting changes.
-  if (!videoUi.detectVideosOn) {
+  const bailDisabled = async () => {
     await removeContextMenu(VIDEO_PARENT_ID);
     videoUi.menuTabId = null;
     videoUi.menuUrls = [];
@@ -1483,6 +1483,9 @@ async function doRefreshVideoMenu(tabId) {
     lastMenuSignatureTabId = null;
     persistMenuSnapshot(null, [], []);
     clearUnwarnedVideoMenuBadge(tabId);
+  };
+  if (!videoUi.detectVideosOn) {
+    await bailDisabled();
     return;
   }
   // Combine active DOM video sources with network-observed manifests.
@@ -1523,6 +1526,12 @@ async function doRefreshVideoMenu(tabId) {
       inspectHeight,
     ),
   ));
+  // Detection may have been turned off during the height inspections:
+  // never publish the stale submenu or its click snapshot.
+  if (!videoUi.detectVideosOn) {
+    await bailDisabled();
+    return;
+  }
   const heightByUrl = new Map(labelled.map((candidate, i) => [candidate.url, declaredHeights[i]]));
   for (const candidate of candidates) {
     const kind = detectedKindForUrl(finds, candidate.url, candidate.frameId);
@@ -1820,6 +1829,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // be the owner recorded with this menu snapshot.
     const clickTabId = hasRealTab ? tab.id : videoUi.activeTabId;
     if (!Number.isInteger(clickTabId) || !tabScope(clickTabId)) return;
+    // A snapshot published before opt-out must not outlive it.
+    if (!videoUi.detectVideosOn) return;
 
     let menuTabId = videoUi.menuTabId;
     let urls = videoUi.menuUrls;
@@ -1856,6 +1867,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     let captions = [];
     if (hasRealTab && Number.isInteger(frameId)) {
       await restoreVideoFinds(clickTabId);
+      // The snapshot may predate a navigation that cleared the finds:
+      // only send a URL the tab still resolves as detected.
+      const detected = await resolvedVideoCandidates(clickTabId);
+      if (!detected.some((c) => c.url === url && c.frameId === frameId)) return;
       captions = captionCandidatesForStream(
         clickTabId,
         frameId,
