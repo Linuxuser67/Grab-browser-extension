@@ -61,7 +61,13 @@ async function releaseUnusedPermissions() {
   } catch {
     return; // Unknown state: keep what is granted rather than break a feature.
   }
-  const videoOn = settings.detectVideos !== false;
+  // Effective state, matching the settings form: a stored default-on with
+  // no page access (or no scripting) detects nothing, so it must not keep
+  // all-site access granted after unpairing.
+  const videoOn =
+    settings.detectVideos !== false &&
+    (await hasVideoAccess()) &&
+    (await hasVideoScripting());
   const paired = code !== "";
   // Unregister persisted content scripts before dropping scripting; keep the
   // permission if the worker cannot confirm so a later call can clean up.
