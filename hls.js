@@ -59,6 +59,9 @@ async function withHlsInspectionSlot(operation) {
 
 
 /// Ask the paired Grab process to inspect a browser-observed public HLS URL.
+/// Contract: Grab's /inspect-hls handler must enforce public-host and
+/// resolved-address limits with its guarded resolver; the literal-host
+/// prefilter on this side cannot stop rebinding hostnames by itself.
 /// The request contains no cookies or Referer; the response contains no query
 /// strings. Null means the inspection was unavailable and callers must keep
 /// every candidate rather than guessing which rendition is a child.

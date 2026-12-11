@@ -1882,6 +1882,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (!Number.isSafeInteger(index) || index < 0 || index >= urls.length) return;
     const url = urls[index];
     if (typeof url !== "string") return;
+    // A stale or forged snapshot must not steer Grab at loopback/link-local
+    // literals. Deliberate LAN clicks stay allowed (see shared.js).
+    const parsedUrl = parseHttpUrl(url);
+    if (!parsedUrl || isLoopbackOrLinkLocalHost(parsedUrl.hostname)) return;
     const frameId = frames[index];
     // Captions and page metadata need a real clicked tab; the no-tab fallback
     // remains URL-only and cannot attach another tab's request context.
@@ -2137,6 +2141,10 @@ async function onManifestBodyDetection(msg, sender) {
     parsed.username ||
     parsed.password
   ) return;
+  // Bridge candidates arrive over forgeable window messages: never let
+  // them mint body-verified entries for non-public literal hosts. The
+  // webRequest sniff route still records genuine LAN streams.
+  if (isPrivateNetworkHost(parsed.hostname)) return;
 
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
   const frameId =
