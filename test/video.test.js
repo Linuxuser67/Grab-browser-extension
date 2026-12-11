@@ -6872,7 +6872,8 @@ describe("HLS master playlist filtering", () => {
     assert.equal(await bg.inspectHlsPlaylist("http://127.0.0.1/master.m3u8"), null);
     assert.equal(await bg.inspectHlsPlaylist("http://localhost/master.m3u8"), null);
     assert.equal(bg.isHlsPlaylistFetchAllowed("http://192.168.1.1/master.m3u8", "http://localhost:3000"), false);
-    assert.equal(bg.isHlsPlaylistFetchAllowed("http://localhost/master.m3u8", "http://localhost:3000"), true);
+    assert.equal(bg.isHlsPlaylistFetchAllowed("http://localhost/master.m3u8", "http://localhost:3000"), false, "named loopback is refused locally; only IP literals may be fetched");
+    assert.equal(bg.isHlsPlaylistFetchAllowed("http://127.0.0.1/master.m3u8", "http://127.0.0.1:3000"), true);
     assert.equal(await bg.inspectHlsPlaylist("https://user:pass@example.com/master.m3u8"), null);
   });
 

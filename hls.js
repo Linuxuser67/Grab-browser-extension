@@ -249,6 +249,13 @@ function normalizedHlsHost(host) {
   return String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 }
 
+/// True when the normalized host is an IP literal (dotted IPv4 or IPv6),
+/// as opposed to a DNS name that resolution can steer elsewhere.
+function isIpLiteralHost(host) {
+  const value = normalizedHlsHost(host);
+  return value.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(value);
+}
+
 /// True for address ranges that are not public destinations. The extension
 /// fetch runs with host permissions, so it must not turn page-controlled media
 /// URLs into blind requests to a user's LAN.
@@ -321,12 +328,18 @@ function isHlsPlaylistFetchAllowed(value, requesterOrigin = null) {
   ) return false;
 
   if (!isPrivateNetworkHost(url.hostname)) return true;
+  // Named private hosts (localhost, *.local, single-label) are refused
+  // locally: their resolution can be steered to a different LAN device
+  // than the one serving the requesting frame. Only an IP-literal host
+  // identical to the requester's own may be fetched from the worker.
+  if (!isIpLiteralHost(url.hostname)) return false;
   if (typeof requesterOrigin !== "string" || !requesterOrigin) return false;
   try {
     const origin = new URL(requesterOrigin);
     return (
       (origin.protocol === "http:" || origin.protocol === "https:") &&
       isPrivateNetworkHost(origin.hostname) &&
+      isIpLiteralHost(origin.hostname) &&
       normalizedHlsHost(origin.hostname) === normalizedHlsHost(url.hostname)
     );
   } catch {
@@ -351,6 +364,22 @@ async function fetchHlsPlaylistText(value, requesterOrigin = null) {
     forgetHlsPlaylistText(value);
   }
 
+  const pending = pendingHlsPlaylistFetches.get(value);
+  if (pending) return pending;
+  const promise = fetchHlsPlaylistTextOnce(value, requesterOrigin);
+  pendingHlsPlaylistFetches.set(value, promise);
+  try {
+    return await promise;
+  } finally {
+    if (pendingHlsPlaylistFetches.get(value) === promise) {
+      pendingHlsPlaylistFetches.delete(value);
+    }
+  }
+}
+
+const pendingHlsPlaylistFetches = new Map();
+
+async function fetchHlsPlaylistTextOnce(value, requesterOrigin) {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
@@ -554,7 +583,10 @@ async function inspectHlsPlaylist(value, requesterOrigin = null, inspectPublic =
     return null;
   }
   if (isPrivateNetworkHost(url.hostname)) {
-    const text = await fetchHlsPlaylistText(value, requesterOrigin);
+    // Same concurrency/rate budget as the public Grab-inspector path:
+    // page-controlled private URLs must not fan out unbounded fetches.
+    const text = await withHlsInspectionSlot(() =>
+      fetchHlsPlaylistText(value, requesterOrigin));
     if (text === null) return null;
     return {
       // The text is already capped by fetchHlsPlaylistText, so classify the
