@@ -499,6 +499,11 @@ function normalizeCaptionCandidates(raw) {
     if (!fitsGrabUrl(candidate.url)) continue;
     const parsed = parseHttpUrl(candidate.url);
     if (!parsed || parsed.protocol !== "https:" || seen.has(candidate.url)) continue;
+    // Never forward literal-private destinations: Grab re-validates with a
+    // guarded resolver, but page-supplied captions must not steer even the
+    // paired fetch chain at LAN/loopback literals. Rebinding hostnames
+    // remain a documented residual guarded on the Grab side.
+    if (isPrivateNetworkHost(parsed.hostname)) continue;
     const path = parsed.pathname.toLowerCase();
     const contentType = typeof candidate.contentType === "string"
       ? candidate.contentType.toLowerCase().split(";")[0].trim()

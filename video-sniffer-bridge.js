@@ -222,6 +222,11 @@
         target.postMessage({ channel: CHANNEL, type: "ready" }, "*");
         return;
       }
+      // Limitation: same-window page scripts can post these messages too,
+      // so candidates are not authenticated as coming from the sniffer.
+      // The worker mitigates by refusing non-public literal hosts and
+      // rate-limiting this path; a capability channel (MessagePort) would
+      // be needed to authenticate the sender itself.
       if (event.data.type !== "candidate") return;
 
       const { url: rawUrl, kind } = event.data;

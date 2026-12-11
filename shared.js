@@ -54,6 +54,26 @@ function parseHttpUrl(value) {
   }
 }
 
+/// True for loopback/link-local literal hosts (localhost names, 127/8,
+/// 0/8, 169.254/16, ::1, fe80::/10). Deliberate RFC1918 LAN destinations
+/// are not included: a user explicitly clicking a detected LAN stream is
+/// a legitimate flow, backstopped by Grab-side guarded fetching.
+function isLoopbackOrLinkLocalHost(host) {
+  const value = String(host || "")
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  if (value === "localhost" || value.endsWith(".localhost") || value === "::1") {
+    return true;
+  }
+  if (value.includes(":")) return /^fe[89ab]/.test(value);
+  const parts = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(value);
+  if (!parts) return false;
+  const a = Number(parts[1]);
+  const b = Number(parts[2]);
+  return a === 127 || a === 0 || (a === 169 && b === 254);
+}
+
 function toGrabUrl(url) {
   if (typeof url !== "string") return null;
   const delimiter = url.indexOf("://");
@@ -188,5 +208,5 @@ function cookiePermissionAllowsRead(status) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
 }
