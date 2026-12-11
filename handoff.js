@@ -742,8 +742,7 @@ async function resolveHandoffCookies(url, ctx, secret) {
   }
   if (
     Array.isArray(ctx.preparedCookies) &&
-    (ctx.preparedCookieSecret === undefined ||
-      ctx.preparedCookieSecret === secret)
+    ctx.preparedCookieSecret === secret
   ) {
     // Reuse the preflight snapshot instead of reading after grab:// navigation.
     // A snapshot stamped with another secret was prepared before an
@@ -971,6 +970,10 @@ let wakeInFlight = null;
 /// while the source tab's original cookie store remains fixed. The snapshot
 /// stays in this short-lived context and is sent only after Grab proves pairing.
 async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(ctx), secret = "") {
+  // Stamp every exit (including failure snapshots): reuse requires the
+  // stamp to match the verified secret, and an unstamped failure snapshot
+  // would otherwise fall through to a redundant fresh read.
+  ctx.preparedCookieSecret = secret;
   try {
     const storeId = await resolvedStoreId;
     if (storeId === null) {
@@ -981,7 +984,6 @@ async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(
 
     const cookies = await readCookies(url, storeId, ctx);
     ctx.preparedCookies = cookies;
-    ctx.preparedCookieSecret = secret;
     return cookies.length > 0;
   } catch {
     ctx.preparedCookies = [];

@@ -2585,6 +2585,7 @@ describe("HTTP handoff to Grab", () => {
 
     const ctx = {
       preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+      preparedCookieSecret: SECRET,
     };
     assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), 200);
     assert.equal(permissionChecks, 0, "stale snapshots must not trigger a Cookies permission query");
@@ -2671,6 +2672,7 @@ describe("HTTP handoff to Grab", () => {
 
     const ctx = {
       preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+      preparedCookieSecret: SECRET,
     };
     assert.equal(
       await bg.postToGrab("https://example.com/f.zip", ctx),
@@ -2699,6 +2701,7 @@ describe("HTTP handoff to Grab", () => {
 
     const ctx = {
       preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+      preparedCookieSecret: SECRET,
     };
     assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), -1);
     assert.equal(posts().length, 0, "the signed body under the old secret is never sent");
@@ -2717,6 +2720,7 @@ describe("HTTP handoff to Grab", () => {
 
     const ctx = {
       preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+      preparedCookieSecret: SECRET,
     };
     assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), 200);
     assert.deepEqual(
@@ -2742,6 +2746,24 @@ describe("HTTP handoff to Grab", () => {
       JSON.parse(posts()[0].opts.body).cookies,
       [],
       "the snapshot prepared under the old secret is not reused",
+    );
+  });
+
+  test("an unstamped prepared snapshot is discarded", async () => {
+    mockPairedGrab();
+    await pair();
+    chrome.permissions = { contains: async () => true };
+
+    const ctx = {
+      preparedCookies: [
+        { name: "sid", value: "prepared-only", domain: "example.com" },
+      ],
+    };
+    assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), 200);
+    assert.deepEqual(
+      JSON.parse(posts()[0].opts.body).cookies,
+      [],
+      "only snapshots stamped with the verified secret are reused",
     );
   });
 
