@@ -187,9 +187,38 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
         signal: controller.signal,
       });
       if (!response.ok) return null;
-      const text = await response.text();
-      if (utf8Bytes(text) > MAX_HLS_INSPECT_RESPONSE_BYTES) {
-        return null;
+      const declaredInspect = Number(response.headers?.get?.("content-length"));
+      if (
+        Number.isFinite(declaredInspect) &&
+        declaredInspect > MAX_HLS_INSPECT_RESPONSE_BYTES
+      ) return null;
+      let text;
+      if (response.body && typeof response.body.getReader === "function") {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let total = 0;
+        for (;;) {
+          const { done, value: chunk } = await reader.read();
+          if (done) break;
+          total += chunk.length;
+          if (total > MAX_HLS_INSPECT_RESPONSE_BYTES) {
+            await reader.cancel().catch(() => {});
+            return null;
+          }
+          chunks.push(chunk);
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.length;
+        }
+        text = new TextDecoder().decode(merged);
+      } else {
+        text = await response.text();
+        if (utf8Bytes(text) > MAX_HLS_INSPECT_RESPONSE_BYTES) {
+          return null;
+        }
       }
       const result = JSON.parse(text);
       if (
@@ -431,7 +460,13 @@ async function fetchHlsPlaylistTextOnce(value, requesterOrigin) {
       text += decoder.decode();
     } else {
       // Lightweight response mocks and older implementations may not expose
-      // a readable stream. The fallback is still truncated before parsing.
+      // a readable stream. A declared over-budget length rejects before
+      // buffering; the fallback is still truncated before parsing.
+      const declared = Number(response.headers?.get?.("content-length"));
+      if (Number.isFinite(declared) && declared > HLS_PLAYLIST_TEXT_LIMIT) {
+        cacheHlsPlaylistText(value, null);
+        return null;
+      }
       text = (await response.text()).slice(0, HLS_PLAYLIST_TEXT_LIMIT);
     }
 
