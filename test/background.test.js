@@ -699,10 +699,20 @@ describe("size-wait interception", () => {
     assert.equal(intercepted(), false, "unknown-age downloads are not handed off");
     assert.equal(cancelled(41), false);
     assert.equal(
-      chrome._session.has("browserStartTime"),
-      false,
-      "no marker is seeded to grant a grace window",
+      typeof chrome._session.get("browserStartTime"),
+      "number",
+      "the marker is seeded so later downloads are not wedged",
     );
+
+    const next = {
+      ...bigItem(44),
+      fileSize: 200 * MiB,
+      filename: "/downloads/big.iso",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(44, { ...next, state: "in_progress" });
+    await listeners["downloads.onCreated"](next);
+    assert.equal(cancelled(44), true, "the next download intercepts normally");
   });
 
   test("interception revalidates settings immediately before posting", async () => {
@@ -4741,9 +4751,9 @@ describe("interception across worker restarts and fast downloads", () => {
     };
     await chrome._listeners["downloads.onCreated"](fresh);
     assert.equal(
-      chrome._session.has("browserStartTime"),
-      false,
-      "no marker is seeded for an unknown-age download"
+      typeof chrome._session.get("browserStartTime"),
+      "number",
+      "the marker is seeded for later downloads"
     );
     assert.equal(
       chrome._calls.some(
