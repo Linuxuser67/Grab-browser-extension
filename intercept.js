@@ -82,6 +82,17 @@ async function interceptDownload(item) {
   // Unpaired, any process listening on the port could answer 200 and make the
   // file disappear, so automatic interception requires pairing.
   if (!(await getPairingCode())) return;
+  // Revalidate against fresh settings immediately before posting: the
+  // caller decided under settings that may have just changed (opt-out,
+  // skip list, minimum size).
+  const freshSettings = await getSettings();
+  if (!freshSettings.interceptDownloads) return;
+  if (
+    isSkipped(item.url, freshSettings.skipTypes, item.filename) ||
+    isSkipped(item.finalUrl, freshSettings.skipTypes, item.filename)
+  ) return;
+  const freshCap = minSizeBytes(freshSettings);
+  if (freshCap > 0 && item.fileSize >= 0 && item.fileSize < freshCap) return;
   // Prefer the post-redirect URL only when Grab can accept its length.
   // Otherwise preserve the original URL so Grab can follow the redirect.
   const finalUrl = toGrabUrl(item.finalUrl) ? item.finalUrl : null;
@@ -301,6 +312,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 const STARTUP_GRACE_MS = 30_000;
 
 chrome.downloads.onCreated.addListener(async (item) => {
+  // A claim proves Grab already accepted this download: finish its
+  // cleanup before any settings/marker gate can strand it (mirrors
+  // decidePending's precedence).
+  if (await isClaimed(item.id)) {
+    await finishClaimedDownload(item.id);
+    return;
+  }
   const settings = await getSettings();
   if (!settings.interceptDownloads || !(await getPairingCode())) return;
   // Ignore downloads from a previous browser session (Varia pattern):
@@ -313,14 +331,10 @@ chrome.downloads.onCreated.addListener(async (item) => {
     let { browserStartTime } = await chrome.storage.session.get(
       "browserStartTime",
     );
-    if (!Number.isFinite(browserStartTime)) {
-      // The marker is written on startup/install, but a download can wake a
-      // fresh worker first. Seed it now and allow a startup grace so this
-      // download is handled once, while re-fired downloads from an earlier
-      // session (much older than the grace) are still skipped.
-      browserStartTime = Date.now();
-      await chrome.storage.session.set({ browserStartTime });
-    }
+    // Missing marker: unknown age. Fail safe and leave the download to
+    // the browser instead of seeding a grace window a previous-session
+    // re-fire could fall into.
+    if (!Number.isFinite(browserStartTime)) return;
     const cutoff = browserStartTime - STARTUP_GRACE_MS;
     if (Number.isFinite(startedAt) && startedAt < cutoff) return;
   }
@@ -350,14 +364,47 @@ chrome.downloads.onCreated.addListener(async (item) => {
     return;
   }
 
-  await interceptDownload(item);
+  // Direct path dedup, mirroring decidePending: a claim finishes cleanup
+  // without re-posting; an attempt marker without a claim is
+  // outcome-unknown, so the browser copy stays.
+  if (deciding.has(item.id)) return;
+  deciding.add(item.id);
+  try {
+    if (await isClaimed(item.id)) {
+      await finishClaimedDownload(item.id);
+      return;
+    }
+    const attempt = await chrome.storage.session.get(pendingHandoffAttemptKey(item.id));
+    if (attempt[pendingHandoffAttemptKey(item.id)] === true) return;
+    try {
+      await chrome.storage.session.set({ [pendingHandoffAttemptKey(item.id)]: true });
+    } catch {
+      return;
+    }
+    try {
+      await interceptDownload(item);
+    } finally {
+      // Even on a throw the attempt is resolved enough to clear here;
+      // only a worker death mid-POST leaves the marker wedged (fail-safe:
+      // that download's browser copy stays and is never replayed).
+      try {
+        await chrome.storage.session.remove(pendingHandoffAttemptKey(item.id));
+      } catch {}
+    }
+  } finally {
+    deciding.delete(item.id);
+  }
 });
 
 chrome.downloads.onChanged.addListener(async (delta) => {
   if (await isPending(delta.id)) {
     const state = delta.state && delta.state.current;
     if (isDownloadFinished(state)) {
-      // Finished or failed before the required metadata arrived: too late to hand over.
+      // Grab already accepted this one: finish its cleanup instead of
+      // orphaning the claim by dropping only the pending state.
+      if (await isClaimed(delta.id)) {
+        await finishClaimedDownload(delta.id);
+      }
       await dropPending(delta.id);
       return;
     }
