@@ -305,10 +305,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (m) decidePending(Number(m[1]));
 });
 
-// When this worker's scripts were evaluated. Only used when the session start
-// marker is missing: a download that began before this worker is unknown.
-// A download that wakes a fresh worker started moments ago; older re-fires
-// belong to a previous session and must not have their browser file removed.
+// Cutoff offset applied to the session-start marker: downloads begun
+// before (marker - grace) belong to a previous session and must not have
+// their browser file removed when onCreated re-fires for them.
 const STARTUP_GRACE_MS = 30_000;
 
 chrome.downloads.onCreated.addListener(async (item) => {
@@ -331,10 +330,18 @@ chrome.downloads.onCreated.addListener(async (item) => {
     let { browserStartTime } = await chrome.storage.session.get(
       "browserStartTime",
     );
-    // Missing marker: unknown age. Fail safe and leave the download to
-    // the browser instead of seeding a grace window a previous-session
-    // re-fire could fall into.
-    if (!Number.isFinite(browserStartTime)) return;
+    // Missing marker: unknown age. Skip only this download, but seed the
+    // marker so later downloads are not wedged for the whole session.
+    // Session storage is cleared on disable/reload, where neither
+    // onStartup nor onInstalled may fire again.
+    if (!Number.isFinite(browserStartTime)) {
+      try {
+        await chrome.storage.session.set({ browserStartTime: Date.now() });
+      } catch {
+        // Storage unavailable: still skip this download (fail-safe).
+      }
+      return;
+    }
     const cutoff = browserStartTime - STARTUP_GRACE_MS;
     if (Number.isFinite(startedAt) && startedAt < cutoff) return;
   }
