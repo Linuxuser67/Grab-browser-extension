@@ -722,10 +722,17 @@ async function resolveHandoffCookies(url, ctx, secret) {
     ctx.cookieWarning = COOKIE_WARNINGS.permission;
     return [];
   }
-  if (Array.isArray(ctx.preparedCookies)) {
+  if (
+    Array.isArray(ctx.preparedCookies) &&
+    (ctx.preparedCookieSecret === undefined ||
+      ctx.preparedCookieSecret === secret)
+  ) {
     // Reuse the preflight snapshot instead of reading after grab:// navigation.
+    // A snapshot stamped with another secret was prepared before an
+    // unpair/rotation and must not be sent under this one.
     return ctx.preparedCookies;
   }
+  ctx.preparedCookies = undefined;
 
   try {
     const storeId = await resolveStoreId(ctx);
@@ -813,6 +820,9 @@ async function postToGrab(url, ctx = {}) {
     // Cookies are sent only after the paired listener proves its identity.
     // Incognito tabs remain URL-only and Firefox container scoping is retained.
     cookies = await resolveHandoffCookies(url, ctx, secret);
+    // An unpair/rotation landing during verification or cookie resolution
+    // revokes the secret this attempt captured: do not post under it.
+    if ((await getPairingCode()) !== secret) return STATUS_UNVERIFIED;
   }
   let body, headers, sentCookieCount = 0;
   try {
@@ -859,9 +869,22 @@ async function postToGrab(url, ctx = {}) {
     if (request === null) return 413;
     ({ body, headers, sentCookieCount } = request);
 
-    // A toggle flipped off while the body was built must not send a jar the
-    // user just withdrew: rebuild and re-sign the URL-only body.
-    if (sentCookieCount > 0 && !(await loadForwardCookies())) {
+    // A toggle flipped off, cookies permission revoked, or pairing
+    // rotated while the body was built must not send a jar the user just
+    // withdrew: pairing change aborts (the signature is under the old
+    // secret); the others rebuild and re-sign the URL-only body.
+    if (
+      sentCookieCount > 0 &&
+      secret &&
+      (await getPairingCode()) !== secret
+    ) {
+      return STATUS_UNVERIFIED;
+    }
+    if (
+      sentCookieCount > 0 &&
+      (!(await loadForwardCookies()) ||
+        !cookiePermissionAllowsRead(await hasCookiePermission()))
+    ) {
       request = await buildSignedRequest(
         url, [], userAgent, requestMetadata, captions, secret,
       );
@@ -929,7 +952,7 @@ let wakeInFlight = null;
 /// caller starts this read after launching Grab so the two operations overlap,
 /// while the source tab's original cookie store remains fixed. The snapshot
 /// stays in this short-lived context and is sent only after Grab proves pairing.
-async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(ctx)) {
+async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(ctx), secret = "") {
   try {
     const storeId = await resolvedStoreId;
     if (storeId === null) {
@@ -940,6 +963,7 @@ async function prepareHandoffCookies(url, ctx, resolvedStoreId = resolveStoreId(
 
     const cookies = await readCookies(url, storeId, ctx);
     ctx.preparedCookies = cookies;
+    ctx.preparedCookieSecret = secret;
     return cookies.length > 0;
   } catch {
     ctx.preparedCookies = [];
@@ -1003,7 +1027,7 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
   }
   const prepareCookies = () =>
     shouldPrepareCookies
-      ? prepareHandoffCookies(url, ctx, Promise.resolve(resolvedCookieStoreId))
+      ? prepareHandoffCookies(url, ctx, Promise.resolve(resolvedCookieStoreId), secret)
       : Promise.resolve(false);
 
   // Concurrent sends share one launch, but each captures its own cookie jar

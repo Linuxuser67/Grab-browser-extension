@@ -2548,6 +2548,99 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("unpairing during cookie resolution aborts the handoff without posting", async () => {
+    mockPairedGrab();
+    await pair();
+    const originalGet = chrome.storage.local.get;
+    let pairingReads = 0;
+    chrome.storage.local.get = async (defaults) => {
+      if (defaults && Object.hasOwn(defaults, "pairingCode")) {
+        pairingReads += 1;
+        return {
+          ...defaults,
+          pairingCode: pairingReads === 1 ? SECRET : "ef".repeat(32),
+        };
+      }
+      return originalGet(defaults);
+    };
+    chrome.permissions = { contains: async () => true };
+
+    const ctx = {
+      preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+    };
+    assert.equal(
+      await bg.postToGrab("https://example.com/f.zip", ctx),
+      -1,
+      "STATUS_UNVERIFIED after the pairing code changes mid-handoff",
+    );
+    assert.equal(posts().length, 0, "nothing is posted under a revoked pairing");
+  });
+
+  test("pairing rotation during body build aborts before posting", async () => {
+    mockPairedGrab();
+    await pair();
+    const originalGet = chrome.storage.local.get;
+    let pairingReads = 0;
+    chrome.storage.local.get = async (defaults) => {
+      if (defaults && Object.hasOwn(defaults, "pairingCode")) {
+        pairingReads += 1;
+        return {
+          ...defaults,
+          pairingCode: pairingReads <= 2 ? SECRET : "ef".repeat(32),
+        };
+      }
+      return originalGet(defaults);
+    };
+    chrome.permissions = { contains: async () => true };
+
+    const ctx = {
+      preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+    };
+    assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), -1);
+    assert.equal(posts().length, 0, "the signed body under the old secret is never sent");
+  });
+
+  test("cookies permission revoked during body build strips the jar and re-signs", async () => {
+    mockPairedGrab();
+    await pair();
+    let permissionChecks = 0;
+    chrome.permissions = {
+      contains: async () => {
+        permissionChecks += 1;
+        return permissionChecks === 1;
+      },
+    };
+
+    const ctx = {
+      preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+    };
+    assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), 200);
+    assert.deepEqual(
+      JSON.parse(posts()[0].opts.body).cookies,
+      [],
+      "cookies copied before revocation must not be sent",
+    );
+  });
+
+  test("a prepared snapshot stamped with a stale pairing secret is discarded", async () => {
+    mockPairedGrab();
+    await pair();
+    chrome.permissions = { contains: async () => true };
+
+    const ctx = {
+      preparedCookies: [
+        { name: "sid", value: "prepared-only", domain: "example.com" },
+      ],
+      preparedCookieSecret: "ef".repeat(32),
+    };
+    assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), 200);
+    assert.deepEqual(
+      JSON.parse(posts()[0].opts.body).cookies,
+      [],
+      "the snapshot prepared under the old secret is not reused",
+    );
+  });
+
   test("a toggle storage read failure fails closed", async () => {
     mockPairedGrab();
     await pair();
