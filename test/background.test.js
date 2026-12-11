@@ -2508,6 +2508,26 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(ctx.preparedCookies, undefined, "the stale snapshot is dropped");
   });
 
+  test("caption candidates with literal-private destinations are not forwarded", async () => {
+    mockPairedGrab();
+    await pair();
+    chrome.permissions = { contains: async () => true };
+    const ctx = {
+      preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
+      captions: [
+        { url: "https://127.0.0.1:9412/evil.vtt", headers: [], language: "en", format: "vtt", frameSniffed: true },
+        { url: "https://192.168.1.5/lan.vtt", headers: [], language: "en", format: "vtt", frameSniffed: true },
+        { url: "https://cdn.example.com/en.vtt", headers: [], language: "en", format: "vtt", frameSniffed: true },
+      ],
+    };
+    assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), 200);
+    assert.deepEqual(
+      JSON.parse(posts()[0].opts.body).captions.map((c) => c.url),
+      ["https://cdn.example.com/en.vtt"],
+      "literal-private caption destinations are dropped extension-side",
+    );
+  });
+
   test("a forwarding toggle turned off after body construction strips and re-signs cookies", async () => {
     mockPairedGrab();
     await pair();

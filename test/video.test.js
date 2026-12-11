@@ -3306,6 +3306,62 @@ describe("detection wiring", () => {
     );
   });
 
+  test("body-detected candidates for private literals are not stored", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    await L["runtime.onMessage"](
+      {
+        type: "grab-manifest-body-detected",
+        kind: "hls",
+        url: "http://127.0.0.1:9412/admin.m3u8",
+      },
+      { tab: { id: 21 }, frameId: 0 },
+    );
+    await tick();
+    assert.equal(bg._videoFinds.has(21), false, "a forged loopback candidate is dropped");
+
+    await L["runtime.onMessage"](
+      {
+        type: "grab-manifest-body-detected",
+        kind: "hls",
+        url: "https://cdn.example.com/s/stream.m3u8",
+      },
+      { tab: { id: 22 }, frameId: 0 },
+    );
+    await tick();
+    assert.equal(bg._videoFinds.has(22), true, "a public candidate is still stored");
+  });
+
+  test("menu click on a loopback detected URL sends nothing to Grab", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    await L["tabs.onActivated"]({ tabId: 7 });
+    await L["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [{ src: "http://127.0.0.1:8080/clip.mp4", blob: false }],
+      },
+      { tab: { id: 7 } },
+    );
+    await tick();
+    assert.ok(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:0"),
+      "the loopback entry is listed",
+    );
+
+    chrome._calls.length = 0;
+    await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, null);
+    await tick();
+    assert.equal(
+      chrome._calls.some(([n]) => n === "handoff"),
+      false,
+      "loopback destinations are not forwarded",
+    );
+    void bg;
+  });
+
   test("a blob: video is paired with the tab's sniffed manifest", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
