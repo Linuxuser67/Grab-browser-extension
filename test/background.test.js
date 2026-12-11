@@ -1189,6 +1189,7 @@ describe("master interception toggle", () => {
     });
     const bg = loadBackground(chrome);
     void bg;
+    chrome._session.set("browserStartTime", Date.now());
     const newItem = {
       ...item(9),
       url: "https://example.com/new.iso",
@@ -4609,7 +4610,7 @@ describe("interception across worker restarts and fast downloads", () => {
     );
   });
 
-  test("a download that wakes a fresh worker is intercepted and seeds the marker", async () => {
+  test("a download that wakes a fresh worker without a marker is left to the browser", async () => {
     const chrome = makeChrome({
       localSettings: pairedLocal(),
       syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
@@ -4627,15 +4628,16 @@ describe("interception across worker restarts and fast downloads", () => {
     };
     await chrome._listeners["downloads.onCreated"](fresh);
     assert.equal(
-      typeof chrome._session.get("browserStartTime"),
-      "number",
-      "the marker is seeded on the first observed download"
+      chrome._session.has("browserStartTime"),
+      false,
+      "no marker is seeded for an unknown-age download"
     );
-    assert.ok(
+    assert.equal(
       chrome._calls.some(
         ([name, url]) => name === "handoff" && url === "https://example.com/fresh.iso"
       ),
-      "the waking download is handled once"
+      false,
+      "the waking download stays with the browser"
     );
   });
 
