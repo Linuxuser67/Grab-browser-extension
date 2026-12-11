@@ -58,13 +58,20 @@ const unverifiedListenerWarnedReady = (async () => {
   }
 })();
 class PersistedTabSet extends Set {
+  // Ids deleted while the session-storage restore is still in flight:
+  // restore must not resurrect them from the stored union. A re-add
+  // before restore completes cancels the tombstone.
+  _deletedDuringRestore = new Set();
+  _restoreDone = false;
   add(tabId) {
+    this._deletedDuringRestore.delete(tabId);
     const had = this.has(tabId);
     super.add(tabId);
     if (!had) this._save();
     return this;
   }
   delete(tabId) {
+    if (!this._restoreDone) this._deletedDuringRestore.add(tabId);
     const removed = super.delete(tabId);
     if (removed) this._save();
     return removed;
@@ -83,11 +90,17 @@ class PersistedTabSet extends Set {
       const ids = stored && stored[WARNED_TABS_KEY];
       if (Array.isArray(ids)) {
         // Union, not replace: a warning added while this read was in flight
-        // must survive it. Calls super.add: hydration needs no write-back.
-        for (const id of ids) if (tabScope(id)) super.add(id);
+        // must survive it, but an id deleted in that window stays deleted.
+        // Calls super.add: hydration needs no write-back.
+        for (const id of ids) {
+          if (tabScope(id) && !this._deletedDuringRestore.has(id)) super.add(id);
+        }
       }
     } catch {
       // Nothing to restore.
+    } finally {
+      this._restoreDone = true;
+      this._deletedDuringRestore.clear();
     }
   }
 }

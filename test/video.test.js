@@ -2821,6 +2821,106 @@ describe("detection wiring", () => {
     );
   });
 
+  test("stored-off context menu setting prevents submenu creation on refresh", async () => {
+    const chrome = makeChrome({ syncSettings: { showContextMenu: false } });
+    loadBackground(chrome);
+    const L = chrome._listeners;
+    await tick();
+    await tick();
+    await L["tabs.onActivated"]({ tabId: 5 });
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }] },
+      { tab: { id: 5, url: "https://example.com/watch" } },
+    );
+    await tick();
+    await tick();
+    assert.equal(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideos"),
+      false,
+      "the disabled submenu is not recreated by a refresh",
+    );
+  });
+
+  test("menu click after the context menu is disabled sends nothing to Grab", async () => {
+    const chrome = makeChrome();
+    loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 5;
+    await L["tabs.onActivated"]({ tabId });
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }] },
+      { tab: { id: tabId, url: "https://example.com/watch" } },
+    );
+    await tick();
+    assert.ok(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:0"),
+      "initial menu exists",
+    );
+
+    await L["storage.onChanged"]({ showContextMenu: { newValue: false } }, "sync");
+    chrome._calls.length = 0;
+    await L["menus.onClicked"](
+      { menuItemId: "grabVideo:0" },
+      { id: tabId, url: "https://example.com/watch" },
+    );
+    await tick();
+    assert.equal(
+      chrome._calls.some(([n]) => n === "handoff"),
+      false,
+      "a click on a removed menu sends nothing",
+    );
+  });
+
+  test("menu refresh does not overwrite a warned tab badge with the count", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 5;
+    await L["tabs.onActivated"]({ tabId });
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }] },
+      { tab: { id: tabId, url: "https://example.com/watch" } },
+    );
+    await tick();
+    bg._warnedTabs.add(tabId);
+
+    chrome._calls.length = 0;
+    await L["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [
+          { src: "https://cdn.example.com/v/clip.mp4", blob: false },
+          { src: "https://cdn.example.com/v/clip2.mp4", blob: false },
+        ],
+      },
+      { tab: { id: tabId, url: "https://example.com/watch" } },
+    );
+    await tick();
+    await tick();
+    assert.equal(
+      chrome._calls.some(
+        ([n, arg]) => n === "action.setBadgeText" && arg.tabId === tabId && arg.text !== "",
+      ),
+      false,
+      "the warning badge survives the refresh",
+    );
+  });
+
+  test("a warned-tab delete issued during session restore is not resurrected", async () => {
+    const chrome = makeChrome();
+    const resolvers = [];
+    chrome.storage.session.get = () =>
+      new Promise((resolve) => { resolvers.push(() => resolve({ warnedTabs: [5] })); });
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+
+    await L["tabs.onUpdated"](5, { status: "loading" });
+    for (const release of resolvers) release();
+    await tick();
+    await tick();
+    assert.equal(bg._warnedTabs.has(5), false, "the pre-restore delete wins over the stored union");
+  });
+
   test("a click from another window cannot use the stale detected-video menu snapshot", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
