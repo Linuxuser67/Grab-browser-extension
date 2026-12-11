@@ -1765,13 +1765,14 @@ function onVideoEvent(tabId) {
 
 /// Sniff stream manifests and media responses. Registered by registerSniffer().
 async function onSniffedResponse(details) {
-  await videoSettingsReady;
-  if (!videoUi.detectVideosOn) return;
   if (details.tabId == null || details.tabId < 0) return;
   // Classify first: it is synchronous and rejects nearly every response,
-  // so unrelated traffic is discarded before touching detection state.
+  // so unrelated traffic is discarded before touching detection state
+  // (including the settings-ready await below).
   const contentType = sniffedHeader(details.responseHeaders, "content-type");
   const kind = classifyStream(details.url, contentType, details);
+  await videoSettingsReady;
+  if (!videoUi.detectVideosOn) return;
   if (kind === null) {
     await noteSniffedTrackListCaptions(details, contentType);
     return;
