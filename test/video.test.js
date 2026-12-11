@@ -8028,6 +8028,137 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("pending track lists are purged when the tab navigates", async () => {
+    const originalFetch = globalThis.fetch;
+    let trackFetches = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("subs/token.json")) {
+        trackFetches += 1;
+        return {
+          ok: true,
+          text: async () => JSON.stringify([{
+            file: "https://cdn.example.net/captions.en.vtt",
+            label: "English",
+            kind: "captions",
+          }]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 413;
+      const tracksUrl = "https://cdn.example.net/subs/token.json";
+      await sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 1000);
+      assert.equal(trackFetches, 0, "queued while no video is detected");
+
+      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
+
+      await chrome._listeners["tabs.onActivated"]({ tabId });
+      await new Promise((r) => setTimeout(r, 10));
+      await chrome._listeners["runtime.onMessage"](
+        { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/movie.mp4", blob: false }] },
+        { tab: { id: tabId } },
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(trackFetches, 0, "the previous document's queued config is not drained");
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("in-flight track-list fetch records nothing after detection is turned off", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveFetch;
+    let fetchStarted = false;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("subs/token.json")) {
+        fetchStarted = true;
+        return new Promise((resolve) => { resolveFetch = resolve; });
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 414;
+      const tracksUrl = "https://cdn.example.net/subs/token.json";
+      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+        header("content-type", "video/mp4"),
+        header("content-length", "2048"),
+      ], 0, 2000);
+
+      const pending = sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 3000);
+      for (let i = 0; i < 50 && !fetchStarted; i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      assert.equal(fetchStarted, true, "the re-fetch is in flight");
+
+      await chrome._listeners["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+      resolveFetch({
+        ok: true,
+        text: async () => JSON.stringify([{
+          file: "https://cdn.example.net/captions.en.vtt",
+          label: "English",
+          kind: "captions",
+        }]),
+      });
+      await pending;
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+      assert.equal(bg._videoFinds.has(tabId), false, "cleared finds are not recreated");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("in-flight track-list fetch records nothing after the tab navigates", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveFetch;
+    let fetchStarted = false;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("subs/token.json")) {
+        fetchStarted = true;
+        return new Promise((resolve) => { resolveFetch = resolve; });
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 415;
+      const tracksUrl = "https://cdn.example.net/subs/token.json";
+      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+        header("content-type", "video/mp4"),
+        header("content-length", "2048"),
+      ], 0, 2000);
+
+      const pending = sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 3000);
+      for (let i = 0; i < 50 && !fetchStarted; i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      assert.equal(fetchStarted, true, "the re-fetch is in flight");
+
+      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
+      resolveFetch({
+        ok: true,
+        text: async () => JSON.stringify([{
+          file: "https://cdn.example.net/captions.en.vtt",
+          label: "English",
+          kind: "captions",
+        }]),
+      });
+      await pending;
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+      assert.equal(bg._videoFinds.has(tabId), false, "cleared finds are not recreated");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("generic text/plain responses are ignored", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);

@@ -131,6 +131,43 @@ const trackListAttempts = new Set();
 const MAX_PENDING_TRACK_LISTS = 64;
 const pendingTrackLists = new Map();
 
+/// Per-tab generation for track-list fetches: bumped whenever a tab's UI
+/// state is cleared (navigation, tab close, detection off) so a re-fetch
+/// that was in flight across the clear fails its post-fetch recheck
+/// instead of resurrecting cleared finds. A global epoch covers the
+/// clear-all path, whose tabs may have no generation entry yet.
+const trackListTabGenerations = new Map();
+let trackListEpoch = 0;
+
+function trackListGeneration(tabId) {
+  return trackListTabGenerations.get(tabId) || 0;
+}
+
+/// Drop queued/attempted track-list state for one tab.
+function purgeTabTrackListState(tabId) {
+  const prefix = `${tabId}\n`;
+  for (const key of [...trackListAttempts]) {
+    if (key.startsWith(prefix)) trackListAttempts.delete(key);
+  }
+  for (const key of [...pendingTrackLists.keys()]) {
+    if (key.startsWith(prefix)) pendingTrackLists.delete(key);
+  }
+}
+
+/// Invalidate a tab's queued track-lists and any in-flight re-fetch.
+function bumpTrackListGeneration(tabId) {
+  trackListTabGenerations.set(tabId, trackListGeneration(tabId) + 1);
+  purgeTabTrackListState(tabId);
+}
+
+/// Detection turned off globally: drop every tab's queued track-lists
+/// and invalidate in-flight re-fetches.
+function purgeAllTrackListState() {
+  trackListEpoch += 1;
+  trackListAttempts.clear();
+  pendingTrackLists.clear();
+}
+
 /// Read a track-list response with a hard byte budget enforced while
 /// streaming (Content-Length can lie or be absent/chunked).
 async function readTrackListText(response) {
@@ -227,6 +264,8 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     trackListAttempts.delete(trackListAttempts.values().next().value);
   }
   trackListAttempts.add(key);
+  const generation = trackListGeneration(details.tabId);
+  const epoch = trackListEpoch;
   let text;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TRACK_LIST_FETCH_TIMEOUT_MS);
@@ -244,6 +283,14 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     clearTimeout(timer);
   }
   if (typeof text !== "string") return;
+  // The tab may have navigated/closed or detection been turned off while
+  // the re-fetch was in flight: recording now would resurrect cleared
+  // finds (noteCaption recreates them) under the new page or opt-out.
+  if (
+    trackListEpoch !== epoch ||
+    trackListGeneration(details.tabId) !== generation ||
+    !videoUi.detectVideosOn
+  ) return;
   let parsed;
   try {
     parsed = JSON.parse(text);
