@@ -124,23 +124,33 @@ function cloneVideoScriptDefinition(definition) {
 /// every needed register/unregister succeeded, so callers that are about
 /// to drop the scripting permission know cleanup actually settled.
 async function syncVideoScriptNow() {
+  const settings = await getSettings();
+  const wanted = settings.detectVideos !== false && (await hasVideoAccess());
   const scripting = chrome.scripting;
   if (!scripting ||
       typeof scripting.getRegisteredContentScripts !== "function" ||
       typeof scripting.registerContentScripts !== "function" ||
-      typeof scripting.unregisterContentScripts !== "function") return false;
-
-  const settings = await getSettings();
-  const wanted = settings.detectVideos !== false && (await hasVideoAccess());
+      typeof scripting.unregisterContentScripts !== "function") {
+    // Nothing could be attempted, but already-injected copies in open
+    // tabs must still learn the wanted state.
+    notifyVideoSniffersInOpenTabs(wanted);
+    return false;
+  }
 
   let found;
   try {
     found = await scripting.getRegisteredContentScripts({ ids: [...VIDEO_SCRIPT_IDS] });
   } catch (error) {
     warnVideoScriptSync("inspect", "all", error);
+    // Registration state is unknown, but injected copies in open tabs
+    // must still be told the wanted state (e.g. after revocation).
+    notifyVideoSniffersInOpenTabs(wanted);
     return false;
   }
-  if (!Array.isArray(found)) return false;
+  if (!Array.isArray(found)) {
+    notifyVideoSniffersInOpenTabs(wanted);
+    return false;
+  }
   let failed = false;
 
   const registeredById = new Map(found.map((script) => [script.id, script]));
