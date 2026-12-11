@@ -685,6 +685,79 @@ describe("size-wait interception", () => {
     assert.equal(restartedChrome._session.has(`pendingSize:${id}`), false);
   });
 
+  test("a download with no session-start marker is left to the browser", async () => {
+    const item = {
+      ...bigItem(41),
+      fileSize: 200 * MiB,
+      filename: "/downloads/big.iso",
+      startTime: new Date(Date.now() - 10_000).toISOString(),
+    };
+    chrome._downloads.set(41, { ...item, state: "in_progress" });
+
+    await listeners["downloads.onCreated"](item);
+
+    assert.equal(intercepted(), false, "unknown-age downloads are not handed off");
+    assert.equal(cancelled(41), false);
+    assert.equal(
+      chrome._session.has("browserStartTime"),
+      false,
+      "no marker is seeded to grant a grace window",
+    );
+  });
+
+  test("interception revalidates settings immediately before posting", async () => {
+    const originalGet = chrome.storage.sync.get;
+    let syncReads = 0;
+    chrome.storage.sync.get = async (defaults) => {
+      if (defaults && Object.hasOwn(defaults, "interceptDownloads")) {
+        syncReads += 1;
+        if (syncReads > 1) return { ...defaults, interceptDownloads: false };
+      }
+      return originalGet(defaults);
+    };
+    const item = { ...bigItem(42), fileSize: 200 * MiB, filename: "/downloads/big.iso" };
+    chrome._downloads.set(42, { ...item, state: "in_progress" });
+
+    await listeners["downloads.onCreated"](item);
+
+    assert.equal(intercepted(), false, "the mid-flight opt-out wins");
+    assert.equal(cancelled(42), false);
+  });
+
+  test("an outcome-unknown attempt marker blocks a direct replay", async () => {
+    chrome._session.set("pendingHandoffAttempt:43", true);
+    const item = { ...bigItem(43), fileSize: 200 * MiB, filename: "/downloads/big.iso" };
+    chrome._downloads.set(43, { ...item, state: "in_progress" });
+
+    await listeners["downloads.onCreated"](item);
+
+    assert.equal(intercepted(), false, "an unclaimed first handoff is not replayed");
+    assert.equal(cancelled(43), false, "the browser copy stays");
+  });
+
+  test("finished onChanged finishes claimed cleanup before dropping pending", async () => {
+    chrome._session.set("pendingSize:44", Date.now() - 1);
+    chrome._session.set("pendingHandoffAttempt:44", true);
+    chrome._session.set("claimedDownload:44", true);
+    const item = {
+      ...bigItem(44),
+      fileSize: 200 * MiB,
+      filename: "/downloads/big.iso",
+      state: "complete",
+    };
+    chrome._downloads.set(44, item);
+
+    await listeners["downloads.onChanged"]({ id: 44, state: { current: "complete" } });
+
+    assert.ok(
+      chrome._calls.some(([name, id]) => name === "removeFile" && id === 44),
+      "the claimed browser copy is removed",
+    );
+    assert.equal(chrome._session.has("claimedDownload:44"), false);
+    assert.equal(chrome._session.has("pendingSize:44"), false);
+    assert.equal(chrome._session.has("pendingHandoffAttempt:44"), false);
+  });
+
   test("leaves a skipped download alone when only its filename shows the type", async () => {
     const shared = {
       localSettings: pairedLocal(),
