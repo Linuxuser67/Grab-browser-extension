@@ -1725,6 +1725,9 @@ async function onSniffedResponse(details) {
   // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
   if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
   await restoreVideoFinds(details.tabId);
+  // Detection may have been turned off while the restore was in flight;
+  // recording now would resurrect the finds the opt-out just cleared.
+  if (!videoUi.detectVideosOn) return;
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   // Captions are stored as bounded candidates for the later handoff; they do
   // not become menu rows or trigger a player rescan.
@@ -2099,6 +2102,7 @@ async function onManifestBodyDetection(msg, sender) {
   if (!allowManifestBodyCandidate(tabId, frameId)) return;
 
   await restoreVideoFinds(tabId);
+  if (!videoUi.detectVideosOn) return;
   if (!noteSniffed(
     tabId,
     frameId,
@@ -2124,6 +2128,7 @@ async function onVideoReport(msg, sender) {
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
   await restoreVideoFinds(tabId);
+  if (!videoUi.detectVideosOn) return;
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
   const frameId =
     Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
