@@ -2188,6 +2188,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     if (key.startsWith(attemptPrefix)) pendingTrackLists.delete(key);
   }
   manifestCandidateRateLimits.delete(tabId);
+  sniffCandidateRateLimits.delete(tabId);
   videoFinds.delete(tabId);
   forgetVideoFinds(tabId);
   warnedTabs.delete(tabId);
