@@ -1479,7 +1479,7 @@ async function doRefreshVideoMenu(tabId) {
   // Re-read after the awaits above: a refresh queued before the user
   // disabled detection must not publish stale menu rows or a non-empty
   // badge after the setting changes.
-  const bailDisabled = async () => {
+  const bailDisabled = async (clearBadge = true) => {
     await removeContextMenu(VIDEO_PARENT_ID);
     videoUi.menuTabId = null;
     videoUi.menuUrls = [];
@@ -1487,22 +1487,10 @@ async function doRefreshVideoMenu(tabId) {
     lastMenuSignature = null;
     lastMenuSignatureTabId = null;
     persistMenuSnapshot(null, [], []);
-    clearUnwarnedVideoMenuBadge(tabId);
+    if (clearBadge) clearUnwarnedVideoMenuBadge(tabId);
   };
   if (!videoUi.detectVideosOn) {
     await bailDisabled();
-    return;
-  }
-  // The context-menu opt-out is not only applied at toggle time: without
-  // this guard the next refresh would recreate the disabled submenu.
-  if (!videoUi.showContextMenu) {
-    await removeContextMenu(VIDEO_PARENT_ID);
-    videoUi.menuTabId = null;
-    videoUi.menuUrls = [];
-    videoUi.menuFrames = [];
-    lastMenuSignature = null;
-    lastMenuSignatureTabId = null;
-    persistMenuSnapshot(null, [], []);
     return;
   }
   // Combine active DOM video sources with network-observed manifests.
@@ -1575,6 +1563,22 @@ async function doRefreshVideoMenu(tabId) {
   const menuTabId = entries.length > 0 ? tabId : null;
   const menuUrls = menuRows.map((row) => row.url);
   const menuFrames = menuRows.map((row) => row.frameId);
+  // The context-menu opt-out scopes to the submenu only: detection and
+  // its count badge keep working, so bail without clearing the badge and
+  // still publish the count (unless the tab is warned).
+  if (!videoUi.showContextMenu) {
+    await bailDisabled(false);
+    if (entries.length === 0) {
+      clearUnwarnedVideoMenuBadge(tabId);
+    } else if (!isTabWarned(tabId)) {
+      const badged = chrome.action.setBadgeText({
+        tabId,
+        text: String(entries.length),
+      });
+      ignoreRejection(badged);
+    }
+    return;
+  }
   const signature = JSON.stringify([
     tabId,
     names,
