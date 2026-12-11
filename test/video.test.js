@@ -7430,6 +7430,124 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 0, "revoking webRequest unregisters the detector");
   });
 
+  test("failed unregistration is reported to the caller as not settled", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    const originalUnregister = chrome.scripting.unregisterContentScripts;
+    chrome.scripting.unregisterContentScripts = async ({ ids }) => {
+      if (ids.includes("grab-video-page-sniffer")) {
+        throw new Error("unregister denied");
+      }
+      return originalUnregister({ ids });
+    };
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      shared.syncSettings.detectVideos = false;
+      const settled = await bg.syncVideoScript();
+      assert.equal(settled, false, "the caller keeps scripting permission for a retry");
+      assert.ok(
+        state.registered.some((script) => script.id === "grab-video-page-sniffer"),
+        "the failed script remains registered",
+      );
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
+  test("tabs are still notified when the registration inspect fails", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    chrome.tabs.query = (_query, callback) => callback([{ id: 41 }]);
+    chrome.scripting.getRegisteredContentScripts = async () => {
+      throw new Error("scripting permission revoked");
+    };
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      shared.syncSettings.detectVideos = false;
+      const settled = await bg.syncVideoScript();
+      assert.equal(settled, false);
+    } finally {
+      console.warn = originalWarn;
+    }
+    assert.ok(
+      chrome._calls.some(
+        ([name, , msg]) => name === "tabs.sendMessage" && msg?.type === "grab-disable-video-sniffer",
+      ),
+      "open tabs are told to disable even when inspect fails",
+    );
+  });
+
+  test("tabs are notified after registration settles, and navigation re-syncs", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    const events = [];
+    const originalUnregister = chrome.scripting.unregisterContentScripts;
+    chrome.scripting.unregisterContentScripts = async (arg) => {
+      events.push("unregister");
+      return originalUnregister(arg);
+    };
+    const originalSend = chrome.tabs.sendMessage;
+    chrome.tabs.sendMessage = async (tabId, msg) => {
+      events.push("notify:" + msg.type);
+      return originalSend(tabId, msg);
+    };
+    chrome.tabs.query = (_query, callback) => callback([{ id: 41 }]);
+
+    shared.syncSettings.detectVideos = false;
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 0);
+    const firstNotify = events.indexOf("notify:grab-disable-video-sniffer");
+    assert.ok(
+      firstNotify > events.lastIndexOf("unregister"),
+      "the disable notification follows unregistration",
+    );
+
+    await chrome._listeners["tabs.onUpdated"](41, { status: "loading" });
+    await tick();
+    await tick();
+    assert.equal(
+      events.filter((event) => event === "notify:grab-disable-video-sniffer").length,
+      2,
+      "a tab loading during the sync window is re-notified",
+    );
+  });
+
+  test("permission revocation turns detection off in the worker", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    state.webRequest = false;
+    state.onRemoved({ permissions: ["webRequest"], origins: [] });
+    await bg.syncVideoScript();
+
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }] },
+      { tab: { id: 9 } },
+    );
+    await tick();
+    assert.equal(bg._videoFinds.has(9), false, "reports stay dropped after revocation");
+  });
+
   test("a registered content-script definition is reconciled when its files drift", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, true);
