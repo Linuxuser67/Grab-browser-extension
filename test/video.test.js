@@ -2821,6 +2821,32 @@ describe("detection wiring", () => {
     );
   });
 
+  test("context-menu opt-out still publishes the detection count badge", async () => {
+    const chrome = makeChrome({ syncSettings: { showContextMenu: false } });
+    loadBackground(chrome);
+    const L = chrome._listeners;
+    await tick();
+    await tick();
+    await L["tabs.onActivated"]({ tabId: 5 });
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [{ src: "https://cdn.example.com/v/clip.mp4", blob: false }] },
+      { tab: { id: 5, url: "https://example.com/watch" } },
+    );
+    await tick();
+    await tick();
+    assert.equal(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideos"),
+      false,
+      "no submenu is created while the menu is off",
+    );
+    const badges = chrome._calls.filter(([n]) => n === "action.setBadgeText");
+    assert.equal(
+      badges.at(-1)?.[1].text,
+      "1",
+      "the detection count badge still updates with the menu off",
+    );
+  });
+
   test("stored-off context menu setting prevents submenu creation on refresh", async () => {
     const chrome = makeChrome({ syncSettings: { showContextMenu: false } });
     loadBackground(chrome);
