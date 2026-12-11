@@ -6698,6 +6698,81 @@ describe("HLS master playlist filtering", () => {
     assert.deepEqual(result, candidates);
   });
 
+  test("batch HLS inspector re-verifies after pairing rotation inside the cache window", async () => {
+    const secretA = "1a".repeat(32);
+    const secretB = "2b".repeat(32);
+    let currentSecret = secretA;
+    const localSettings = { pairingCode: secretA };
+    const chrome = makeChrome({ localSettings });
+    const bg = loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    let helloRequests = 0;
+    let badTokens = 0;
+    const hmacFor = async (secret, context, message) => {
+      const keyBytes = new Uint8Array(
+        secret.match(/.{2}/g).map((byte) => Number.parseInt(byte, 16)),
+      );
+      const key = await crypto.subtle.importKey(
+        "raw",
+        keyBytes,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      );
+      const signature = await crypto.subtle.sign(
+        "HMAC",
+        key,
+        new TextEncoder().encode(context + message),
+      );
+      return Array.from(new Uint8Array(signature), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+    };
+    globalThis.fetch = async (value, options = {}) => {
+      const url = new URL(String(value));
+      if (url.pathname === "/hello") {
+        helloRequests += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => createStatelessVideoHello(currentSecret, options.headers?.["X-Grab-Client-Nonce"]),
+        };
+      }
+      if (url.pathname === "/inspect-hls") {
+        const expected = await hmacFor(currentSecret, "grab-inspect-hls\0", options.body);
+        if (options.headers["X-Grab-Token"] !== expected) {
+          badTokens += 1;
+          return { ok: false, status: 403, text: async () => "" };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ is_master: false, child_keys: [] }),
+        };
+      }
+      throw new Error("unexpected request: " + String(value));
+    };
+    try {
+      const inspector = bg.createHlsInspectionInspectorForBatch();
+      const first = await inspector("https://cdn.example.com/one/master.m3u8");
+      assert.equal(first?.is_master, false);
+      assert.deepEqual(first?.child_keys, []);
+      assert.equal(helloRequests, 1);
+
+      // The user rotates the pairing code inside the 2s cache window.
+      currentSecret = secretB;
+      localSettings.pairingCode = secretB;
+
+      const second = await inspector("https://cdn.example.com/two/master.m3u8");
+      assert.equal(second?.is_master, false, "the next inspection uses the rotated secret");
+      assert.deepEqual(second?.child_keys, []);
+      assert.equal(badTokens, 0, "no inspection is signed with the revoked secret");
+      assert.equal(helloRequests, 2, "the inspector re-verifies after rotation");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("uses the paired HMAC endpoint and omits browser credentials", async () => {
     const secret = "1a".repeat(32);
     const chrome = makeChrome({ localSettings: { pairingCode: secret } });

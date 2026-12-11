@@ -77,7 +77,16 @@ function createHlsInspectionInspectorForBatch() {
       verificationAttempted &&
       now >= verifiedAt &&
       now - verifiedAt < HLS_INSPECTION_HANDSHAKE_MAX_AGE_MS
-    ) return verifiedSecret;
+    ) {
+      // A cached proof must not outlive an unpair/rotation: re-read the
+      // stored code and reuse the secret only while it still matches.
+      if (verifiedSecret && (await getPairingCode()) === verifiedSecret) {
+        return verifiedSecret;
+      }
+      verifiedSecret = null;
+      verifiedAt = 0;
+      verificationAttempted = false;
+    }
 
     if (!verificationPromise) {
       verificationPromise = (async () => {

@@ -219,6 +219,7 @@ if (typeof module !== "undefined" && module.exports) {
     clearGlobalWarning,
     isTabWarned,
     clearUnwarnedVideoMenuBadge,
+    createHlsInspectionInspectorForBatch,
     inspectHlsPlaylistWithGrab,
     isHlsPlaylistFetchAllowed,
     hlsMaxVariantHeight,
