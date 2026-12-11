@@ -516,6 +516,12 @@ describe("classifyStream", () => {
     );
     assert.equal(bg.classifyStream("https://cdn.example.com/en.vtt", ""), "caption");
     assert.equal(bg.classifyStream("https://cdn.example.com/thumbelina.en.vtt", ""), "caption");
+    // Only the filename segment counts: a dialogue track under a
+    // thumbnail-named directory is still a caption.
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/assets/thumbs/en.vtt", ""),
+      "caption",
+    );
   });
 
   test("an extension in the query string is not a media file", () => {
