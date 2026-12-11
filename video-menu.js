@@ -17,6 +17,7 @@ const videoUi = {
   // Fail closed until the stored setting loads (background.js): creators
   // await videoSettingsReady before trusting this flag.
   detectVideosOn: false,
+  showContextMenu: SHARED_DEFAULTS.showContextMenu,
 };
 
 // --- Video detection ------------------------------------------------------
@@ -1492,6 +1493,18 @@ async function doRefreshVideoMenu(tabId) {
     await bailDisabled();
     return;
   }
+  // The context-menu opt-out is not only applied at toggle time: without
+  // this guard the next refresh would recreate the disabled submenu.
+  if (!videoUi.showContextMenu) {
+    await removeContextMenu(VIDEO_PARENT_ID);
+    videoUi.menuTabId = null;
+    videoUi.menuUrls = [];
+    videoUi.menuFrames = [];
+    lastMenuSignature = null;
+    lastMenuSignatureTabId = null;
+    persistMenuSnapshot(null, [], []);
+    return;
+  }
   // Combine active DOM video sources with network-observed manifests.
   // Playlist candidates do not require a unique or even discoverable
   // <video> element; individual element clicks remain frame-scoped below.
@@ -1627,10 +1640,13 @@ async function doRefreshVideoMenu(tabId) {
   // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
   // suspends the worker; a click after a restart must still resolve.
   persistMenuSnapshot(videoUi.menuTabId, videoUi.menuUrls, videoUi.menuFrames);
-  const badged = chrome.action.setBadgeText({
-    tabId,
-    text: String(entries.length),
-  });
+  // A warned tab keeps its "!" badge: the count must not overwrite it.
+  const badged = isTabWarned(tabId)
+    ? null
+    : chrome.action.setBadgeText({
+        tabId,
+        text: String(entries.length),
+      });
   ignoreRejection(badged);
   lastMenuSignatureTabId = tabId;
   lastMenuSignature = signature;
@@ -1852,6 +1868,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (!Number.isInteger(clickTabId) || !tabScope(clickTabId)) return;
     // A snapshot published before opt-out must not outlive it.
     if (!videoUi.detectVideosOn) return;
+    if (!videoUi.showContextMenu) return;
 
     let menuTabId = videoUi.menuTabId;
     let urls = videoUi.menuUrls;
@@ -1936,6 +1953,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "sync") return;
   if (changes.showContextMenu) {
+    videoUi.showContextMenu = changes.showContextMenu.newValue !== false;
     // removeAll first: rapid toggles would otherwise stack a duplicate-id
     // create on top of an in-flight one.
     await removeAllContextMenus();

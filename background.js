@@ -96,6 +96,7 @@ chrome.runtime.onInstalled.addListener(markBrowserStartTime);
 const videoSettingsReady = getSettings()
   .then((s) => {
     videoUi.detectVideosOn = s.detectVideos !== false;
+    videoUi.showContextMenu = s.showContextMenu !== false;
     if (!videoUi.detectVideosOn) clearAllVideoUi();
   })
   .catch((error) => {
