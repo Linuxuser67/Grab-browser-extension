@@ -752,40 +752,6 @@ function mediaUrlsForFrame(finds, frameId) {
 }
 
 
-function findVideoForSource(tabId, srcUrl, frameId) {
-  if (typeof srcUrl !== "string" || !srcUrl) return null;
-  const finds = videoFinds.get(tabId);
-  if (!finds) return null;
-  const frameEntries = Number.isInteger(frameId) && frameId >= 0
-    ? [[frameId, finds.frames.get(frameId) || []]]
-    : [...finds.frames.entries()];
-  const matches = [];
-  const scopedVideos = [];
-  for (const [id, videos] of frameEntries) {
-    for (const video of videos || []) {
-      if (!video) continue;
-      scopedVideos.push({ frameId: id, video });
-      if (video.src === srcUrl || video.blobUrl === srcUrl) {
-        matches.push({ frameId: id, video });
-      }
-    }
-  }
-  if (matches.length === 1) return matches[0];
-  if (matches.length !== 0) return null;
-
-  // Older content reports and some browser menu events omit the blob URL
-  // identity. A unique video in the source frame remains an unambiguous
-  // fallback; multiple players always require an exact element match.
-  if ((srcUrl.startsWith("blob:") || srcUrl.startsWith("data:")) &&
-      scopedVideos.length === 1 &&
-      !scopedVideos[0].video.blobUrl) {
-    return scopedVideos[0];
-  }
-  return null;
-}
-
-
-
 
 function videoManifestPriority(url, kinds, finds = null, frameId = null) {
   const kind = manifestKind(url) || (kinds && kinds.get(videoUrlIdentityKey(url, finds, frameId)));
@@ -993,17 +959,6 @@ function dedupeVideoUrlsByPath(candidates, finds, { crossFrame = false } = {}) {
   return [...selected.values()];
 }
 
-async function resolvedVideoUrlsForFrame(tabId, frameId) {
-  const finds = videoFinds.get(tabId);
-  if (!finds) return [];
-  if (pruneExpiredRetiredFrames(finds)) await persistVideoFinds(tabId);
-  if (finds.retiredFrames instanceof Map && finds.retiredFrames.has(frameId)) return [];
-  const candidates = await menuVideoCandidatesForFrame(finds, frameId, tabId);
-  return dedupeVideoUrlsByPath(
-    candidates.map((url) => ({ url, frameId })),
-    finds,
-  ).map((candidate) => candidate.url);
-}
 
 /// Build one candidate per active DOM video. Direct sources are authoritative;
 /// sniffed MP4 requests are never added as sibling entries. Blob players receive
@@ -1081,9 +1036,6 @@ async function resolvedVideoCandidates(tabId) {
     .slice(0, MAX_VIDEO_ITEMS);
 }
 
-async function resolvedVideoUrls(tabId) {
-  return (await resolvedVideoCandidates(tabId)).map((candidate) => candidate.url);
-}
 
 /// Return a typed manifest hint only when the URL itself does not identify
 /// HLS/DASH. The app verifies the downloaded body against this authenticated

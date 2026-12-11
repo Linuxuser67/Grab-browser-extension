@@ -78,6 +78,17 @@ test("Chromium and Firefox background scripts use the same load order", () => {
   );
 });
 
+// Shipped-equivalent URL resolvers via the candidates API the menu uses.
+async function videoUrls(bg, tabId) {
+  return (await bg.resolvedVideoCandidates(tabId)).map((candidate) => candidate.url);
+}
+
+async function videoUrlsForFrame(bg, tabId, frameId) {
+  return (await bg.resolvedVideoCandidates(tabId))
+    .filter((candidate) => candidate.frameId === frameId)
+    .map((candidate) => candidate.url);
+}
+
 describe("HLS inspection limiting", () => {
   test("uses a 24-request burst and refills at four requests per second", () => {
     const bg = loadBackground(makeChrome());
@@ -4744,7 +4755,7 @@ describe("explicit context-menu page URL", () => {
       ])]]),
       title: "Episode",
     });
-    assert.deepEqual(await bg.resolvedVideoUrlsForFrame(148, 0), [first]);
+    assert.deepEqual(await videoUrlsForFrame(bg, 148, 0), [first]);
     assert.equal(await bg.resolvedBlobVideoUrlForFrame(148, 0), first);
   });
 
