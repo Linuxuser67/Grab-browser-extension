@@ -54,19 +54,91 @@ function parseHttpUrl(value) {
   }
 }
 
+/// Normalize URL.hostname for IP and local-host checks. URL parses IPv6
+/// literals with brackets, unlike ordinary DNS names.
+function normalizedHlsHost(host) {
+  return String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+}
+
+/// True for address ranges that are not public destinations. The extension
+/// fetch runs with host permissions, so it must not turn page-controlled media
+/// URLs into blind requests to a user's LAN.
+function isPrivateNetworkHost(host) {
+  const value = normalizedHlsHost(host);
+  if (
+    value === "localhost" ||
+    value.endsWith(".localhost") ||
+    value.endsWith(".local") ||
+    value.endsWith(".internal") ||
+    value.endsWith(".home.arpa") ||
+    (!value.includes(".") && !value.includes(":"))
+  ) return true;
+
+  if (value.includes(":")) {
+    // The entire IPv4-compatible ::/96 space (including ::7f00:1), the
+    // well-known/local-use NAT64 prefixes, and 6to4 embed IPv4 destinations.
+    // They are not safe to treat as ordinary public IPv6 hosts.
+    return (
+      value.startsWith("::") ||
+      value.startsWith("64:ff9b:") ||
+      value.startsWith("2002:") ||
+      /^fe[89a-f]/.test(value) ||
+      /^f[cd]/.test(value) ||
+      /^ff/.test(value)
+    );
+  }
+
+  const ipv4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(value);
+  if (!ipv4) return false;
+  const octets = ipv4.slice(1).map(Number);
+  if (octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [a, b, c, d] = octets;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    // IANA reserves 192.0.0.0/24, except the globally reachable .9/.10 anycasts.
+    (a === 192 && b === 0 && c === 0 && d !== 9 && d !== 10) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  );
+}
+
 /// True for loopback/link-local literal hosts (localhost names, 127/8,
 /// 0/8, 169.254/16, ::1, fe80::/10). Deliberate RFC1918 LAN destinations
 /// are not included: a user explicitly clicking a detected LAN stream is
 /// a legitimate flow, backstopped by Grab-side guarded fetching.
 function isLoopbackOrLinkLocalHost(host) {
-  const value = String(host || "")
-    .toLowerCase()
-    .replace(/^\[|\]$/g, "")
-    .replace(/\.$/, "");
-  if (value === "localhost" || value.endsWith(".localhost") || value === "::1") {
-    return true;
+  const value = normalizedHlsHost(host);
+  if (
+    value === "localhost" ||
+    value.endsWith(".localhost") ||
+    value === "::1" ||
+    value === "::"
+  ) return true;
+  if (value.includes(":")) {
+    if (/^fe[89ab]/.test(value)) return true;
+    // IPv4-mapped forms: ::ffff:a.b.c.d and the URL-normalized hex pair
+    // ::ffff:hhhh:hhhh (e.g. [::ffff:127.0.0.1] parses to ::ffff:7f00:1).
+    const mapped = /^::ffff:(.+)$/.exec(value);
+    if (!mapped) return false;
+    const dotted = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(mapped[1]);
+    if (dotted) {
+      const a = Number(dotted[1]);
+      const b = Number(dotted[2]);
+      return a === 127 || a === 0 || (a === 169 && b === 254);
+    }
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped[1]);
+    if (!hex) return false;
+    const hi = Number.parseInt(hex[1], 16);
+    const a = (hi >> 8) & 0xff;
+    const b = hi & 0xff;
+    return a === 127 || a === 0 || (a === 169 && b === 254);
   }
-  if (value.includes(":")) return /^fe[89ab]/.test(value);
   const parts = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(value);
   if (!parts) return false;
   const a = Number(parts[1]);
@@ -208,5 +280,5 @@ function cookiePermissionAllowsRead(status) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, normalizedHlsHost, isPrivateNetworkHost, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
 }

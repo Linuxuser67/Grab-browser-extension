@@ -284,65 +284,11 @@ const hlsPublicInspectionCache = new Map();
 const hlsPublicInspectionPending = new Map();
 
 
-/// Normalize URL.hostname for IP and local-host checks. URL parses IPv6
-/// literals with brackets, unlike ordinary DNS names.
-function normalizedHlsHost(host) {
-  return String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-}
-
 /// True when the normalized host is an IP literal (dotted IPv4 or IPv6),
 /// as opposed to a DNS name that resolution can steer elsewhere.
 function isIpLiteralHost(host) {
   const value = normalizedHlsHost(host);
   return value.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(value);
-}
-
-/// True for address ranges that are not public destinations. The extension
-/// fetch runs with host permissions, so it must not turn page-controlled media
-/// URLs into blind requests to a user's LAN.
-function isPrivateNetworkHost(host) {
-  const value = normalizedHlsHost(host);
-  if (
-    value === "localhost" ||
-    value.endsWith(".localhost") ||
-    value.endsWith(".local") ||
-    value.endsWith(".internal") ||
-    value.endsWith(".home.arpa") ||
-    (!value.includes(".") && !value.includes(":"))
-  ) return true;
-
-  if (value.includes(":")) {
-    // The entire IPv4-compatible ::/96 space (including ::7f00:1), the
-    // well-known/local-use NAT64 prefixes, and 6to4 embed IPv4 destinations.
-    // They are not safe to treat as ordinary public IPv6 hosts.
-    return (
-      value.startsWith("::") ||
-      value.startsWith("64:ff9b:") ||
-      value.startsWith("2002:") ||
-      /^fe[89a-f]/.test(value) ||
-      /^f[cd]/.test(value) ||
-      /^ff/.test(value)
-    );
-  }
-
-  const ipv4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(value);
-  if (!ipv4) return false;
-  const octets = ipv4.slice(1).map(Number);
-  if (octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  const [a, b, c, d] = octets;
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    // IANA reserves 192.0.0.0/24, except the globally reachable .9/.10 anycasts.
-    (a === 192 && b === 0 && c === 0 && d !== 9 && d !== 10) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a >= 224
-  );
 }
 
 /// Public playlists can be inspected. A private/local target is accepted only
