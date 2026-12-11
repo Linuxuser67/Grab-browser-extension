@@ -228,6 +228,7 @@ if (typeof module !== "undefined" && module.exports) {
     createHlsInspectionInspectorForBatch,
     inspectHlsPlaylistWithGrab,
     isHlsPlaylistFetchAllowed,
+    isLoopbackOrLinkLocalHost,
     hlsMaxVariantHeight,
     fetchHlsPlaylistText,
     _hlsPlaylistTextCacheStats: () => ({

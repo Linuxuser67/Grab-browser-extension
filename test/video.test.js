@@ -7382,6 +7382,25 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("loopback helper covers mapped and unspecified IPv6 forms", () => {
+    const bg = loadBackground(makeChrome());
+    for (const host of [
+      "[::ffff:127.0.0.1]",
+      "::ffff:7f00:1",
+      "::ffff:a9fe:1",
+      "::",
+      "::1",
+      "fe80::1",
+      "127.0.0.1",
+      "localhost",
+    ]) {
+      assert.equal(bg.isLoopbackOrLinkLocalHost(host), true, host);
+    }
+    for (const host of ["192.168.1.5", "8.8.8.8", "::ffff:808:808", "2001:4860:4860::8888"]) {
+      assert.equal(bg.isLoopbackOrLinkLocalHost(host), false, host);
+    }
+  });
+
   test("IPv6 FE private/link-local host range boundaries stay exact", () => {
     const bg = loadBackground(makeChrome());
     for (const suffix of ["80", "bf", "c0", "ff"]) {
