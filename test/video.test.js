@@ -7198,6 +7198,35 @@ describe("opt-in video access", () => {
     }
   });
 
+  test("tabs are still notified when the registration inspect fails", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    chrome.tabs.query = (_query, callback) => callback([{ id: 41 }]);
+    chrome.scripting.getRegisteredContentScripts = async () => {
+      throw new Error("scripting permission revoked");
+    };
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      shared.syncSettings.detectVideos = false;
+      const settled = await bg.syncVideoScript();
+      assert.equal(settled, false);
+    } finally {
+      console.warn = originalWarn;
+    }
+    assert.ok(
+      chrome._calls.some(
+        ([name, , msg]) => name === "tabs.sendMessage" && msg?.type === "grab-disable-video-sniffer",
+      ),
+      "open tabs are told to disable even when inspect fails",
+    );
+  });
+
   test("tabs are notified after registration settles, and navigation re-syncs", async () => {
     const shared = {};
     const chrome = makeChrome(shared);
