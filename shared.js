@@ -136,15 +136,10 @@ function isLoopbackOrLinkLocalHost(host) {
       return a === 127 || a === 0 || (a === 169 && b === 254);
     }
     // Single-group ::/96 form: URL normalization collapses trailing zero
-    // groups, so [::5] (0.0.0.5) and [::a9fe] (169.254.0.0) arrive with one
-    // group where the two-group hex form below expects a pair.
-    const compatibleSingle = /^::([0-9a-f]{1,4})$/.exec(value);
-    if (compatibleSingle) {
-      const group = Number.parseInt(compatibleSingle[1], 16);
-      const a = (group >> 8) & 0xff;
-      const b = group & 0xff;
-      return a === 127 || a === 0 || (a === 169 && b === 254);
-    }
+    // groups, so [::5] (0.0.0.5) and [::a9fe] (0.0.169.254) arrive with one
+    // group. The lone group occupies the low 16 bits, so every such host
+    // is 0.0.x.x — inside 0/8, which the dotted branch already blocks.
+    if (/^::[0-9a-f]{1,4}$/.test(value)) return true;
     const compatibleHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(value);
     if (compatibleHex) {
       const hi = Number.parseInt(compatibleHex[1], 16);
