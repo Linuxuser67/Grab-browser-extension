@@ -1040,6 +1040,11 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
         shouldPrepareCookies = true;
       } catch {
         ctx.preparedCookies = [];
+        // Stamp the failure snapshot like prepareHandoffCookies does:
+        // unstamped, the authenticated retry's mandatory stamp check would
+        // miss and fall through to a fresh cookie read, sending cookies
+        // while the warning above says none were sent.
+        ctx.preparedCookieSecret = secret;
         ctx.cookieWarning =
           "Grab could not resolve this site's cookie store. The URL was sent without cookies.";
       }

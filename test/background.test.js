@@ -2841,6 +2841,64 @@ describe("HTTP handoff to Grab", () => {
   });
 
 
+  test("a store-resolution failure in the wake preflight sends no cookies on the authenticated retry", async () => {
+    mockPairedGrab();
+    await chrome.storage.local.set({ pairingCode: SECRET, forwardCookies: true });
+    chrome.permissions = { contains: async () => true };
+    chrome.tabs.get = async (id) => ({ id, cookieStoreId: "firefox-default" });
+    let reads = 0;
+    chrome.cookies.getAll = async () => {
+      reads += 1;
+      return [{ name: "sid", value: "v", domain: "example.com" }];
+    };
+    // Simulate a transient store-resolution failure: the first access
+    // inside resolveStoreId throws (landing in the wake preflight catch),
+    // later accesses behave normally so a fresh read would succeed.
+    let incognitoReads = 0;
+    const ctx = { tabId: 7 };
+    Object.defineProperty(ctx, "incognito", {
+      configurable: true,
+      get() {
+        incognitoReads += 1;
+        if (incognitoReads === 1) throw new Error("transient store failure");
+        return undefined;
+      },
+    });
+    let fakeNow = 1_000;
+    const realNow = Date.now;
+    Date.now = () => fakeNow;
+    bg._setWakeTimeout(1000);
+    bg._setSleep(async (ms) => { fakeNow += ms; });
+    try {
+      assert.equal(
+        await bg.wakeGrabAndWait("https://example.com/f.zip", 7, false, ctx),
+        true,
+        "the wake still completes after the transient failure",
+      );
+      assert.deepEqual(ctx.preparedCookies, [], "preflight failure leaves an empty snapshot");
+      assert.equal(
+        ctx.preparedCookieSecret,
+        SECRET,
+        "the failure snapshot is stamped with the pairing secret",
+      );
+      assert.equal(
+        await bg.postToGrab("https://example.com/f.zip", ctx),
+        200,
+        "the authenticated retry still completes",
+      );
+    } finally {
+      Date.now = realNow;
+      bg._setSleep((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    }
+    assert.equal(reads, 0, "the retry must not fall through to a fresh cookie read");
+    assert.deepEqual(
+      JSON.parse(posts()[0].opts.body).cookies,
+      [],
+      "no cookies are sent after the preflight failure",
+    );
+  });
+
+
   test("partitioned cookies are not widened into the Netscape cookie jar", async () => {
     await pair();
     mockPairedGrab();
