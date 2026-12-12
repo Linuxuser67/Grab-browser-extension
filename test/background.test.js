@@ -1405,6 +1405,40 @@ describe("handoff tab separation (review fix 1)", () => {
     assert.equal(candidates[0].frameSniffed, true, "restore merge keeps sniffed provenance");
   });
 
+  test("a multi-language tracklist fits the per-frame caption budget", async () => {
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const tabId = 55;
+    const mediaUrl = "https://cdn.example.com/movie.mp4";
+    const startedAt = Date.now();
+    await bg._restoreVideoFinds(tabId);
+    bg._videoFinds.get(tabId).frames.set(0, [{
+      src: mediaUrl,
+      blob: false,
+      elementId: 1,
+      loadStartedAt: startedAt,
+    }]);
+    // A JW-style 30-track list: the user's language (English, 7th) must
+    // survive storage and the send slice so Grab-side preference ordering
+    // has it available to select.
+    for (let i = 0; i < 30; i += 1) {
+      bg.noteCaption(
+        tabId, 0,
+        `https://subs.example.com/track-${i}.vtt`,
+        "text/vtt",
+        startedAt + 100 + i,
+        i === 6 ? "en" : `l${i}`,
+      );
+    }
+
+    const candidates = bg.captionCandidatesForStream(tabId, 0, mediaUrl);
+    assert.equal(candidates.length, 30, "all tracks fit the per-frame budget");
+    assert.ok(
+      candidates.some((candidate) => candidate.language === "en"),
+      "the English candidate reaches the handoff set",
+    );
+  });
+
   test("generic video context menu sends the page URL for a direct HTML5 source", async () => {
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
