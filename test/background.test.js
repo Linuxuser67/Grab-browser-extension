@@ -1384,6 +1384,27 @@ describe("handoff tab separation (review fix 1)", () => {
     );
   });
 
+  test("caption restore merge keeps the labeled entry for a duplicate URL", async () => {
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const tabId = 54;
+    const url = "https://qqqcdn.example/inters/abc/MjYxNTc5LTEtNUVuZ2xpc2g.vtt";
+    await bg._restoreVideoFinds(tabId);
+    bg.noteCaption(tabId, 0, url, "text/vtt", 500, "en");
+    const finds = bg._videoFinds.get(tabId);
+    // A restored snapshot carrying both notes for one URL (tracklist note
+    // with language, sniffed note without) must keep the label.
+    finds.captionsByFrame.set(0, [
+      { url, contentType: "text/vtt", observedAt: 1000, language: "en", frameSniffed: false },
+      { url, contentType: "text/vtt", observedAt: 2000, language: "", frameSniffed: true },
+    ]);
+
+    const candidates = bg.captionCandidatesForFrame(tabId, 0);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].language, "en", "restore merge keeps the tracklist language");
+    assert.equal(candidates[0].frameSniffed, true, "restore merge keeps sniffed provenance");
+  });
+
   test("generic video context menu sends the page URL for a direct HTML5 source", async () => {
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);

@@ -7418,6 +7418,9 @@ describe("HLS master playlist filtering", () => {
       "[::7f00:1]",
       "::a9fe:101",
       "::127.0.0.1",
+      "::5",
+      "[::5]",
+      "::a9fe",
       "::",
       "::1",
       "fe80::1",
@@ -7426,7 +7429,7 @@ describe("HLS master playlist filtering", () => {
     ]) {
       assert.equal(bg.isLoopbackOrLinkLocalHost(host), true, host);
     }
-    for (const host of ["192.168.1.5", "8.8.8.8", "::ffff:808:808", "::808:808", "2001:4860:4860::8888"]) {
+    for (const host of ["192.168.1.5", "8.8.8.8", "::ffff:808:808", "::808:808", "::808", "2001:4860:4860::8888"]) {
       assert.equal(bg.isLoopbackOrLinkLocalHost(host), false, host);
     }
   });

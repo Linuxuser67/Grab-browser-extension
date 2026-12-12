@@ -135,6 +135,16 @@ function isLoopbackOrLinkLocalHost(host) {
       const b = Number(compatibleDotted[2]);
       return a === 127 || a === 0 || (a === 169 && b === 254);
     }
+    // Single-group ::/96 form: URL normalization collapses trailing zero
+    // groups, so [::5] (0.0.0.5) and [::a9fe] (169.254.0.0) arrive with one
+    // group where the two-group hex form below expects a pair.
+    const compatibleSingle = /^::([0-9a-f]{1,4})$/.exec(value);
+    if (compatibleSingle) {
+      const group = Number.parseInt(compatibleSingle[1], 16);
+      const a = (group >> 8) & 0xff;
+      const b = group & 0xff;
+      return a === 127 || a === 0 || (a === 169 && b === 254);
+    }
     const compatibleHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(value);
     if (compatibleHex) {
       const hi = Number.parseInt(compatibleHex[1], 16);
