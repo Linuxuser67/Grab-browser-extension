@@ -1358,6 +1358,32 @@ describe("handoff tab separation (review fix 1)", () => {
     assert.equal(anyTab, false);
   });
 
+  test("a sniffed caption request does not clobber the tracklist language for the same URL", async () => {
+    const chrome = makeChrome({ localSettings: pairedLocal() });
+    const bg = loadBackground(chrome);
+    const tabId = 53;
+    const url = "https://qqqcdn.example/inters/abc/MjYxNTc5LTEtNUVuZ2xpc2g.vtt";
+    await bg._restoreVideoFinds(tabId);
+    // Tracklist note first (labeled from the player config), then the
+    // player's own VTT request is sniffed: its opaque URL derives no
+    // language, and must not erase the labeled entry for the same URL.
+    bg.noteCaption(tabId, 0, url, "text/vtt", 1000, "en");
+    bg.noteCaption(tabId, 0, url, "text/vtt", 2000, "", true);
+
+    const candidates = bg.captionCandidatesForFrame(tabId, 0);
+    assert.equal(candidates.length, 1);
+    assert.equal(
+      candidates[0].language,
+      "en",
+      "tracklist language survives the sniffed re-note",
+    );
+    assert.equal(
+      candidates[0].frameSniffed,
+      true,
+      "sniffed provenance survives the merge too",
+    );
+  });
+
   test("generic video context menu sends the page URL for a direct HTML5 source", async () => {
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);

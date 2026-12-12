@@ -1584,7 +1584,19 @@ function newestCaptionEntries(entries, limit = MAX_CAPTIONS_PER_FRAME) {
     const valid = normalizeCaptionEntry(entry);
     if (!valid) continue;
     const previous = byUrl.get(valid.url);
-    if (!previous || valid.observedAt >= previous.observedAt) byUrl.set(valid.url, valid);
+    if (!previous) {
+      byUrl.set(valid.url, valid);
+    } else {
+      // Same merge rule as noteCaption: the newer observation wins, but a
+      // language label or sniffed provenance from either note survives.
+      const preferred = valid.observedAt >= previous.observedAt ? valid : previous;
+      const other = preferred === valid ? previous : valid;
+      byUrl.set(valid.url, {
+        ...preferred,
+        language: preferred.language || other.language,
+        frameSniffed: preferred.frameSniffed || other.frameSniffed,
+      });
+    }
   }
   return [...byUrl.values()]
     .sort((left, right) => left.observedAt - right.observedAt)
@@ -1647,11 +1659,20 @@ function noteCaption(tabId, frameId, url, contentType, observedAt, language, tru
   let changed = true;
   if (index >= 0) {
     const prior = entries[index];
-    changed = prior.contentType !== entry.contentType ||
-      prior.observedAt !== entry.observedAt ||
-      prior.language !== entry.language ||
-      prior.frameSniffed !== entry.frameSniffed;
-    entries[index] = entry;
+    // Merge instead of replacing: a sniffed request for an opaque CDN URL
+    // derives no language and must not erase the label a tracklist note
+    // already recorded for the same file (and vice versa). Sniffed
+    // provenance from either note is retained.
+    const merged = {
+      ...entry,
+      language: entry.language || prior.language,
+      frameSniffed: entry.frameSniffed || prior.frameSniffed,
+    };
+    changed = prior.contentType !== merged.contentType ||
+      prior.observedAt !== merged.observedAt ||
+      prior.language !== merged.language ||
+      prior.frameSniffed !== merged.frameSniffed;
+    entries[index] = merged;
   } else {
     entries.push(entry);
   }
