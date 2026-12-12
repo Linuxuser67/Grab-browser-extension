@@ -1,6 +1,9 @@
 /// Shared between the background worker and the settings pages.
 /// Loaded via importScripts in background.js, and via <script> in
 /// popup.html / options.html before their own scripts.
+/// Load-order dependency: hls.js calls this file's host helpers directly,
+/// so shared.js must load first everywhere (the Firefox `scripts` list and
+/// BACKGROUND_SCRIPTS both list it first; keep those lists in that order).
 
 /// Grab rejects longer URLs (HTTP 414); all background modules share this bound.
 const MAX_GRAB_URL_BYTES = 2048;
@@ -56,7 +59,7 @@ function parseHttpUrl(value) {
 
 /// Normalize URL.hostname for IP and local-host checks. URL parses IPv6
 /// literals with brackets, unlike ordinary DNS names.
-function normalizedHlsHost(host) {
+function normalizedHost(host) {
   return String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 }
 
@@ -64,7 +67,7 @@ function normalizedHlsHost(host) {
 /// fetch runs with host permissions, so it must not turn page-controlled media
 /// URLs into blind requests to a user's LAN.
 function isPrivateNetworkHost(host) {
-  const value = normalizedHlsHost(host);
+  const value = normalizedHost(host);
   if (
     value === "localhost" ||
     value.endsWith(".localhost") ||
@@ -113,7 +116,7 @@ function isPrivateNetworkHost(host) {
 /// are not included: a user explicitly clicking a detected LAN stream is
 /// a legitimate flow, backstopped by Grab-side guarded fetching.
 function isLoopbackOrLinkLocalHost(host) {
-  const value = normalizedHlsHost(host);
+  const value = normalizedHost(host);
   if (
     value === "localhost" ||
     value.endsWith(".localhost") ||
@@ -122,6 +125,23 @@ function isLoopbackOrLinkLocalHost(host) {
   ) return true;
   if (value.includes(":")) {
     if (/^fe[89ab]/.test(value)) return true;
+    // IPv4-compatible ::/96 forms, dotted (::127.0.0.1) and URL-normalized
+    // hex pair (::7f00:1): same loopback/link-local ranges as the dotted
+    // literals below (isPrivateNetworkHost already treats all of ::/96
+    // as non-public).
+    const compatibleDotted = /^::(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(value);
+    if (compatibleDotted) {
+      const a = Number(compatibleDotted[1]);
+      const b = Number(compatibleDotted[2]);
+      return a === 127 || a === 0 || (a === 169 && b === 254);
+    }
+    const compatibleHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(value);
+    if (compatibleHex) {
+      const hi = Number.parseInt(compatibleHex[1], 16);
+      const a = (hi >> 8) & 0xff;
+      const b = hi & 0xff;
+      return a === 127 || a === 0 || (a === 169 && b === 254);
+    }
     // IPv4-mapped forms: ::ffff:a.b.c.d and the URL-normalized hex pair
     // ::ffff:hhhh:hhhh (e.g. [::ffff:127.0.0.1] parses to ::ffff:7f00:1).
     const mapped = /^::ffff:(.+)$/.exec(value);
@@ -280,5 +300,5 @@ function cookiePermissionAllowsRead(status) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, normalizedHlsHost, isPrivateNetworkHost, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, normalizedHost, isPrivateNetworkHost, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
 }

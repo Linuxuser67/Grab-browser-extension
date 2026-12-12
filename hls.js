@@ -287,7 +287,7 @@ const hlsPublicInspectionPending = new Map();
 /// True when the normalized host is an IP literal (dotted IPv4 or IPv6),
 /// as opposed to a DNS name that resolution can steer elsewhere.
 function isIpLiteralHost(host) {
-  const value = normalizedHlsHost(host);
+  const value = normalizedHost(host);
   return value.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(value);
 }
 
@@ -327,7 +327,7 @@ function isHlsPlaylistFetchAllowed(value, requesterOrigin = null) {
       (origin.protocol === "http:" || origin.protocol === "https:") &&
       isPrivateNetworkHost(origin.hostname) &&
       isIpLiteralHost(origin.hostname) &&
-      normalizedHlsHost(origin.hostname) === normalizedHlsHost(url.hostname)
+      normalizedHost(origin.hostname) === normalizedHost(url.hostname)
     );
   } catch {
     return false;
