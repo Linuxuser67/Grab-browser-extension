@@ -130,11 +130,13 @@ def assemble(target: str, output: Path) -> None:
     # Pin the created directory by fd: if it is renamed and replaced with
     # a symlink from here on, O_NOFOLLOW refuses the swap, and writes
     # relative to the fd cannot follow a later rename of a component.
-    # The dev/ino comparison also refuses a same-shaped real-directory
-    # replacement between creation and open. Residual: parent components
-    # above the destination are resolved by pathname at mkdir/open time;
-    # callers pass freshly created private directories (mkdtemp), and a
-    # parent swap before creation cannot be pinned from here.
+    # The dev/ino comparison refuses a same-shaped real-directory
+    # replacement between the lstat and the open below. Residual: a swap
+    # between mkdir and lstat is not pinned (mkdir returns no identity to
+    # compare against unless done relative to a parent fd), and parent
+    # components above the destination are resolved by pathname at
+    # mkdir/open time; callers pass freshly created private directories
+    # (mkdtemp), and a parent swap before creation cannot be pinned here.
     try:
         created = destination.lstat()
         dest_fd = os.open(
