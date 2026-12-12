@@ -2537,6 +2537,24 @@ describe("HTTP handoff to Grab", () => {
     assert.ok(fitted.count < cookies.length, "lower-priority cookies are trimmed first");
   });
 
+  test("fitHandoffBody trims oversized caption lists before dropping cookies", () => {
+    const bg = loadBackground(makeChrome());
+    const captions = Array.from({ length: 32 }, (_, i) => ({
+      url: `https://subs.example.com/${"a".repeat(1500)}-${i}.vtt`,
+      headers: [],
+      language: "en",
+      format: "vtt",
+    }));
+    const cookies = [{ name: "sid", value: "v", domain: "example.com" }];
+    const fitted = bg.fitHandoffBody("https://example.com/f.zip", cookies, "ua", {}, captions);
+    assert.ok(fitted, "caption trimming makes the body fit instead of failing the handoff");
+    assert.ok(Buffer.byteLength(fitted.body) <= 32 * 1024);
+    const parsed = JSON.parse(fitted.body);
+    assert.equal(parsed.cookies.length, 1, "the auth cookie survives caption trimming");
+    assert.ok(parsed.captions.length < 32, "oversized captions are trimmed from the tail");
+    assert.ok(parsed.captions.length >= 4, "a legacy-sized caption set is retained");
+  });
+
   test("a stalled response body cannot hold verification open", async () => {
     const realSetTimeout = globalThis.setTimeout;
     // Fire the 3 s deadline at once: the test proves the deadline covers the
@@ -3125,6 +3143,43 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(await bg.handOff("https://example.com/f.zip", undefined, [0, 0]), true);
     assert.equal(fetchCalls.length, 3, "one liveness probe and two POST attempts");
     assert.equal(tabsCreated().length, 0);
+  });
+
+  test("normalizeCaptionCandidates keeps a full multi-language tracklist", () => {
+    const bg = loadBackground(makeChrome());
+    const raw = Array.from({ length: 30 }, (_, i) => ({
+      url: `https://subs.example.com/track-${i}.vtt`,
+      contentType: "text/vtt",
+      language: i === 6 ? "en" : `l${i}`,
+    }));
+    const captions = bg.normalizeCaptionCandidates(raw);
+    assert.equal(captions.length, 30, "the whole tracklist reaches the signed body");
+    assert.ok(
+      captions.some((caption) => caption.language === "en"),
+      "the English track (7th) survives normalization",
+    );
+  });
+
+  test("a 400 from an older Grab retries once with the legacy caption cap", async () => {
+    await pair();
+    mockFetch(400, 200);
+    const captions = Array.from({ length: 8 }, (_, i) => ({
+      url: `https://subs.example.com/track-${i}.vtt`,
+      headers: [],
+      language: i === 6 ? "en" : "de",
+      format: "vtt",
+      frameSniffed: true,
+    }));
+    const status = await bg.postToGrabWithRetry("https://example.com/f.zip", { captions });
+    assert.equal(status, 200, "the trimmed retry lands the media handoff");
+    const attempts = posts();
+    assert.equal(attempts.length, 2, "one rejected attempt plus the trimmed retry");
+    assert.equal(JSON.parse(attempts[0].opts.body).captions.length, 8);
+    assert.equal(
+      JSON.parse(attempts[1].opts.body).captions.length,
+      4,
+      "the retry uses the legacy 4-caption cap older Grabs accept",
+    );
   });
 
   test("a queue that stays full gives up after the retries", async () => {
