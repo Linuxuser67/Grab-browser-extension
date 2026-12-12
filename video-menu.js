@@ -1269,7 +1269,7 @@ function captionCandidatesForStream(tabId, frameId, url, peerUrls = []) {
     .sort((a, b) =>
       Math.abs(a.observedAt - (targetAnchor ?? 0)) -
       Math.abs(b.observedAt - (targetAnchor ?? 0)))
-    .slice(0, 4);
+    .slice(0, MAX_CAPTIONS_PER_FRAME);
 }
 
 function wholeMediaUrlsForFrame(finds, frameId) {

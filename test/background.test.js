@@ -1412,12 +1412,6 @@ describe("handoff tab separation (review fix 1)", () => {
     const mediaUrl = "https://cdn.example.com/movie.mp4";
     const startedAt = Date.now();
     await bg._restoreVideoFinds(tabId);
-    bg._videoFinds.get(tabId).frames.set(0, [{
-      src: mediaUrl,
-      blob: false,
-      elementId: 1,
-      loadStartedAt: startedAt,
-    }]);
     // A JW-style 30-track list: the user's language (English, 7th) must
     // survive storage and the send slice so Grab-side preference ordering
     // has it available to select.
@@ -1430,6 +1424,12 @@ describe("handoff tab separation (review fix 1)", () => {
         i === 6 ? "en" : `l${i}`,
       );
     }
+    bg._videoFinds.get(tabId).frames.set(0, [{
+      src: mediaUrl,
+      blob: false,
+      elementId: 1,
+      loadStartedAt: startedAt,
+    }]);
 
     const candidates = bg.captionCandidatesForStream(tabId, 0, mediaUrl);
     assert.equal(candidates.length, 30, "all tracks fit the per-frame budget");
