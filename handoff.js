@@ -125,6 +125,9 @@ function updateTab(tabId, url) {
 
 const MAX_HANDOFF_COOKIES = 100;
 const MAX_HANDOFF_BODY_BYTES = 32 * 1024;
+/// Mirrors Grab's MAX_CAPTIONS: a full multi-language tracklist (~30
+/// tracks) must fit so preference ordering can select the user's language.
+const MAX_HANDOFF_CAPTIONS = 32;
 
 /// Keep repeated cookie-omission explanations consistent across warm and cold sends.
 const COOKIE_WARNINGS = Object.freeze({
@@ -507,7 +510,7 @@ function normalizeCaptionCandidates(raw) {
   if (!Array.isArray(raw)) return [];
   const captions = [];
   const seen = new Set();
-  for (const candidate of raw.slice(0, 4)) {
+  for (const candidate of raw.slice(0, MAX_HANDOFF_CAPTIONS)) {
     if (!candidate || typeof candidate !== "object" || typeof candidate.url !== "string") continue;
     if (!fitsGrabUrl(candidate.url)) continue;
     const parsed = parseHttpUrl(candidate.url);
@@ -572,16 +575,31 @@ function serializeHandoffBody(url, cookies, userAgent, requestMetadata, captions
   });
 }
 
-/// Fit a handoff body into the server's byte budget, dropping the least
-/// valuable cookies first. Returns { body, count } (count = cookies actually
-/// serialized) or null when even the URL alone is too large.
+/// Fit a handoff body into the server's byte budget. Captions trim from
+/// the tail first (down to a legacy floor of 4, then fully as a last
+/// resort); cookies drop by retention priority between those phases.
+/// Returns { body, count } (count = cookies actually serialized) or null
+/// when even the URL alone is too large.
 function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = []) {
   const byteLength = utf8Bytes;
   const fit = (body, count) =>
     byteLength(body) <= MAX_HANDOFF_BODY_BYTES ? { body, count } : null;
-  let body = serializeHandoffBody(url, cookies, userAgent, requestMetadata, captions);
+  let retainedCaptions = captions;
+  let body = serializeHandoffBody(url, cookies, userAgent, requestMetadata, retainedCaptions);
   if (byteLength(body) <= MAX_HANDOFF_BODY_BYTES) {
     return fit(body, cookies.length);
+  }
+
+  // Captions have their own budget first: trim from the tail (lowest
+  // sniff-proximity candidates) down to the legacy floor before dropping
+  // any cookies, so a page-supplied tracklist can never crowd out the
+  // auth jar — or fail the whole handoff when it cannot fit at all.
+  while (retainedCaptions.length > 4) {
+    retainedCaptions = retainedCaptions.slice(0, -1);
+    body = serializeHandoffBody(url, cookies, userAgent, requestMetadata, retainedCaptions);
+    if (byteLength(body) <= MAX_HANDOFF_BODY_BYTES) {
+      return fit(body, cookies.length);
+    }
   }
 
   const dropOrder = cookies
@@ -601,9 +619,21 @@ function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = [])
       cookies.filter((_, index) => retained.has(index)),
       userAgent,
       requestMetadata,
-      captions
+      retainedCaptions
     );
     if (byteLength(body) <= MAX_HANDOFF_BODY_BYTES) break;
+  }
+  // Still oversized with the jar minimized: shed the remaining captions
+  // (tail first) rather than failing the handoff over optional metadata.
+  while (byteLength(body) > MAX_HANDOFF_BODY_BYTES && retainedCaptions.length > 0) {
+    retainedCaptions = retainedCaptions.slice(0, -1);
+    body = serializeHandoffBody(
+      url,
+      cookies.filter((_, index) => retained.has(index)),
+      userAgent,
+      requestMetadata,
+      retainedCaptions
+    );
   }
   return fit(body, retained.size);
 }
@@ -953,6 +983,13 @@ async function postToGrab(url, ctx = {}) {
 async function postToGrabWithRetry(url, ctx = {}, retryDelays = HANDOFF_RETRY_DELAYS_MS) {
   ctx = requireHandoffContext(ctx);
   let status = await postToGrab(url, ctx);
+  // Older Grab builds reject more than 4 captions with 400 for the whole
+  // handoff. Captions are optional: retry once at the legacy cap so the
+  // media handoff itself never fails because of caption count.
+  if (status === 400 && Array.isArray(ctx.captions) && ctx.captions.length > 4) {
+    ctx.captions = ctx.captions.slice(0, 4);
+    status = await postToGrab(url, ctx);
+  }
   for (const delay of retryDelays) {
     if (status !== 429) break;
     await sleep(delay);

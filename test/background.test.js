@@ -3162,7 +3162,21 @@ describe("HTTP handoff to Grab", () => {
 
   test("a 400 from an older Grab retries once with the legacy caption cap", async () => {
     await pair();
-    mockFetch(400, 200);
+    fetchCalls = [];
+    let addCalls = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        const hello = createStatelessHello(
+          SECRET,
+          opts.headers?.["X-Grab-Client-Nonce"],
+        );
+        return { status: 200, ok: true, json: async () => hello };
+      }
+      addCalls += 1;
+      const status = addCalls === 1 ? 400 : 200;
+      return { status, ok: status < 300, headers: { get: () => null } };
+    };
     const captions = Array.from({ length: 8 }, (_, i) => ({
       url: `https://subs.example.com/track-${i}.vtt`,
       headers: [],
