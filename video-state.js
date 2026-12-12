@@ -11,9 +11,12 @@ const MAX_MEDIA_SNIFFS_PER_FRAME = 8;
 const MAX_SNIFFS_PER_FRAME = MAX_MANIFESTS_PER_FRAME + MAX_MEDIA_SNIFFS_PER_FRAME;
 const MAX_VIDEO_KIND_ENTRIES = 200;
 // Caption sniffing is detection/storage only: bounded so a page cannot fill
-// session storage with subtitle tracks from many frames.
-const MAX_CAPTIONS_PER_FRAME = 4;
-const MAX_CAPTIONS_PER_TAB = 8;
+// session storage with subtitle tracks from many frames. The per-frame
+// budget must fit a full multi-language player tracklist (~30 tracks):
+// a smaller cap drops most languages before Grab's preference ordering
+// ever sees them (English sits 7th in a typical JW list).
+const MAX_CAPTIONS_PER_FRAME = 32;
+const MAX_CAPTIONS_PER_TAB = 64;
 const MAX_CAPTION_CONTENT_TYPE_LENGTH = 64;
 const MAX_CAPTION_LANGUAGE_LENGTH = 16;
 const ADAPTIVE_QUERY_VARIANT_WINDOW_MS = 30_000;

@@ -9007,30 +9007,32 @@ describe("caption sniffing", () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const tabId = 403;
+    const perFrame = bg.MAX_CAPTIONS_PER_FRAME;
+    const perTab = bg.MAX_CAPTIONS_PER_TAB;
     const caption = (frame, index) =>
       `https://cdn.example.com/f${frame}/cap-${index}.vtt`;
 
-    for (let index = 0; index < 6; index += 1) {
+    for (let index = 0; index < perFrame + 2; index += 1) {
       await sniff(chrome, tabId, caption(0, index), [], 0, 1000 + index);
     }
     assert.deepEqual(
       bg.captionCandidatesForFrame(tabId, 0).map((candidate) => candidate.url),
-      [2, 3, 4, 5].map((index) => caption(0, index)),
+      Array.from({ length: perFrame }, (_, i) => caption(0, i + 2)),
     );
 
-    for (let index = 0; index < 4; index += 1) {
+    for (let index = 0; index < perTab - perFrame; index += 1) {
       await sniff(chrome, tabId, caption(1, index), [], 1, 2000 + index);
     }
-    assert.equal(bg.captionCandidatesForFrame(tabId, 0).length, 4);
-    assert.equal(bg.captionCandidatesForFrame(tabId, 1).length, 4);
+    assert.equal(bg.captionCandidatesForFrame(tabId, 0).length, perFrame);
+    assert.equal(bg.captionCandidatesForFrame(tabId, 1).length, perTab - perFrame);
 
     await sniff(chrome, tabId, caption(2, 0), [], 2, 3000);
     assert.deepEqual(
       bg.captionCandidatesForFrame(tabId, 0).map((candidate) => candidate.url),
-      [3, 4, 5].map((index) => caption(0, index)),
+      Array.from({ length: perFrame - 1 }, (_, i) => caption(0, i + 3)),
       "the oldest tab-wide observation is evicted first",
     );
-    assert.equal(bg.captionCandidatesForFrame(tabId, 1).length, 4);
+    assert.equal(bg.captionCandidatesForFrame(tabId, 1).length, perTab - perFrame);
     assert.deepEqual(
       bg.captionCandidatesForFrame(tabId, 2).map((candidate) => candidate.url),
       [caption(2, 0)],
@@ -9041,16 +9043,13 @@ describe("caption sniffing", () => {
     const shared = {};
     const bg = loadBackground(makeChrome(shared));
     const tabId = 1763;
-    const captions = [
-      [0, 1_000],
-      [1, 5_000],
-      [2, 2_000],
-      [3, 6_000],
-      [4, 3_000],
-      [5, 4_000],
-    ].map(([index, observedAt]) => ({
+    const perFrame = bg.MAX_CAPTIONS_PER_FRAME;
+    // Newest timestamps noted first, so insertion order ≠ chronological:
+    // retention must keep the perFrame greatest observedAt values and
+    // return them chronologically (the two oldest timestamps drop out).
+    const captions = Array.from({ length: perFrame + 2 }, (_, index) => ({
       url: `https://subs.example.com/out-of-order-${index}.vtt`,
-      observedAt,
+      observedAt: (perFrame + 1 - index) * 1_000,
     }));
 
     for (const caption of captions) {
@@ -9060,16 +9059,11 @@ describe("caption sniffing", () => {
       );
     }
 
-    const expected = [
-      captions[4].url,
-      captions[5].url,
-      captions[1].url,
-      captions[3].url,
-    ];
+    const expected = captions.slice(0, perFrame).reverse().map((caption) => caption.url);
     assert.deepEqual(
       bg.captionCandidatesForFrame(tabId, 0).map((caption) => caption.url),
       expected,
-      "the per-frame cap must retain the four greatest observedAt values, in chronological order",
+      "the per-frame cap must retain the greatest observedAt values, in chronological order",
     );
 
     await bg._persistVideoFinds(tabId);
