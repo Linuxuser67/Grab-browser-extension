@@ -3288,10 +3288,11 @@ describe("HTTP handoff to Grab", () => {
       return { status: 400, ok: false, headers: { get: () => null } };
     };
     chrome.permissions = { contains: async () => true };
-    // Eight valid captions with ~1.9 KB URLs plus a ~20 KB cookie: body
-    // fitting trims the caption tail to the legacy floor (4) to fit.
-    // The retry guard must see that fitted count (4), not the built
-    // count (8), so no legacy retry fires for this unrelated 400.
+    // Eight valid captions with ~1.9 KB URLs plus a ~26 KB cookie: body
+    // fitting trims the caption tail to the legacy floor (4) and then
+    // sheds the cookie to fit. The retry guard must see that fitted
+    // count (4), not the built count (8), so no legacy retry fires for
+    // this unrelated 400.
     const captions = Array.from({ length: 8 }, (_, i) => ({
       url: `https://subs.example.com/${"a".repeat(1900)}-${i}.vtt`,
       headers: [],
@@ -3302,7 +3303,7 @@ describe("HTTP handoff to Grab", () => {
     const ctx = {
       captions,
       preparedCookies: [
-        { name: "sid", value: "x".repeat(20000), domain: "example.com" },
+        { name: "sid", value: "x".repeat(26000), domain: "example.com" },
       ],
       preparedCookieSecret: SECRET,
     };
