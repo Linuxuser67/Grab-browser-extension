@@ -3317,6 +3317,50 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("per-send retry state does not leak into a reused context", async () => {
+    await pair();
+    fetchCalls = [];
+    let addCalls = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        const hello = createStatelessHello(
+          SECRET,
+          opts.headers?.["X-Grab-Client-Nonce"],
+        );
+        return { status: 200, ok: true, json: async () => hello };
+      }
+      addCalls += 1;
+      const status = addCalls === 1 ? 400 : 200;
+      return { status, ok: status < 300, headers: { get: () => null } };
+    };
+    const captions = Array.from({ length: 8 }, (_, i) => ({
+      url: `https://subs.example.com/track-${i}.vtt`,
+      headers: [],
+      language: "en",
+      format: "vtt",
+      frameSniffed: true,
+    }));
+    const ctx = { captions };
+    assert.equal(
+      await bg.postToGrabWithRetry("https://example.com/f.zip", ctx),
+      200,
+      "the first send recovers via the legacy retry",
+    );
+    assert.equal(
+      await bg.postToGrabWithRetry("https://example.com/f.zip", ctx),
+      200,
+      "the second send on the same ctx also lands",
+    );
+    const attempts = posts();
+    assert.equal(attempts.length, 3, "retry + clean second send, no extra attempts");
+    assert.equal(
+      JSON.parse(attempts[2].opts.body).captions.length,
+      8,
+      "the second send is not stuck at the legacy caption cap",
+    );
+  });
+
   test("a 400 with at most 4 normalized captions does not retry", async () => {
     await pair();
     fetchCalls = [];
