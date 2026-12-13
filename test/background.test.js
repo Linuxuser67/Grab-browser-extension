@@ -3273,6 +3273,50 @@ describe("HTTP handoff to Grab", () => {
     assert.ok(retryCaptions.some((caption) => caption.language === "en"));
   });
 
+  test("the retry guard uses the post-fit caption count actually sent", async () => {
+    await pair();
+    fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        const hello = createStatelessHello(
+          SECRET,
+          opts.headers?.["X-Grab-Client-Nonce"],
+        );
+        return { status: 200, ok: true, json: async () => hello };
+      }
+      return { status: 400, ok: false, headers: { get: () => null } };
+    };
+    chrome.permissions = { contains: async () => true };
+    // Eight valid captions with ~1.9 KB URLs plus a ~26 KB cookie: body
+    // fitting trims the caption tail to the legacy floor (4) and then
+    // sheds the cookie to fit. The retry guard must see that fitted
+    // count (4), not the built count (8), so no legacy retry fires for
+    // this unrelated 400.
+    const captions = Array.from({ length: 8 }, (_, i) => ({
+      url: `https://subs.example.com/${"a".repeat(1900)}-${i}.vtt`,
+      headers: [],
+      language: "en",
+      format: "vtt",
+      frameSniffed: true,
+    }));
+    const ctx = {
+      captions,
+      preparedCookies: [
+        { name: "sid", value: "x".repeat(26000), domain: "example.com" },
+      ],
+      preparedCookieSecret: SECRET,
+    };
+    const status = await bg.postToGrabWithRetry("https://example.com/f.zip", ctx);
+    assert.equal(status, 400, "the unrelated 400 surfaces without a retry");
+    assert.equal(posts().length, 1, "no retry when body fitting already trimmed to the floor");
+    assert.equal(
+      JSON.parse(posts()[0].opts.body).captions.length,
+      4,
+      "the sent body was indeed trimmed to the legacy floor",
+    );
+  });
+
   test("a 400 with at most 4 normalized captions does not retry", async () => {
     await pair();
     fetchCalls = [];

@@ -915,9 +915,9 @@ async function postToGrab(url, ctx = {}) {
           ctx.legacyCaptionCap ? LEGACY_CAPTION_CAP : MAX_HANDOFF_CAPTIONS,
         )
       : [];
-    // Recorded for the retry guard in postToGrabWithRetry: the decision
-    // must use the normalized count actually sent, not the raw list size.
-    ctx.sentCaptionCount = captions.length;
+    // ctx.sentCaptionCount is recorded after body fitting below; the
+    // retry guard must use the count actually serialized, not this
+    // normalized pre-fit count.
     // Preserve high-value cookies within the payload budget; don't drop the jar
     // as the first fallback. The builder signs the exact body it returns.
     let request = await buildSignedRequest(
@@ -950,6 +950,14 @@ async function postToGrab(url, ctx = {}) {
     }
   } catch {
     return 0; // Crypto failed; POST never sent, safe to fall back.
+  }
+  // Recorded for the retry guard in postToGrabWithRetry: the count
+  // actually serialized after body fitting (which may have trimmed
+  // captions), not the normalized count built above.
+  try {
+    ctx.sentCaptionCount = JSON.parse(body).captions?.length ?? 0;
+  } catch {
+    ctx.sentCaptionCount = 0;
   }
   try {
     // confirm=1: Grab answers only once the user has approved or declined, so
@@ -992,6 +1000,11 @@ async function postToGrab(url, ctx = {}) {
 /// HTTP status, or 0 when Grab isn't reachable.
 async function postToGrabWithRetry(url, ctx = {}, retryDelays = HANDOFF_RETRY_DELAYS_MS) {
   ctx = requireHandoffContext(ctx);
+  // Per-send state: never inherit a previous send's legacy cap or count
+  // if a caller reuses a context object (explicitSend builds a fresh one
+  // per send, but do not rely on every caller doing so).
+  delete ctx.legacyCaptionCap;
+  ctx.sentCaptionCount = 0;
   let status = await postToGrab(url, ctx);
   // Older Grab builds reject more than 4 captions with 400 for the whole
   // handoff. Captions are optional: retry once at the legacy cap — applied
