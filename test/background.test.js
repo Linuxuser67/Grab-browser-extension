@@ -2555,6 +2555,29 @@ describe("HTTP handoff to Grab", () => {
     assert.ok(parsed.captions.length >= 4, "a legacy-sized caption set is retained");
   });
 
+  test("fitHandoffBody sheds remaining captions when the minimized jar still overflows", () => {
+    const bg = loadBackground(makeChrome());
+    // Four floor captions with ~9 KB URLs: even at the legacy floor and
+    // with every cookie dropped the body exceeds 32 KiB, so the final
+    // shed loop must drop captions rather than fail the handoff.
+    const captions = Array.from({ length: 4 }, (_, i) => ({
+      url: `https://subs.example.com/${"a".repeat(9000)}-${i}.vtt`,
+      headers: [],
+      language: "en",
+      format: "vtt",
+    }));
+    const cookies = [{ name: "sid", value: "v", domain: "example.com" }];
+    const fitted = bg.fitHandoffBody("https://example.com/f.zip", cookies, "ua", {}, captions);
+    assert.ok(fitted, "shedding captions makes the body fit instead of failing");
+    assert.ok(Buffer.byteLength(fitted.body) <= 32 * 1024);
+    const parsed = JSON.parse(fitted.body);
+    assert.equal(parsed.cookies.length, 0, "cookies shed before the final captions");
+    assert.ok(
+      (parsed.captions?.length ?? 0) < 4,
+      "remaining captions are shed to fit the budget",
+    );
+  });
+
   test("a stalled response body cannot hold verification open", async () => {
     const realSetTimeout = globalThis.setTimeout;
     // Fire the 3 s deadline at once: the test proves the deadline covers the
@@ -3194,6 +3217,97 @@ describe("HTTP handoff to Grab", () => {
       4,
       "the retry uses the legacy 4-caption cap older Grabs accept",
     );
+  });
+
+  test("the 400 retry trims the normalized list, not the raw candidates", async () => {
+    await pair();
+    fetchCalls = [];
+    let addCalls = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        const hello = createStatelessHello(
+          SECRET,
+          opts.headers?.["X-Grab-Client-Nonce"],
+        );
+        return { status: 200, ok: true, json: async () => hello };
+      }
+      addCalls += 1;
+      const status = addCalls === 1 ? 400 : 200;
+      return { status, ok: status < 300, headers: { get: () => null } };
+    };
+    // First four raw candidates are unusable (not .vtt/.srt); eight valid
+    // tracks sit behind them. Slicing the raw list for the retry would
+    // send zero captions; slicing after normalization keeps four valid.
+    const captions = [
+      ...Array.from({ length: 4 }, (_, i) => ({
+        url: `https://subs.example.com/junk-${i}.txt`,
+        headers: [],
+        language: "de",
+        format: "txt",
+        frameSniffed: true,
+      })),
+      ...Array.from({ length: 8 }, (_, i) => ({
+        url: `https://subs.example.com/track-${i}.vtt`,
+        headers: [],
+        language: i === 0 ? "en" : "de",
+        format: "vtt",
+        frameSniffed: true,
+      })),
+    ];
+    const status = await bg.postToGrabWithRetry("https://example.com/f.zip", { captions });
+    assert.equal(status, 200, "the trimmed retry lands the media handoff");
+    const attempts = posts();
+    assert.equal(attempts.length, 2, "one rejected attempt plus the trimmed retry");
+    assert.equal(
+      JSON.parse(attempts[0].opts.body).captions.length,
+      8,
+      "the first attempt sends only the valid normalized captions",
+    );
+    const retryCaptions = JSON.parse(attempts[1].opts.body).captions;
+    assert.equal(
+      retryCaptions.length,
+      4,
+      "the retry still sends the valid captions (normalized cap, not raw slice)",
+    );
+    assert.ok(retryCaptions.some((caption) => caption.language === "en"));
+  });
+
+  test("a 400 with at most 4 normalized captions does not retry", async () => {
+    await pair();
+    fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      if (String(url).includes("/hello")) {
+        const hello = createStatelessHello(
+          SECRET,
+          opts.headers?.["X-Grab-Client-Nonce"],
+        );
+        return { status: 200, ok: true, json: async () => hello };
+      }
+      return { status: 400, ok: false, headers: { get: () => null } };
+    };
+    // Eight raw candidates, but only three survive normalization: the
+    // retry guard must look at what was actually sent.
+    const captions = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        url: `https://subs.example.com/junk-${i}.txt`,
+        headers: [],
+        language: "de",
+        format: "txt",
+        frameSniffed: true,
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        url: `https://subs.example.com/track-${i}.vtt`,
+        headers: [],
+        language: "en",
+        format: "vtt",
+        frameSniffed: true,
+      })),
+    ];
+    const status = await bg.postToGrabWithRetry("https://example.com/f.zip", { captions });
+    assert.equal(status, 400, "the unrelated 400 surfaces without a retry");
+    assert.equal(posts().length, 1, "no second POST when nothing exceeded the legacy cap");
   });
 
   test("a queue that stays full gives up after the retries", async () => {
