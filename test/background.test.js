@@ -3236,9 +3236,9 @@ describe("HTTP handoff to Grab", () => {
       const status = addCalls === 1 ? 400 : 200;
       return { status, ok: status < 300, headers: { get: () => null } };
     };
-    // First four raw candidates are unusable (not .vtt/.srt); the valid
+    // First four raw candidates are unusable (not .vtt/.srt); eight valid
     // tracks sit behind them. Slicing the raw list for the retry would
-    // send zero captions.
+    // send zero captions; slicing after normalization keeps four valid.
     const captions = [
       ...Array.from({ length: 4 }, (_, i) => ({
         url: `https://subs.example.com/junk-${i}.txt`,
@@ -3247,7 +3247,7 @@ describe("HTTP handoff to Grab", () => {
         format: "txt",
         frameSniffed: true,
       })),
-      ...Array.from({ length: 4 }, (_, i) => ({
+      ...Array.from({ length: 8 }, (_, i) => ({
         url: `https://subs.example.com/track-${i}.vtt`,
         headers: [],
         language: i === 0 ? "en" : "de",
@@ -3261,7 +3261,7 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(attempts.length, 2, "one rejected attempt plus the trimmed retry");
     assert.equal(
       JSON.parse(attempts[0].opts.body).captions.length,
-      4,
+      8,
       "the first attempt sends only the valid normalized captions",
     );
     const retryCaptions = JSON.parse(attempts[1].opts.body).captions;

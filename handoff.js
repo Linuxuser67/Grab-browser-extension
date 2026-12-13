@@ -128,6 +128,9 @@ const MAX_HANDOFF_BODY_BYTES = 32 * 1024;
 /// Mirrors Grab's MAX_CAPTIONS: a full multi-language tracklist (~30
 /// tracks) must fit so preference ordering can select the user's language.
 const MAX_HANDOFF_CAPTIONS = 32;
+/// Caption cap older Grab builds accept; used for the body-fit floor and
+/// the trimmed retry after a 400 from a pre-truncation Grab.
+const LEGACY_CAPTION_CAP = 4;
 
 /// Keep repeated cookie-omission explanations consistent across warm and cold sends.
 const COOKIE_WARNINGS = Object.freeze({
@@ -506,11 +509,14 @@ function captionSharesSourceOrigin(captionUrl, streamUrl, referer) {
   );
 }
 
-function normalizeCaptionCandidates(raw) {
+function normalizeCaptionCandidates(raw, cap = MAX_HANDOFF_CAPTIONS) {
   if (!Array.isArray(raw)) return [];
   const captions = [];
   const seen = new Set();
-  for (const candidate of raw.slice(0, MAX_HANDOFF_CAPTIONS)) {
+  // The cap applies after filtering: slicing the raw list first would let
+  // invalid candidates crowd out valid ones behind them.
+  for (const candidate of raw) {
+    if (captions.length >= cap) break;
     if (!candidate || typeof candidate !== "object" || typeof candidate.url !== "string") continue;
     if (!fitsGrabUrl(candidate.url)) continue;
     const parsed = parseHttpUrl(candidate.url);
@@ -594,7 +600,7 @@ function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = [])
   // sniff-proximity candidates) down to the legacy floor before dropping
   // any cookies, so a page-supplied tracklist can never crowd out the
   // auth jar — or fail the whole handoff when it cannot fit at all.
-  while (retainedCaptions.length > 4) {
+  while (retainedCaptions.length > LEGACY_CAPTION_CAP) {
     retainedCaptions = retainedCaptions.slice(0, -1);
     body = serializeHandoffBody(url, cookies, userAgent, requestMetadata, retainedCaptions);
     if (byteLength(body) <= MAX_HANDOFF_BODY_BYTES) {
@@ -906,8 +912,12 @@ async function postToGrab(url, ctx = {}) {
               candidate?.frameSniffed === true ||
               captionSharesSourceOrigin(candidate?.url, url, ctx.referer),
           ),
+          ctx.legacyCaptionCap ? LEGACY_CAPTION_CAP : MAX_HANDOFF_CAPTIONS,
         )
       : [];
+    // Recorded for the retry guard in postToGrabWithRetry: the decision
+    // must use the normalized count actually sent, not the raw list size.
+    ctx.sentCaptionCount = captions.length;
     // Preserve high-value cookies within the payload budget; don't drop the jar
     // as the first fallback. The builder signs the exact body it returns.
     let request = await buildSignedRequest(
@@ -984,10 +994,12 @@ async function postToGrabWithRetry(url, ctx = {}, retryDelays = HANDOFF_RETRY_DE
   ctx = requireHandoffContext(ctx);
   let status = await postToGrab(url, ctx);
   // Older Grab builds reject more than 4 captions with 400 for the whole
-  // handoff. Captions are optional: retry once at the legacy cap so the
-  // media handoff itself never fails because of caption count.
-  if (status === 400 && Array.isArray(ctx.captions) && ctx.captions.length > 4) {
-    ctx.captions = ctx.captions.slice(0, 4);
+  // handoff. Captions are optional: retry once at the legacy cap — applied
+  // inside the normalizer, after filtering, so invalid raw candidates
+  // cannot crowd out valid ones — so the media handoff itself never fails
+  // because of caption count.
+  if (status === 400 && ctx.sentCaptionCount > LEGACY_CAPTION_CAP) {
+    ctx.legacyCaptionCap = true;
     status = await postToGrab(url, ctx);
   }
   for (const delay of retryDelays) {
