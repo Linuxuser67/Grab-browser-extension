@@ -7771,6 +7771,7 @@ describe("opt-in video access", () => {
 
     state.granted = true;
     state.webRequest = true;
+    state.scripting = true;
     await bg.syncVideoScript();
     assert.equal(state.registered.length, 3);
     const [pageSniffer, bridge, script] = state.registered;
@@ -7887,6 +7888,7 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 0, "site access alone is not video consent");
 
     state.webRequest = true;
+    state.scripting = true;
     await bg.syncVideoScript();
     assert.equal(state.registered.length, 3, "video permission plus site access enables all detector scripts");
 

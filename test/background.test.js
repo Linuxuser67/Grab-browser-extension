@@ -1221,8 +1221,8 @@ describe("master interception toggle", () => {
     });
     let permissionChecks = 0;
     chrome.permissions = {
-      contains: async () => {
-        permissionChecks += 1;
+      contains: async (query) => {
+        if ((query?.permissions || []).includes("cookies")) permissionChecks += 1;
         return true;
       },
     };
