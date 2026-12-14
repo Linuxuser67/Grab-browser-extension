@@ -8492,6 +8492,144 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("pending track-lists are capped per tab so one tab cannot evict another's queue", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetches = [];
+    globalThis.fetch = async (url) => {
+      fetches.push(String(url));
+      return { ok: true, text: async () => "[]" };
+    };
+    try {
+      const chrome = makeChrome();
+      loadBackground(chrome);
+      const tabA = 421;
+      const tabB = 422;
+      for (let i = 0; i < 70; i++) {
+        await sniff(chrome, tabA, `https://cdn.example.net/subs/a${i}.json`, [
+          header("content-type", "application/json"),
+        ], 0, 3000 + i);
+      }
+      await sniff(chrome, tabB, "https://cdn.example.net/subs/b0.json", [
+        header("content-type", "application/json"),
+      ], 0, 4000);
+      // Detecting video in B drains B's queued config even though A flooded.
+      await sniff(chrome, tabB, "https://cdn.example.com/b/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 5000);
+      await tick();
+      await tick();
+      assert.equal(
+        fetches.filter((u) => u.includes("/subs/b0.json")).length,
+        1,
+        "tab B's queued config survives tab A's flood",
+      );
+      await sniff(chrome, tabA, "https://cdn.example.com/a/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 6000);
+      await tick();
+      await tick();
+      assert.equal(
+        fetches.filter((u) => u.includes("/subs/a")).length,
+        16,
+        "tab A keeps only its per-tab pending cap",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("track-list attempts are quota'd per tab so one tab cannot exhaust the global budget", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetches = [];
+    globalThis.fetch = async (url) => {
+      fetches.push(String(url));
+      return { ok: true, text: async () => "[]" };
+    };
+    try {
+      const chrome = makeChrome();
+      loadBackground(chrome);
+      const tabA = 424;
+      const tabB = 425;
+      const json = [header("content-type", "application/json")];
+      await sniff(chrome, tabA, "https://cdn.example.com/a/clip.mp4", [
+        header("content-type", "video/mp4"),
+      ], 0, 1000);
+      await sniff(chrome, tabB, "https://cdn.example.com/b/clip.mp4", [
+        header("content-type", "video/mp4"),
+      ], 0, 1000);
+      for (let i = 0; i < 70; i++) {
+        await sniff(chrome, tabA, `https://cdn.example.net/subs/a${i}.json`, json, 0, 3000 + i);
+      }
+      assert.equal(
+        fetches.filter((u) => u.includes("/subs/a")).length,
+        64,
+        "tab A is capped at its per-tab attempt quota",
+      );
+      await sniff(chrome, tabB, "https://cdn.example.net/subs/b0.json", json, 0, 9000);
+      assert.equal(
+        fetches.filter((u) => u.includes("/subs/b0.json")).length,
+        1,
+        "tab B still gets its attempt after tab A's flood",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a track-list queued across navigation is not fetched afterwards", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetches = [];
+    globalThis.fetch = async (url) => {
+      fetches.push(String(url));
+      return { ok: true, text: async () => "[]" };
+    };
+    try {
+      const chrome = makeChrome();
+      loadBackground(chrome);
+      const L = chrome._listeners;
+      const tabId = 426;
+      await L["tabs.onActivated"]({ tabId });
+      let releaseGate;
+      const gate = new Promise((resolve) => { releaseGate = resolve; });
+      let gated = true;
+      const originalGet = chrome.storage.session.get;
+      chrome.storage.session.get = async (...args) => {
+        if (gated) await gate;
+        return originalGet(...args);
+      };
+      try {
+        const sniffing = L["webRequest.onResponseStarted"]({
+          tabId,
+          frameId: 0,
+          url: "https://cdn.example.net/subs/gated.json",
+          statusCode: 200,
+          timeStamp: 1000,
+          responseHeaders: [{ name: "content-type", value: "application/json" }],
+        });
+        await tick();
+        await L["tabs.onUpdated"](tabId, { status: "loading" });
+        gated = false;
+        releaseGate();
+        await sniffing;
+      } finally {
+        chrome.storage.session.get = originalGet;
+      }
+      // Video detected on the new page drains whatever stayed queued.
+      await sniff(chrome, tabId, "https://cdn.example.com/new/master.m3u8", [
+        header("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 9000);
+      await tick();
+      await tick();
+      assert.equal(
+        fetches.filter((u) => u.includes("gated.json")).length,
+        0,
+        "the pre-navigation config is never fetched",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("track-list attempt cache fails closed at capacity instead of evicting", async () => {
     const originalFetch = globalThis.fetch;
     let trackFetches = 0;
