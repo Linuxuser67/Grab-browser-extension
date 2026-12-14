@@ -8640,19 +8640,23 @@ describe("caption sniffing", () => {
     try {
       const chrome = makeChrome();
       const bg = loadBackground(chrome);
-      const tabId = 416;
-      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
-        header("content-type", "video/mp4"),
-        header("content-length", "2048"),
-      ], 0, 2000);
-      for (let i = 0; i < 513; i++) {
-        await sniff(
-          chrome, tabId, `https://cdn.example.net/subs/t${i}.json`,
-          [header("content-type", "application/json")], 0, 3000 + i,
-        );
+      // Spread attempts across tabs so the global cap (not any per-tab
+      // quota) is what binds: 20 tabs x 26 attempts = 520 > 512.
+      for (let tab = 0; tab < 20; tab++) {
+        const tabId = 416 + tab;
+        await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+          header("content-type", "video/mp4"),
+          header("content-length", "2048"),
+        ], 0, 2000);
+        for (let i = 0; i < 26; i++) {
+          await sniff(
+            chrome, tabId, `https://cdn.example.net/subs/t${tab * 26 + i}.json`,
+            [header("content-type", "application/json")], 0, 3000 + tab * 26 + i,
+          );
+        }
       }
       assert.equal(trackFetches, 512, "attempts stop at capacity");
-      await sniff(chrome, tabId, "https://cdn.example.net/subs/t0.json", [
+      await sniff(chrome, 416, "https://cdn.example.net/subs/t0.json", [
         header("content-type", "application/json"),
       ], 0, 9000);
       assert.equal(trackFetches, 512, "the first attempted URL is not evicted into a re-fetch");
