@@ -171,6 +171,9 @@ function makeChrome(shared) {
   shared = shared || {};
   const listeners = {};
   const session = shared.session || (shared.session = new Map());
+  // Real sessions carry a start marker (runtime.onStartup/onInstalled);
+  // seed it so interception tests model current-session downloads.
+  if (!session.has("browserStartTime")) session.set("browserStartTime", Date.now());
   const downloads = shared.downloads || (shared.downloads = new Map());
   const syncSettings = shared.syncSettings || (shared.syncSettings = {});
   const localSettings = shared.localSettings || (shared.localSettings = {});
@@ -568,6 +571,7 @@ describe("size-wait interception", () => {
     id,
     url: "https://example.com/big.iso",
     fileSize: -1,
+    startTime: new Date().toISOString(),
   });
 
   beforeEach(() => {
@@ -686,6 +690,7 @@ describe("size-wait interception", () => {
   });
 
   test("a download with no session-start marker is left to the browser", async () => {
+    chrome._session.delete("browserStartTime");
     const item = {
       ...bigItem(41),
       fileSize: 200 * MiB,
@@ -1145,6 +1150,7 @@ describe("master interception toggle", () => {
     id,
     url: "https://example.com/file.zip",
     fileSize: 200 * MiB,
+    startTime: new Date().toISOString(),
   });
 
   const intercepted = (chrome, id) =>
@@ -1382,6 +1388,7 @@ describe("handoff tab separation (review fix 1)", () => {
       id: 31,
       url: "https://example.com/big.iso",
       fileSize: -1,
+      startTime: new Date().toISOString(),
     });
     const viaHttp = chrome._calls.some(
       ([name, url]) => name === "handoff" && url === "https://example.com/big.iso"
@@ -1910,6 +1917,7 @@ describe("size-wait deadline design (review fixes 2 and 3)", () => {
     url: "https://example.com/big.iso",
     fileSize: -1,
     state: "in_progress",
+    startTime: new Date().toISOString(),
   });
   const handedOff = (chrome) =>
     chrome._calls.some(([name]) => name === "handoff");
@@ -3924,6 +3932,7 @@ describe("HTTP handoff to Grab", () => {
       cookieStoreId: "firefox-default",
       fileSize: 10 * 1024 * 1024,
       incognito: false,
+      startTime: new Date().toISOString(),
     };
     chrome._downloads.set(96, { ...item, state: "in_progress" });
     await chrome._listeners["downloads.onCreated"](item);
@@ -3950,6 +3959,7 @@ describe("HTTP handoff to Grab", () => {
       cookieStoreId: "firefox-container-3",
       fileSize: 200 * 1024 * 1024,
       incognito: false,
+      startTime: new Date().toISOString(),
     };
     chrome._downloads.set(97, { ...item, state: "in_progress" });
     await chrome._listeners["downloads.onCreated"](item);

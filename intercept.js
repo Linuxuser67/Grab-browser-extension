@@ -325,26 +325,25 @@ chrome.downloads.onCreated.addListener(async (item) => {
   // unknown, not "new": an old download re-fired on wake must not have its
   // completed browser file removed. A download that woke this worker also
   // predates it, so the rare missing-marker case fails safe (browser keeps it).
-  if (item.startTime) {
-    const startedAt = new Date(item.startTime).getTime();
-    let { browserStartTime } = await chrome.storage.session.get(
-      "browserStartTime",
-    );
-    // Missing marker: unknown age. Skip only this download, but seed the
-    // marker so later downloads are not wedged for the whole session.
-    // Session storage is cleared on disable/reload, where neither
-    // onStartup nor onInstalled may fire again.
-    if (!Number.isFinite(browserStartTime)) {
-      try {
-        await chrome.storage.session.set({ browserStartTime: Date.now() });
-      } catch {
-        // Storage unavailable: still skip this download (fail-safe).
-      }
-      return;
+  // The same applies to a missing/unparseable startTime: unknown age must
+  // never fall through to interception.
+  const startedAt = item.startTime ? new Date(item.startTime).getTime() : NaN;
+  let { browserStartTime } = await chrome.storage.session.get(
+    "browserStartTime",
+  );
+  // Missing marker: unknown age. Skip only this download, but seed the
+  // marker so later downloads are not wedged for the whole session.
+  // Session storage is cleared on disable/reload, where neither
+  // onStartup nor onInstalled may fire again.
+  if (!Number.isFinite(browserStartTime)) {
+    try {
+      await chrome.storage.session.set({ browserStartTime: Date.now() });
+    } catch {
+      // Storage unavailable: still skip this download (fail-safe).
     }
-    const cutoff = browserStartTime - STARTUP_GRACE_MS;
-    if (Number.isFinite(startedAt) && startedAt < cutoff) return;
+    return;
   }
+  if (!Number.isFinite(startedAt) || startedAt < browserStartTime - STARTUP_GRACE_MS) return;
   // Extension installs/updates must never be intercepted.
   if (item.mime === "application/x-chrome-extension") return;
   if (isSkipped(item.url, settings.skipTypes, item.filename) || isSkipped(item.finalUrl, settings.skipTypes, item.filename)) return;
