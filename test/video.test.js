@@ -611,6 +611,58 @@ describe("classifyStream", () => {
     }
   });
 
+  test("a no-tab click does not send a stale snapshot the tab no longer detects", async () => {
+    const chrome = makeChrome();
+    loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => {
+        throw new Error("connection refused");
+      };
+      const L = chrome._listeners;
+      await L["tabs.onActivated"]({ tabId: 5 });
+      // Persisted menu snapshot only: tab 5 has no recorded finds, so the
+      // snapshot URL is stale and must not be sent.
+      chrome._session.set("menuTabId", 5);
+      chrome._session.set("menuUrls", ["https://a.example.com/v.mp4"]);
+      chrome._session.set("menuFrames", [0]);
+      await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: -1 });
+      assert.equal(
+        chrome._calls.some(([n]) => n === "tabs.update"),
+        false,
+        "stale snapshot URL is not sent or navigated to",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("turning detection off while a menu click is in flight cancels the send", async () => {
+    const chrome = makeChrome();
+    loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => {
+        throw new Error("connection refused");
+      };
+      const L = chrome._listeners;
+      await L["tabs.onActivated"]({ tabId: 5 });
+      chrome._session.set("menuTabId", 5);
+      chrome._session.set("menuUrls", ["https://a.example.com/v.mp4"]);
+      chrome._session.set("menuFrames", [0]);
+      const clicked = L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: -1 });
+      await L["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+      await clicked;
+      assert.equal(
+        chrome._calls.some(([n]) => n === "tabs.update"),
+        false,
+        "an opt-out during the click's awaits stops the send",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("the top frame's title follows the page; a subframe only fills a gap", async () => {
     const chrome = makeChrome();
     const bg2 = loadBackground(chrome);
