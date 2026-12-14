@@ -2897,6 +2897,115 @@ describe("detection wiring", () => {
     );
   });
 
+  test("navigation during a sniff's restore does not record it into the new page", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 5;
+    await L["tabs.onActivated"]({ tabId });
+    await L["webRequest.onResponseStarted"]({
+      tabId,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/first.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await tick();
+    // Hold session reads open so navigation lands while the second
+    // sniff is still restoring finds.
+    let releaseGate;
+    const gate = new Promise((resolve) => { releaseGate = resolve; });
+    let gated = true;
+    const originalGet = chrome.storage.session.get;
+    chrome.storage.session.get = async (...args) => {
+      if (gated) await gate;
+      return originalGet(...args);
+    };
+    try {
+      const sniffing = L["webRequest.onResponseStarted"]({
+        tabId,
+        frameId: 0,
+        url: "https://cdn.example.com/hls/second.m3u8",
+        statusCode: 200,
+        timeStamp: 2000,
+        responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+      });
+      await tick();
+      await L["tabs.onUpdated"](tabId, { status: "loading" });
+      gated = false;
+      releaseGate();
+      await sniffing;
+    } finally {
+      chrome.storage.session.get = originalGet;
+    }
+    const sniffed = bg._videoFinds.get(tabId)?.sniffedByFrame.get(0) || [];
+    assert.equal(
+      sniffed.some((url) => String(url).includes("second.m3u8")),
+      false,
+      "a sniff from before navigation is not recorded into the new page",
+    );
+  });
+
+  test("navigation during a caption sniff's restore does not record it into the new page", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 6;
+    await L["tabs.onActivated"]({ tabId });
+    await L["webRequest.onResponseStarted"]({
+      tabId,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/first.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await tick();
+    let releaseGate;
+    const gate = new Promise((resolve) => { releaseGate = resolve; });
+    let gated = true;
+    const originalGet = chrome.storage.session.get;
+    chrome.storage.session.get = async (...args) => {
+      if (gated) await gate;
+      return originalGet(...args);
+    };
+    try {
+      const sniffing = L["webRequest.onResponseStarted"]({
+        tabId,
+        frameId: 0,
+        url: "https://cdn.example.com/captions.second.vtt",
+        statusCode: 200,
+        timeStamp: 2000,
+        responseHeaders: [{ name: "content-type", value: "text/vtt" }],
+      });
+      await tick();
+      await L["tabs.onUpdated"](tabId, { status: "loading" });
+      gated = false;
+      releaseGate();
+      await sniffing;
+    } finally {
+      chrome.storage.session.get = originalGet;
+    }
+    assert.equal(
+      bg.captionCandidatesForFrame(tabId, 0).some((c) => c.url.includes("captions.second.vtt")),
+      false,
+      "a caption from before navigation is not recorded into the new page",
+    );
+  });
+
+  test("navigation keeps the unverified-listener warning for the tab", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    await L["tabs.onActivated"]({ tabId: 5 });
+    bg._warnedTabs.add(5);
+    await L["tabs.onUpdated"](5, { status: "loading" });
+    assert.equal(bg._warnedTabs.has(5), true, "navigation alone does not reset the warned flag");
+    await L["tabs.onRemoved"](5);
+    assert.equal(bg._warnedTabs.has(5), false, "tab removal still resets it");
+  });
+
   test("menu refresh does not overwrite a warned tab badge with the count", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
