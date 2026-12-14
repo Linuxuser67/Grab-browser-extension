@@ -613,16 +613,16 @@ describe("classifyStream", () => {
 
   test("a no-tab click does not send a stale snapshot the tab no longer detects", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const originalFetch = globalThis.fetch;
     try {
       globalThis.fetch = async () => {
         throw new Error("connection refused");
       };
       const L = chrome._listeners;
-      await L["tabs.onActivated"]({ tabId: 5 });
-      // Persisted menu snapshot only: tab 5 has no recorded finds, so the
-      // snapshot URL is stale and must not be sent.
+      // Fresh worker: active tab set, menu snapshot only in session
+      // storage, and no finds recorded for the tab (stale snapshot).
+      bg._setVideoMenuContext(5);
       chrome._session.set("menuTabId", 5);
       chrome._session.set("menuUrls", ["https://a.example.com/v.mp4"]);
       chrome._session.set("menuFrames", [0]);
@@ -639,14 +639,14 @@ describe("classifyStream", () => {
 
   test("turning detection off while a menu click is in flight cancels the send", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const originalFetch = globalThis.fetch;
     try {
       globalThis.fetch = async () => {
         throw new Error("connection refused");
       };
       const L = chrome._listeners;
-      await L["tabs.onActivated"]({ tabId: 5 });
+      bg._setVideoMenuContext(5);
       chrome._session.set("menuTabId", 5);
       chrome._session.set("menuUrls", ["https://a.example.com/v.mp4"]);
       chrome._session.set("menuFrames", [0]);
