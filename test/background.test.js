@@ -1210,6 +1210,41 @@ describe("master interception toggle", () => {
     assert.equal(intercepted(chrome, 9), true);
   });
 
+  test("onCreated leaves a download with no startTime to the browser", async () => {
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    const bg = loadBackground(chrome);
+    void bg;
+    chrome._session.set("browserStartTime", Date.now());
+    const noStart = {
+      ...item(9),
+      url: "https://example.com/file.zip",
+      fileSize: 100,
+    };
+    await chrome._listeners["downloads.onCreated"](noStart);
+    assert.equal(intercepted(chrome, 9), false);
+  });
+
+  test("onCreated leaves a download with an unparseable startTime to the browser", async () => {
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    const bg = loadBackground(chrome);
+    void bg;
+    chrome._session.set("browserStartTime", Date.now());
+    const badStart = {
+      ...item(9),
+      url: "https://example.com/file.zip",
+      fileSize: 100,
+      startTime: "not-a-date",
+    };
+    await chrome._listeners["downloads.onCreated"](badStart);
+    assert.equal(intercepted(chrome, 9), false);
+  });
+
   test("automatic interception skips cookie permission and reads when forwarding is off", async () => {
     const chrome = makeChrome({
       localSettings: { ...pairedLocal(), forwardCookies: false },
