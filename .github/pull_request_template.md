@@ -25,7 +25,7 @@ Rules exception: <type> — <reason>
      when actually done. Where an item truly cannot apply, tick it
      and say N/A + why in the Evidence line. -->
 
-- [ ] Writing: followed repo JS style (`node --check` clean, no new dependencies or manifest permissions without justification in What, no secrets in logs/URLs/page-accessible storage, errors carry context)
+- [ ] Writing: followed repo JS style (`node --check` clean, no new dependencies or manifest permissions without justification in What, no secrets in logs/URLs/page-accessible storage, errors carry context); extension-architecture changes follow browser-extension-builder and nontrivial JS follows javascript-pro
 - [ ] Review before pushing: self-reviewed per code-review-and-quality (correctness, readability, architecture, security, performance), with the security lens on trust-boundary changes (page MAIN-world input untrusted, pairing-secret lifecycle); findings fixed or listed in Evidence
 - [ ] Testing (TDD): tests committed first (`test/*.test.js`) and observed failing by name before the fix (`node --test` locally and/or in CI)
 - [ ] CI green on the final tip: syntax check, firefox-manifest sync, web-ext lint, sentrux, Grab fixture diff, `npm test`, and this pr-rules gate all pass

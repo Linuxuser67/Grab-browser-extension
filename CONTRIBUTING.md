@@ -28,6 +28,11 @@ and fails the PR while a section is missing or a box is unticked.
   `test/*.test.js` committed before the fix and observed failing by name
   (`node --test` locally and/or in CI). Existing test files follow the
   jsdom/vm harness already in use — extend those, don't add a new framework.
+- **Use the extension/JS skills.** Extension-architecture changes
+  (manifest, content scripts, MAIN/isolated worlds, messaging, storage,
+  permissions, workers) follow the `browser-extension-builder` skill;
+  nontrivial JavaScript follows `javascript-pro` (async/await error
+  handling, sender/shape validation, no unhandled rejections).
 - **Review before pushing.** Self-review for correctness, readability,
   architecture, security, and performance. Changes touching trust
   boundaries (page MAIN-world messages, pairing secret handling, handoff
