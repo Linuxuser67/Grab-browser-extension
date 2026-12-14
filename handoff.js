@@ -849,13 +849,10 @@ async function postToGrab(url, ctx = {}) {
   let cookies = [];
   let verifiedChallenge = "";
   if (!secret) {
-    try {
-      // Any HTTP response proves a listener is present. Unlike verifyGrab,
-      // this is only a liveness check: no credentials are sent in unpaired mode.
-      await assertGrabListening(ctx);
-    } catch {
-      return ctx.helloRedirected ? STATUS_UNVERIFIED : 0;
-    }
+    // No pairing, no HTTP post: any local process answering on Grab's
+    // port would receive the URL unverified. Return 0 so callers reach
+    // the grab:// fallback, which carries only the URL.
+    return 0;
   } else {
     let verification;
     try {
@@ -930,11 +927,7 @@ async function postToGrab(url, ctx = {}) {
     // rotated while the body was built must not send a jar the user just
     // withdrew: pairing change aborts (the signature is under the old
     // secret); the others rebuild and re-sign the URL-only body.
-    if (
-      sentCookieCount > 0 &&
-      secret &&
-      (await getPairingCode()) !== secret
-    ) {
+    if (secret && (await getPairingCode()) !== secret) {
       return STATUS_UNVERIFIED;
     }
     if (
@@ -1280,6 +1273,17 @@ async function flagUnverifiedListenerOnce(tabId) {
 }
 
 
+/// Verified pairing ends the unpaired epoch: allow the next unpaired
+/// listener to warn again instead of suppressing it forever.
+async function resetUnverifiedListenerWarned() {
+  unverifiedListenerWarned = false;
+  try {
+    await chrome.storage.session.remove(UNVERIFIED_LISTENER_WARNED_KEY);
+  } catch {
+    // In-memory reset still applies for this worker's lifetime.
+  }
+}
+
 /// Clear only warnings whose underlying cause has just been resolved.
 if (chrome.storage && chrome.storage.onChanged &&
     typeof chrome.storage.onChanged.addListener === "function") {
@@ -1293,6 +1297,7 @@ if (chrome.storage && chrome.storage.onChanged &&
         // Grab. Clear only after the listener proves this exact saved code.
         if (!(await verifyGrab(code))) return;
         if (await getPairingCode() !== code) return;
+        await resetUnverifiedListenerWarned();
         await clearGlobalWarning(globalWarningRevision, "pairing");
       } catch {
         // A failed or unavailable listener does not resolve the warning.
@@ -1389,6 +1394,7 @@ async function explicitSend(url, {
     } else {
       // Success: clear any earlier warning.
       try {
+        await resetUnverifiedListenerWarned();
         await chrome.action.setBadgeText({ ...tabArg, text: "" });
         await chrome.action.setTitle({ ...tabArg, title: "" });
         if (tabScope(tabId)) warnedTabs.delete(tabId);

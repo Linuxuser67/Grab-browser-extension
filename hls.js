@@ -110,7 +110,16 @@ function createHlsInspectionInspectorForBatch() {
 
     const pending = verificationPromise;
     try {
-      return await pending;
+      const secret = await pending;
+      // Rotation landing during verification revokes the candidate:
+      // never hand it out (or keep it cached) after the await.
+      if (secret && (await getPairingCode()) !== secret) {
+        verifiedSecret = null;
+        verifiedAt = 0;
+        verificationAttempted = false;
+        return null;
+      }
+      return secret;
     } finally {
       if (verificationPromise === pending) verificationPromise = null;
     }
@@ -154,6 +163,14 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
       return null;
     }
     if (!secret) return null;
+    // Batch callers share a cached proof: re-prove identity and pairing
+    // right before signing so a rotation since the proof cannot sign.
+    try {
+      if (!(await verifyGrab(secret))) return null;
+      if ((await getPairingCode()) !== secret) return null;
+    } catch {
+      return null;
+    }
 
     // Create the timestamp, nonce, signature and deadline only after the
     // slot and a sufficiently recent listener proof are both available.
@@ -523,8 +540,11 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
   // performance.now() is monotonic, so wall-clock adjustments cannot extend
   // a cached classification beyond its fixed TTL.
   const now = performance.now();
+  // Entries are pairing-scoped: unpairing/rotation must not serve a
+  // classification produced under the previous pairing code.
+  const pairingCode = await getPairingCode();
   const cached = hlsPublicInspectionCache.get(value);
-  if (cached && cached.expiresAt > now) {
+  if (cached && cached.expiresAt > now && cached.pairingCode === pairingCode) {
     // Refresh LRU order without extending the fixed TTL.
     hlsPublicInspectionCache.delete(value);
     hlsPublicInspectionCache.set(value, cached);
@@ -546,6 +566,7 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
     }
     hlsPublicInspectionCache.set(value, {
       expiresAt: performance.now() + HLS_PUBLIC_INSPECTION_CACHE_TTL_MS,
+      pairingCode,
       result,
     });
     while (hlsPublicInspectionCache.size > HLS_PUBLIC_INSPECTION_CACHE_MAX_ENTRIES) {
