@@ -8516,8 +8516,8 @@ describe("caption sniffing", () => {
       await sniff(chrome, tabB, "https://cdn.example.com/b/master.m3u8", [
         header("content-type", "application/vnd.apple.mpegurl"),
       ], 0, 5000);
-      await tick();
-      await tick();
+      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 30));
       assert.equal(
         fetches.filter((u) => u.includes("/subs/b0.json")).length,
         1,
@@ -8526,8 +8526,8 @@ describe("caption sniffing", () => {
       await sniff(chrome, tabA, "https://cdn.example.com/a/master.m3u8", [
         header("content-type", "application/vnd.apple.mpegurl"),
       ], 0, 6000);
-      await tick();
-      await tick();
+      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 30));
       assert.equal(
         fetches.filter((u) => u.includes("/subs/a")).length,
         16,
@@ -8606,7 +8606,7 @@ describe("caption sniffing", () => {
           timeStamp: 1000,
           responseHeaders: [{ name: "content-type", value: "application/json" }],
         });
-        await tick();
+        await new Promise((r) => setTimeout(r, 30));
         await L["tabs.onUpdated"](tabId, { status: "loading" });
         gated = false;
         releaseGate();
@@ -8618,8 +8618,8 @@ describe("caption sniffing", () => {
       await sniff(chrome, tabId, "https://cdn.example.com/new/master.m3u8", [
         header("content-type", "application/vnd.apple.mpegurl"),
       ], 0, 9000);
-      await tick();
-      await tick();
+      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 30));
       assert.equal(
         fetches.filter((u) => u.includes("gated.json")).length,
         0,
