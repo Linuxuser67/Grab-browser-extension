@@ -141,6 +141,46 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("window disable messages do not disable the page sniffer", async () => {
+    const response = new Response("#EXTM3U\n", {
+      status: 200,
+      headers: { "content-type": "text/plain" },
+    });
+    const originalFetch = async () => response;
+    const page = createPage(originalFetch);
+    assert.equal(installPageSniffer(page), true);
+    assert.notStrictEqual(page.fetch, originalFetch);
+    page.postMessage({ channel: CHANNEL, type: "disable" });
+    assert.notStrictEqual(
+      page.fetch,
+      originalFetch,
+      "window control messages are ignored; control arrives over the bridge port",
+    );
+  });
+
+  test("candidates travel over the bridge port, not window messages", async () => {
+    const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    });
+    const page = createPage(async () => response);
+    const windowCandidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        windowCandidates.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    const portMessages = [];
+    page.__grabSnifferPortReady({ postMessage: (m) => portMessages.push(m) });
+    await page.fetch("https://cdn.example.com/api/opaque?token=abc");
+    await flushTasks();
+    assert.equal(portMessages.length, 1);
+    assert.equal(portMessages[0].url, "https://cdn.example.com/api/opaque?token=abc");
+    assert.equal(portMessages[0].kind, "hls");
+    assert.deepEqual(windowCandidates, []);
+  });
+
   test("disable restores original fetch and XHR methods", () => {
     const response = new Response("#EXTM3U\\n", {
       status: 200,
@@ -502,6 +542,28 @@ describe("page response observation", () => {
 });
 
 describe("isolated response-sniffer bridge", () => {
+  test("window candidate messages are not forwarded to the worker", () => {
+    const page = createPage();
+    const sent = [];
+    const extension = {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage(message) {
+          sent.push(message);
+          return Promise.resolve();
+        },
+      },
+    };
+    new Function("window", "chrome", BRIDGE_SOURCE)(page, extension);
+    page.postMessage({
+      channel: CHANNEL,
+      type: "candidate",
+      url: "https://cdn.example.com/api/opaque?token=abc",
+      kind: "dash",
+    });
+    assert.deepEqual(sent, [], "candidates arrive over the bridge port only");
+  });
+
   test("forwards only HTTP(S) URL and approved hint metadata", () => {
     const page = createPage();
     const sent = [];

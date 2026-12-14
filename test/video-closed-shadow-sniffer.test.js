@@ -640,6 +640,56 @@ describe("closed Shadow DOM observer", () => {
     );
   });
 
+  test("a port transfer with the wrong secret is rejected", async () => {
+    const { document, createWorld } = createWorldPair();
+    const pageWorld = createWorld();
+    const isolatedWorld = createWorld();
+    const reports = [];
+
+    // Forged readiness hint (residual), but the attacker does not echo
+    // the handshake secret: the transfer must be rejected regardless.
+    document.documentElement.setAttribute("data-grab-closed-shadow-ready", "1");
+    pageWorld.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request") return;
+      const channel = new pageWorld.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/forged.mp4",
+            blob: false,
+            elementId: 900_000_001,
+          }],
+        });
+      });
+      pageWorld.postMessage(
+        {
+          channel: CHANNEL,
+          type: "closed-shadow-port",
+          requestId: event.data.requestId,
+          secret: "0".repeat(32),
+        },
+        "*",
+        [channel.port2],
+      );
+    });
+
+    const bridge = installClosedShadowVideoBridge(isolatedWorld, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(reports, [], "wrong-secret transfers are never published");
+  });
+
   test("a synthetic port-transfer event cannot replace the MAIN-world channel", async () => {
     const page = createPage();
     const reports = [];
