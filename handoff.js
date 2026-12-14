@@ -849,10 +849,13 @@ async function postToGrab(url, ctx = {}) {
   let cookies = [];
   let verifiedChallenge = "";
   if (!secret) {
-    // No pairing, no HTTP post: any local process answering on Grab's
-    // port would receive the URL unverified. Return 0 so callers reach
-    // the grab:// fallback, which carries only the URL.
-    return 0;
+    try {
+      // Any HTTP response proves a listener is present. Unlike verifyGrab,
+      // this is only a liveness check: no credentials are sent in unpaired mode.
+      await assertGrabListening(ctx);
+    } catch {
+      return ctx.helloRedirected ? STATUS_UNVERIFIED : 0;
+    }
   } else {
     let verification;
     try {

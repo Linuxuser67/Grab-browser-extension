@@ -81,9 +81,14 @@ function createHlsInspectionInspectorForBatch() {
       now >= verifiedAt &&
       now - verifiedAt < HLS_INSPECTION_HANDSHAKE_MAX_AGE_MS
     ) {
-      // A cached proof must not outlive an unpair/rotation: re-read the
-      // stored code and reuse the secret only while it still matches.
-      if (verifiedSecret && (await getPairingCode()) === verifiedSecret) {
+      // A cached proof must not outlive an unpair/rotation or a listener
+      // swap: re-read the stored code and re-verify the listener, reusing
+      // the secret only while both still match.
+      if (
+        verifiedSecret &&
+        (await getPairingCode()) === verifiedSecret &&
+        (await verifyGrab(verifiedSecret))
+      ) {
         return verifiedSecret;
       }
       verifiedSecret = null;
@@ -163,10 +168,11 @@ async function inspectHlsPlaylistWithGrab(value, verifiedSecret = null) {
       return null;
     }
     if (!secret) return null;
-    // Batch callers share a cached proof: re-prove identity and pairing
-    // right before signing so a rotation since the proof cannot sign.
+    // Re-read the pairing code right before signing: a rotation since
+    // the secret was obtained must not sign under the revoked code.
+    // (Listener re-verification lives in getFreshVerifiedSecret's
+    // cache-hit path; fresh proofs were verified moments ago.)
     try {
-      if (!(await verifyGrab(secret))) return null;
       if ((await getPairingCode()) !== secret) return null;
     } catch {
       return null;

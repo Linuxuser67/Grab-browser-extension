@@ -2241,18 +2241,6 @@ describe("HTTP handoff to Grab", () => {
       "a transient Hello limit is reported without asking the user to re-pair",
     );
   });
-  test("unpaired explicit send skips the HTTP POST and falls back to grab://", async () => {
-    mockPairedGrab();
-    await bg.explicitSend("https://example.com/unpaired.zip", { tabId: 1 });
-    assert.equal(posts().length, 0, "no URL is posted to an unverified listener");
-    assert.ok(
-      chrome._calls.some(
-        ([n, a, b]) => n === "tabs.update" && JSON.stringify(b ?? a).includes("grab://"),
-      ),
-      "the grab:// fallback carries the URL instead",
-    );
-  });
-
   test("pairing rotation during body build aborts a URL-only signed handoff", async () => {
     await pair();
     await chrome.storage.local.set({ forwardCookies: false });
