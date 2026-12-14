@@ -156,6 +156,11 @@ function makeChrome(shared) {
         },
         get: async (key) => {
           if (key === null) return Object.fromEntries(session.entries());
+          if (Array.isArray(key)) {
+            return Object.fromEntries(
+              key.filter((item) => session.has(item)).map((item) => [item, session.get(item)]),
+            );
+          }
           const v = session.get(key);
           return v === undefined ? {} : { [key]: v };
         },
