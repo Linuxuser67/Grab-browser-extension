@@ -7810,6 +7810,64 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 0, "page access revoked: stays unregistered");
   });
 
+  test("sync does not register when scripting is revoked but webRequest remains", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    state.scripting = false;
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 0, "revoked scripting permission: nothing registered");
+  });
+
+  test("startup does not resurrect detection when scripting was revoked", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    state.scripting = false;
+    const bg = loadBackground(chrome);
+    await tick(50);
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 771,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/master.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    const finds = bg._videoFinds.get(771);
+    assert.equal(
+      finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
+      0,
+      "revoked scripting permission: nothing is detected at startup",
+    );
+  });
+
+  test("a settings change does not resurrect detection without scripting", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    state.scripting = false;
+    const bg = loadBackground(chrome);
+    await tick(50);
+    await chrome._listeners["storage.onChanged"](
+      { detectVideos: { newValue: true } },
+      "sync",
+    );
+    await tick(30);
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 772,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/master.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    const finds = bg._videoFinds.get(772);
+    assert.equal(
+      finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
+      0,
+      "settings change without scripting permission: nothing is detected",
+    );
+  });
+
   test("cookie-only page access does not enable video detection", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, false);
