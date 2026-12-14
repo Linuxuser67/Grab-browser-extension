@@ -182,6 +182,23 @@ function makeChrome(shared) {
 
   const capture = (name) => ({
     addListener: (fn) => {
+      if (name === "downloads.onCreated") {
+        // Real DownloadItems always carry startTime; fixtures that omit it
+        // model a current-session download. Gate tests opt out explicitly
+        // with _omitStartTime to model the missing-field case.
+        listeners[name] = (item) => {
+          if (
+            item &&
+            typeof item === "object" &&
+            item.startTime === undefined &&
+            !item._omitStartTime
+          ) {
+            item.startTime = new Date().toISOString();
+          }
+          return fn(item);
+        };
+        return;
+      }
       if (
         name !== "storage.onChanged" &&
         name !== "permissions.onAdded" &&
@@ -1228,7 +1245,9 @@ describe("master interception toggle", () => {
       ...item(9),
       url: "https://example.com/file.zip",
       fileSize: 100,
+      _omitStartTime: true,
     };
+    delete noStart.startTime;
     await chrome._listeners["downloads.onCreated"](noStart);
     assert.equal(intercepted(chrome, 9), false);
   });
