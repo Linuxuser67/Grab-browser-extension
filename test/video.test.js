@@ -7435,6 +7435,16 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("multiple trailing dots do not bypass private/loopback classification", () => {
+    const bg = loadBackground(makeChrome());
+    assert.equal(bg.isLoopbackOrLinkLocalHost("localhost.."), true);
+    assert.equal(bg.isLoopbackOrLinkLocalHost("localhost..."), true);
+    assert.equal(bg.isLoopbackOrLinkLocalHost("127.0.0.1.."), true);
+    assert.equal(bg.isLoopbackOrLinkLocalHost("example.com.."), false);
+    assert.equal(bg.isHlsPlaylistFetchAllowed("http://192.168.1.5../master.m3u8"), false);
+    assert.equal(bg.isHlsPlaylistFetchAllowed("http://example.com../master.m3u8"), true);
+  });
+
   test("IPv6 FE private/link-local host range boundaries stay exact", () => {
     const bg = loadBackground(makeChrome());
     for (const suffix of ["80", "bf", "c0", "ff"]) {
