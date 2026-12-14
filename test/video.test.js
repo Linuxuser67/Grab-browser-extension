@@ -3049,7 +3049,7 @@ describe("detection wiring", () => {
     const bg = loadBackground(chrome);
     const L = chrome._listeners;
 
-    await L["tabs.onUpdated"](5, { status: "loading" });
+    await L["tabs.onRemoved"](5);
     for (const release of resolvers) release();
     await tick();
     await tick();
