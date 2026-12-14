@@ -86,6 +86,7 @@
 
     let active = true;
     let bridgeReady = false;
+    let snifferPort = null;
     let activeBodyReads = 0;
     const activeReaders = new Set();
     const pending = [];
@@ -103,31 +104,24 @@
       }
 
       const candidate = { channel: CHANNEL, type: "candidate", url, kind };
-      if (bridgeReady) {
-        target.postMessage(candidate, "*");
-      } else if (pending.length < MAX_PENDING_CANDIDATES) {
+      let sent = false;
+      if (snifferPort) {
+        try {
+          snifferPort.postMessage(candidate);
+          sent = true;
+        } catch {}
+      }
+      if (!sent && pending.length < MAX_PENDING_CANDIDATES) {
         pending.push(candidate);
       }
     }
 
-    target.addEventListener("message", (event) => {
-      if (event.source !== target || !event.data || event.data.channel !== CHANNEL) return;
-      if (event.data.type === "enable") {
-        if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
-        active = true;
-        if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
-        if (wrappedOpen && prototype.open === originalOpen) prototype.open = wrappedOpen;
-        if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
-        bridgeReady = false;
-        attempts = 0;
-        if (handshakeTimer === null) handshakeTimer = setInterval(ping, 50);
-        ping();
-        return;
-      }
-      if (event.data.type === "disable") {
+    // Control arrives only over the bridge port (forwarded by the
+    // closed-shadow sniffer); window messages are forgeable by page
+    // scripts and are ignored.
+    target.__grabSnifferControl = (type) => {
+      if (type === "disable") {
         active = false;
-        if (handshakeTimer !== null) clearInterval(handshakeTimer);
-        handshakeTimer = null;
         for (const reader of activeReaders) {
           const cancelled = reader.cancel();
           if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -138,10 +132,26 @@
         if (wrappedSend && prototype.send === wrappedSend) prototype.send = originalSend;
         return;
       }
-      if (event.data.type !== "ready") return;
+      if (type !== "enable") return;
+      if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
+      active = true;
+      if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
+      if (wrappedOpen && prototype.open === originalOpen) prototype.open = wrappedOpen;
+      if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
+      if (snifferPort) {
+        while (pending.length > 0) {
+          try { snifferPort.postMessage(pending.shift()); } catch { break; }
+        }
+      }
+    };
+    target.__grabSnifferPortReady = (port) => {
+      snifferPort = port;
       bridgeReady = true;
-      while (pending.length > 0) target.postMessage(pending.shift(), "*");
-    });
+      while (pending.length > 0) {
+        try { port.postMessage(pending.shift()); } catch { break; }
+      }
+    };
+    if (target.__grabSnifferPort) target.__grabSnifferPortReady(target.__grabSnifferPort);
 
     function inspectText(url, contentType, value) {
       if (!genericContentType(contentType)) return;
@@ -321,20 +331,8 @@
       }
     }
 
-    // The bridge can be installed before or after this MAIN-world script.
-    let attempts = 0;
-    let handshakeTimer = null;
-    const ping = () => {
-      if (!active || bridgeReady || attempts >= 40) {
-        if (handshakeTimer !== null) clearInterval(handshakeTimer);
-        handshakeTimer = null;
-        return;
-      }
-      attempts += 1;
-      target.postMessage({ channel: CHANNEL, type: "ping" }, "*");
-    };
-    handshakeTimer = setInterval(ping, 50);
-    ping();
+    // Bridge discovery is port-driven now (see __grabSnifferPortReady);
+    // candidates queued before the port connects flush on arrival.
     return true;
   }
 
@@ -850,7 +848,7 @@
     let pendingClosedShadowPort = null;
     let pendingClosedShadowPortTimer = null;
 
-    function canConnectClosedShadowPort(requestId) {
+    function canConnectClosedShadowPort(requestId, secret) {
       return Boolean(
         active &&
         !closedShadowPort &&
@@ -859,12 +857,14 @@
         typeof nativeSetTimeout === "function" &&
         typeof nativeClearTimeout === "function" &&
         typeof requestId === "string" &&
-        /^[0-9a-f]{32}$/.test(requestId)
+        /^[0-9a-f]{32}$/.test(requestId) &&
+        typeof secret === "string" &&
+        /^[0-9a-f]{32}$/.test(secret)
       );
     }
 
-    function connectClosedShadowPort(requestId) {
-      if (!canConnectClosedShadowPort(requestId)) return;
+    function connectClosedShadowPort(requestId, secret) {
+      if (!canConnectClosedShadowPort(requestId, secret)) return;
       let channel = null;
       let port = null;
       try {
@@ -884,12 +884,26 @@
             pendingClosedShadowPortTimer = null;
             pendingClosedShadowPort = null;
             closedShadowPort = port;
-          } else if (
-            closedShadowPort === port &&
-            message &&
-            message.type === "snapshot-request"
-          ) {
-            reportSnapshot(true);
+            target.__grabSnifferPort = port;
+            if (typeof target.__grabSnifferPortReady === "function") {
+              try { target.__grabSnifferPortReady(port); } catch {}
+            }
+          } else if (closedShadowPort === port && message) {
+            if (message.type === "snapshot-request") {
+              reportSnapshot(true);
+            } else if (message.type === "enable") {
+              active = true;
+              start();
+              if (typeof target.__grabSnifferControl === "function") {
+                try { target.__grabSnifferControl("enable"); } catch {}
+              }
+            } else if (message.type === "disable") {
+              active = false;
+              stop();
+              if (typeof target.__grabSnifferControl === "function") {
+                try { target.__grabSnifferControl("disable"); } catch {}
+              }
+            }
           }
         }]);
         if (typeof nativePortStart === "function") {
@@ -906,6 +920,7 @@
           channel: CHANNEL,
           type: "closed-shadow-port",
           requestId,
+          secret,
         }, "*", [channel.port2]]);
       } catch {
         if (pendingClosedShadowPortTimer !== null) {
@@ -924,30 +939,19 @@
         !event.data ||
         event.data.channel !== CHANNEL ||
         event.data.type !== "closed-shadow-connect-request" ||
-        !canConnectClosedShadowPort(event.data.requestId)
+        !canConnectClosedShadowPort(event.data.requestId, event.data.secret)
       ) return;
       // Only suppress a valid handoff request when it can create the private
       // channel; unrelated page messages must retain their normal listeners.
       if (typeof event.stopImmediatePropagation === "function") {
         event.stopImmediatePropagation();
       }
-      connectClosedShadowPort(event.data.requestId);
+      connectClosedShadowPort(event.data.requestId, event.data.secret);
     }
 
     target.addEventListener("message", onClosedShadowConnectRequest, true);
-    target.addEventListener("message", (event) => {
-      if (event.isTrusted !== true || event.source !== target || !event.data ||
-          event.data.channel !== CHANNEL) return;
-      if (event.data.type === "closed-shadow-snapshot-request") {
-        reportSnapshot(true);
-      } else if (event.data.type === "disable") {
-        active = false;
-        stop();
-      } else if (event.data.type === "enable") {
-        active = true;
-        start();
-      }
-    });
+    // Snapshot/control requests arrive over the port only; window
+    // messages are forgeable by page scripts and are ignored.
 
     start();
     return true;
