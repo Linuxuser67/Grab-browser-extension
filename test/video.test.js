@@ -8395,6 +8395,70 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("a non-200 caption response is not recorded", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 402;
+    await sniff(
+      chrome,
+      tabId,
+      "https://cdn.example.com/captions.en.vtt",
+      [header("content-type", "text/vtt")],
+      0,
+      1234,
+      404,
+    );
+    assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+  });
+
+  test("a non-200 media response is not stored as a detected stream", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 403;
+    await sniff(
+      chrome,
+      tabId,
+      "https://cdn.example.com/v/clip.mp4",
+      [header("content-type", "video/mp4")],
+      0,
+      1234,
+      404,
+    );
+    const finds = bg._videoFinds.get(tabId);
+    assert.equal(
+      finds ? finds.sniffedByFrame.has(0) : false,
+      false,
+      "an error response must not become a detected stream",
+    );
+  });
+
+  test("a non-200 track-list JSON response neither fetches nor queues captions", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetches = 0;
+    globalThis.fetch = async () => {
+      fetches += 1;
+      return { ok: true, text: async () => "[]" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 404;
+      await sniff(
+        chrome,
+        tabId,
+        "https://cdn.example.net/subs/token.json",
+        [header("content-type", "application/json")],
+        0,
+        1234,
+        500,
+      );
+      assert.equal(fetches, 0, "an error response must not trigger a track-list re-fetch");
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("a track-list JSON response records its caption tracks for the frame", async () => {
     const originalFetch = globalThis.fetch;
     const tracksUrl = "https://cdn.example.net/subs/token.json";
