@@ -5236,6 +5236,7 @@ describe("interception across worker restarts and fast downloads", () => {
     });
     loadBackground(chrome);
     // No runtime.onStartup in this session: the marker is unknown.
+    chrome._session.delete("browserStartTime");
     const fresh = {
       id: 7,
       url: "https://example.com/fresh.iso",
