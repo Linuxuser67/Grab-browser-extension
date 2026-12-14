@@ -313,7 +313,11 @@ function makeChrome(shared) {
       openOptionsPage: async () => calls.push(["runtime.openOptionsPage"]),
     },
     permissions: {
+      // A detection-enabled install has both optional permissions granted;
+      // opt-out tests replace this mock wholesale.
+      contains: async () => true,
       onAdded: capture("permissions.onAdded"),
+      onRemoved: capture("permissions.onRemoved"),
     },
     action: {
       onClicked: capture("action.onClicked"),

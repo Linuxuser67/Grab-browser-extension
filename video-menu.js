@@ -1987,7 +1987,10 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     }
   }
   if (changes.detectVideos) {
-    videoUi.detectVideosOn = changes.detectVideos.newValue !== false;
+    videoUi.detectVideosOn =
+      changes.detectVideos.newValue !== false &&
+      (await hasVideoAccess()) &&
+      (await hasVideoScripting());
     if (!videoUi.detectVideosOn) clearAllVideoUi();
     syncVideoScript();
   }

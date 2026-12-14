@@ -109,6 +109,13 @@ function makeChrome(shared) {
         return item ? [item] : [];
       },
     },
+    permissions: {
+      // A detection-enabled install has both optional permissions granted;
+      // opt-out tests replace this mock wholesale.
+      contains: async () => true,
+      onAdded: capture("permissions.onAdded"),
+      onRemoved: capture("permissions.onRemoved"),
+    },
     tabs: {
       update: (a, b) => calls.push(["tabs.update", b !== undefined ? b : a, b !== undefined ? a : undefined]),
       create: async (props) => {

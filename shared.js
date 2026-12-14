@@ -280,6 +280,17 @@ async function hasVideoAccess() {
   }
 }
 
+/// True when the optional scripting permission (dynamic content-script
+/// registration) is granted. The worker loads shared.js, unlike
+/// settings.js where the options page keeps its own copy.
+async function hasVideoScripting() {
+  try {
+    return await chrome.permissions.contains({ permissions: ["scripting"] });
+  } catch {
+    return false;
+  }
+}
+
 /// Cookie access is a tri-state result. Older browsers without the
 /// Permissions API report unknown; handoff may still let cookies.getAll decide,
 /// while Options displays the permission state as unavailable.
@@ -305,5 +316,5 @@ function cookiePermissionAllowsRead(status) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, normalizedHost, isPrivateNetworkHost, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasVideoScripting, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, normalizedHost, isPrivateNetworkHost, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
 }

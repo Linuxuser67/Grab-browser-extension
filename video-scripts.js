@@ -125,7 +125,10 @@ function cloneVideoScriptDefinition(definition) {
 /// to drop the scripting permission know cleanup actually settled.
 async function syncVideoScriptNow() {
   const settings = await getSettings();
-  const wanted = settings.detectVideos !== false && (await hasVideoAccess());
+  const wanted =
+    settings.detectVideos !== false &&
+    (await hasVideoAccess()) &&
+    (await hasVideoScripting());
   const scripting = chrome.scripting;
   if (!scripting ||
       typeof scripting.getRegisteredContentScripts !== "function" ||
