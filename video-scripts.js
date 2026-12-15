@@ -245,11 +245,12 @@ if (chrome.permissions && chrome.permissions.onRemoved) {
     const origins = (removed && removed.origins) || [];
     if (
       permissions.includes("webRequest") ||
-      permissions.includes("scripting") ||
       origins.some((origin) => SHARED_PAGE_ORIGINS.includes(origin))
     ) {
-      // Detection can no longer run: fail closed until settings re-enable
-      // it, instead of trusting the stale in-memory flag.
+      // WebRequest detection can no longer run: fail closed until settings
+      // re-enable it, instead of trusting the stale in-memory flag.
+      // Scripting removal alone only unregisters the page detectors
+      // (syncVideoScript below); webRequest sniffing does not need it.
       videoUi.detectVideosOn = false;
     }
     syncVideoScript();

@@ -2013,9 +2013,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   }
   if (changes.detectVideos) {
     videoUi.detectVideosOn =
-      changes.detectVideos.newValue !== false &&
-      (await hasVideoAccess()) &&
-      (await hasVideoScripting());
+      changes.detectVideos.newValue !== false && (await hasVideoAccess());
     if (!videoUi.detectVideosOn) clearAllVideoUi();
     syncVideoScript();
   }

@@ -286,8 +286,8 @@ test("detection stored as on but without page access shows as off, with a note",
   context.bindSettingsForm(doc);
   await tick();
   await tick();
-  assert.equal(elements.get("detectVideos").checked, true);
-  assert.doesNotMatch(elements.get("detectVideosNote").textContent, /Needs access/);
+  assert.equal(elements.get("detectVideos").checked, false);
+  assert.match(elements.get("detectVideosNote").textContent, /Needs access/);
 });
 
 test("detection stored as on with access granted shows as on", async () => {
@@ -307,8 +307,8 @@ test("detection stored as on with only webRequest shows as on", async () => {
   context.bindSettingsForm(doc);
   await tick();
   await tick();
-  assert.equal(elements.get("detectVideos").checked, false);
-  assert.match(elements.get("detectVideosNote").textContent, /Needs access/);
+  assert.equal(elements.get("detectVideos").checked, true);
+  assert.doesNotMatch(elements.get("detectVideosNote").textContent, /Needs access/);
 });
 
 test("the popup saves normally when webRequest is granted but scripting is missing", async () => {
