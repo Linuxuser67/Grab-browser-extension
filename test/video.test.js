@@ -9093,7 +9093,7 @@ describe("caption sniffing", () => {
     reply(99, "https://evil.example.net/wrong.vtt");
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(
-      bg.captionCandidatesForFrame(tabId, 0),
+      bg.captionCandidatesForFrame(tabId, 3),
       [],
       "a reply from the wrong frame does not resolve the fetch",
     );
@@ -9101,7 +9101,7 @@ describe("caption sniffing", () => {
     reply(3, "https://cdn.example.net/captions.en.vtt");
     await sniffing;
     assert.deepEqual(
-      bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
+      bg.captionCandidatesForFrame(tabId, 3).map((c) => c.url),
       ["https://cdn.example.net/captions.en.vtt"],
     );
   });
