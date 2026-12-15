@@ -234,8 +234,14 @@ function syncVideoScript() {
 }
 
 if (chrome.permissions && chrome.permissions.onAdded) {
-  chrome.permissions.onAdded.addListener(() => {
+  chrome.permissions.onAdded.addListener(async () => {
     registerSniffer();
+    // A grant may land while the popup that asked for it is gone (the
+    // prompt closed it): recompute the gate from stored settings so
+    // detection turns on without another toggle.
+    videoUi.detectVideosOn =
+      (await getSettings()).detectVideos !== false && (await hasVideoAccess());
+    if (!videoUi.detectVideosOn) clearAllVideoUi();
     syncVideoScript();
   });
 }
