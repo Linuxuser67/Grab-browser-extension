@@ -27,17 +27,6 @@ async function requestVideoAccess() {
   }
 }
 
-/// Dynamic content-script registration also needs the optional scripting
-/// permission. Installs that enabled video detection before it became optional
-/// have webRequest but not scripting, so check both.
-async function hasVideoScripting() {
-  try {
-    return await chrome.permissions.contains({ permissions: ["scripting"] });
-  } catch {
-    return false;
-  }
-}
-
 /// Unregister the persisted video content scripts while the worker still holds
 /// the scripting permission. Resolves false when the worker cannot confirm, so
 /// the caller keeps the permission for a later cleanup.
@@ -62,12 +51,11 @@ async function releaseUnusedPermissions() {
     return; // Unknown state: keep what is granted rather than break a feature.
   }
   // Effective state, matching the settings form: a stored default-on with
-  // no page access (or no scripting) detects nothing, so it must not keep
-  // all-site access granted after unpairing.
-  const videoOn =
-    settings.detectVideos !== false &&
-    (await hasVideoAccess()) &&
-    (await hasVideoScripting());
+  // no webRequest/page access detects nothing, so it must not keep
+  // all-site access granted after unpairing. (Scripting alone neither
+  // enables detection nor keeps permissions; it is released below only
+  // once detection is off and the worker confirms unregistration.)
+  const videoOn = settings.detectVideos !== false && (await hasVideoAccess());
   const paired = code !== "";
   // Unregister persisted content scripts before dropping scripting; keep the
   // permission if the worker cannot confirm so a later call can clean up.
@@ -134,9 +122,10 @@ function bindSettingsForm(doc, options = {}) {
     els.intercept.checked = settings.interceptDownloads;
     els.skip.value = settings.skipTypes;
     els.menu.checked = settings.showContextMenu;
-    // "On" with no page access (or no scripting) detects nothing: show it off.
-    const access =
-      (await hasVideoAccess()) && (await hasVideoScripting());
+    // "On" with no webRequest/page access detects nothing: show it off.
+    // A missing scripting grant only disables the page detectors, so it
+    // must not show webRequest detection as off.
+    const access = await hasVideoAccess();
     els.detect.checked = settings.detectVideos !== false && access;
     if (settings.detectVideos !== false && !access) {
       setDetectNote("Needs access to web pages. Turn on to grant it.");
@@ -162,7 +151,7 @@ function bindSettingsForm(doc, options = {}) {
       setDetectNote("");
       if (options.deferPermissionPrompt) {
         // Popup: never prompt here (the prompt would close the popup).
-        if (!(await hasVideoAccess()) || !(await hasVideoScripting())) {
+        if (!(await hasVideoAccess())) {
           els.detect.checked = false;
           setDetectNote("Opening Options to grant access to web pages.");
           chrome.runtime.openOptionsPage();

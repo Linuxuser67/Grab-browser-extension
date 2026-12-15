@@ -95,13 +95,12 @@ chrome.runtime.onInstalled.addListener(markBrowserStartTime);
 /// Creators await this promise before trusting videoUi.detectVideosOn.
 const videoSettingsReady = getSettings()
   .then(async (s) => {
-    // Detection needs the stored setting AND both optional permissions:
-    // a revoked scripting grant must not be resurrected from sync storage
-    // alone after a worker restart.
+    // Detection needs the stored setting AND webRequest/page access: a
+    // revoked webRequest grant must not be resurrected from sync storage
+    // alone after a worker restart. Scripting only gates content-script
+    // registration (syncVideoScriptNow), never webRequest sniffing.
     videoUi.detectVideosOn =
-      s.detectVideos !== false &&
-      (await hasVideoAccess()) &&
-      (await hasVideoScripting());
+      s.detectVideos !== false && (await hasVideoAccess());
     videoUi.showContextMenu = s.showContextMenu !== false;
     if (!videoUi.detectVideosOn) clearAllVideoUi();
   })
