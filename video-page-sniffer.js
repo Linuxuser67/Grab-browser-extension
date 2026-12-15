@@ -63,7 +63,13 @@
     return Number(value) > MAX_XHR_INSPECTION_BYTES;
   }
 
-  function normalizeHttpUrl(value, target) {
+  // URL-only candidacy rejects named text endpoints and playlist
+  // extensions, which the webRequest layer handles by URL/content type.
+  // `allowTextManifest` is only for callers that verify the body signature
+  // first (#EXTM3U/MPD), where the name alone must not veto the candidate:
+  // if the webRequest route misses such a playlist, the verified body is
+  // the remaining evidence. The shared URL fixture exercises the default.
+  function normalizeHttpUrl(value, target, allowTextManifest = false) {
     if (typeof value !== "string" || value.length === 0 || value.length > 8192) return null;
     try {
       const url = new URL(value, target && target.location && target.location.href);
@@ -72,7 +78,7 @@
         url.username ||
         url.password ||
         /\.(?:m3u8|m3u|mpd)$/i.test(url.pathname) ||
-        /\/(?:master|playlist|manifest)\.txt$/i.test(url.pathname)
+        (!allowTextManifest && /\/(?:master|playlist|manifest)\.txt$/i.test(url.pathname))
       ) return null;
       return url.href;
     } catch {
@@ -100,7 +106,7 @@
 
     function postCandidate(rawUrl, kind) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
-      const url = normalizeHttpUrl(rawUrl, target);
+      const url = normalizeHttpUrl(rawUrl, target, true);
       if (!url) return;
       const key = kind + "\u0000" + url;
       if (seen.has(key)) return;
@@ -254,7 +260,7 @@
               ? response.headers.get("content-type")
               : "";
             if (!genericContentType(contentType)) return;
-            const url = normalizeHttpUrl(response.url || requestUrl(args[0]), target);
+            const url = normalizeHttpUrl(response.url || requestUrl(args[0]), target, true);
             if (!url || activeBodyReads >= MAX_CONCURRENT_BODY_READS) return;
             activeBodyReads += 1;
             readPrefix(response)
@@ -316,7 +322,7 @@
                 const contentType = this.getResponseHeader("content-type") || "";
                 if (!genericContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
-                const url = normalizeHttpUrl(this.responseURL || requestedUrl, target);
+                const url = normalizeHttpUrl(this.responseURL || requestedUrl, target, true);
                 if (!url) return;
                 const responseText = this.responseText;
                 if (typeof responseText !== "string") return;
