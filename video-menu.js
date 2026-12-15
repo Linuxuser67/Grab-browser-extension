@@ -1676,7 +1676,8 @@ function clearVideoUi(tabId) {
   bumpTrackListGeneration(tabId);
   videoFinds.delete(tabId);
   forgetVideoFinds(tabId);
-  warnedTabs.delete(tabId);
+  // The unverified-listener warning survives navigation: it resets only
+  // on verified pairing or tab removal, not on every page load.
   lastMenuSignature = null;
   lastMenuSignatureTabId = null;
   if (tabId === videoUi.activeTabId) {
@@ -1766,6 +1767,8 @@ function onVideoEvent(tabId) {
 /// Sniff stream manifests and media responses. Registered by registerSniffer().
 async function onSniffedResponse(details) {
   if (details.tabId == null || details.tabId < 0) return;
+  const tabGeneration = trackListGeneration(details.tabId);
+  const globalEpoch = trackListEpoch;
   // Classify first: it is synchronous and rejects nearly every response,
   // so unrelated traffic is discarded before touching detection state
   // (including the settings-ready await below).
@@ -1803,6 +1806,9 @@ async function onSniffedResponse(details) {
   // Detection may have been turned off while the restore was in flight;
   // recording now would resurrect the finds the opt-out just cleared.
   if (!videoUi.detectVideosOn) return;
+  // Navigation during the restore bumped the generation: this response
+  // belongs to the previous page, not the finds now being rebuilt.
+  if (trackListGeneration(details.tabId) !== tabGeneration || trackListEpoch !== globalEpoch) return;
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   // Captions are stored as bounded candidates for the later handoff; they do
   // not become menu rows or trigger a player rescan.
@@ -2206,8 +2212,11 @@ async function onManifestBodyDetection(msg, sender) {
     Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;
   if (!allowManifestBodyCandidate(tabId, frameId)) return;
 
+  const tabGeneration = trackListGeneration(tabId);
+  const globalEpoch = trackListEpoch;
   await restoreVideoFinds(tabId);
   if (!videoUi.detectVideosOn) return;
+  if (trackListGeneration(tabId) !== tabGeneration || trackListEpoch !== globalEpoch) return;
   if (!noteSniffed(
     tabId,
     frameId,
@@ -2233,8 +2242,11 @@ async function onVideoReport(msg, sender) {
   if (!videoUi.detectVideosOn) return;
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
+  const tabGeneration = trackListGeneration(tabId);
+  const globalEpoch = trackListEpoch;
   await restoreVideoFinds(tabId);
   if (!videoUi.detectVideosOn) return;
+  if (trackListGeneration(tabId) !== tabGeneration || trackListEpoch !== globalEpoch) return;
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
   const frameId =
     Number.isInteger(reportedFrameId) && reportedFrameId >= 0 ? reportedFrameId : 0;

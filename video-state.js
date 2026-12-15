@@ -2762,6 +2762,9 @@ async function flushVideoFindsPersistence(tabId) {
 
 function forgetVideoFinds(tabId) {
   if (!tabScope(tabId)) return;
+  // Any in-flight restore must notice the forget and abort instead of
+  // resurrecting the cleared finds (see the creator epoch rechecks).
+  bumpTrackListGeneration(tabId);
   const pending = pendingVideoStatePersists.get(tabId);
   if (pending) {
     pendingVideoStatePersists.delete(tabId);
