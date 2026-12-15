@@ -60,7 +60,10 @@ function parseHttpUrl(value) {
 /// Normalize URL.hostname for IP and local-host checks. URL parses IPv6
 /// literals with brackets, unlike ordinary DNS names.
 function normalizedHost(host) {
-  return String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  const value = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  let end = value.length;
+  while (end > 0 && value[end - 1] === ".") end -= 1;
+  return value.slice(0, end);
 }
 
 /// True for address ranges that are not public destinations. The extension

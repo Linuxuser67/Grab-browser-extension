@@ -1279,6 +1279,7 @@ async function flagUnverifiedListenerOnce(tabId) {
 /// Verified pairing ends the unpaired epoch: allow the next unpaired
 /// listener to warn again instead of suppressing it forever.
 async function resetUnverifiedListenerWarned() {
+  if (!unverifiedListenerWarned) return;
   unverifiedListenerWarned = false;
   try {
     await chrome.storage.session.remove(UNVERIFIED_LISTENER_WARNED_KEY);

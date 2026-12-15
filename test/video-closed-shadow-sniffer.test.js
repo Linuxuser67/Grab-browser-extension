@@ -726,6 +726,37 @@ describe("closed Shadow DOM observer", () => {
     ]);
   });
 
+  test("page-context track fetch uses the native fetch captured at install", async () => {
+    const page = createPage();
+    const payload = JSON.stringify([{ file: "https://cdn.example.net/captions.en.vtt" }]);
+    page.fetch = async () => ({
+      ok: true,
+      headers: { get: () => null },
+      body: null,
+      text: async () => payload,
+    });
+    installClosedShadowVideoSniffer(page);
+    // Page patches window.fetch after install; the track fetch must
+    // still use the captured native fetch, not the patched one.
+    page.fetch = async () => {
+      throw new Error("patched by page");
+    };
+    const results = [];
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage(message) { results.push(message); },
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.requestTrackListFetch("req-native", "https://cdn.example.net/subs/token.json");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(results, [
+      { type: "grab-track-list-result", requestId: "req-native", text: payload },
+    ]);
+  });
+
   test("a synthetic port-transfer event cannot replace the MAIN-world channel", async () => {
     const page = createPage();
     const reports = [];

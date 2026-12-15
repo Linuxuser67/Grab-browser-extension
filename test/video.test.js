@@ -7742,6 +7742,7 @@ describe("HLS master playlist filtering", () => {
     assert.equal(bg.isLoopbackOrLinkLocalHost("example.com.."), false);
     assert.equal(bg.isHlsPlaylistFetchAllowed("http://192.168.1.5../master.m3u8"), false);
     assert.equal(bg.isHlsPlaylistFetchAllowed("http://example.com../master.m3u8"), true);
+    assert.equal(bg.isLoopbackOrLinkLocalHost("localhost" + ".".repeat(5000)), true);
   });
 
   test("IPv6 FE private/link-local host range boundaries stay exact", () => {
