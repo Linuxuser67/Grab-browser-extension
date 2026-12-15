@@ -322,7 +322,9 @@ test("the popup saves normally when webRequest is granted but scripting is missi
   const box = elements.get("detectVideos");
   box.checked = true;
   await box.listeners.get("change")();
-  assert.equal(state.requests.length, 0);
+  assert.deepEqual(state.requests, [
+    { permissions: ["webRequest", "scripting"], origins: ORIGINS },
+  ]);
   assert.equal(state.optionsOpened, 0);
   assert.equal(box.checked, true);
   assert.equal(state.sync.detectVideos, true);
@@ -373,18 +375,23 @@ test("turning detection off saves it and releases what only it used", async () =
   ]);
 });
 
-test("the popup never prompts or navigates: missing access leaves the box unchecked in place", async () => {
-  const { state, elements, context, doc } = setup({ sync: { detectVideos: false } });
+test("the popup prompts in place and stays off when permission is declined", async () => {
+  const { state, elements, context, doc } = setup({
+    sync: { detectVideos: false },
+    requestResult: false,
+  });
   context.bindSettingsForm(doc, { deferPermissionPrompt: true });
   await tick();
   const box = elements.get("detectVideos");
   box.checked = true;
   await box.listeners.get("change")();
-  assert.equal(state.requests.length, 0);
+  assert.deepEqual(state.requests, [
+    { permissions: ["webRequest", "scripting"], origins: ORIGINS },
+  ]);
   assert.equal(state.optionsOpened, 0, "toggling detection in the popup must not open the Options page");
   assert.equal(box.checked, false);
   assert.equal(state.sync.detectVideos, false);
-  assert.match(elements.get("detectVideosNote").textContent, /access to web pages/);
+  assert.match(elements.get("detectVideosNote").textContent, /not granted/);
 });
 
 test("the popup saves normally when access is already granted", async () => {
@@ -397,7 +404,9 @@ test("the popup saves normally when access is already granted", async () => {
   const box = elements.get("detectVideos");
   box.checked = true;
   await box.listeners.get("change")();
-  assert.equal(state.requests.length, 0);
+  assert.deepEqual(state.requests, [
+    { permissions: ["webRequest", "scripting"], origins: ORIGINS },
+  ]);
   assert.equal(state.optionsOpened, 0);
   assert.equal(state.sync.detectVideos, true);
 });
