@@ -1934,19 +1934,26 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Captions and page metadata need a real clicked tab; the no-tab fallback
     // remains URL-only and cannot attach another tab's request context.
     let captions = [];
-    if (hasRealTab && Number.isInteger(frameId)) {
+    if (Number.isInteger(frameId)) {
       await restoreVideoFinds(clickTabId);
       // The snapshot may predate a navigation that cleared the finds:
-      // only send a URL the tab still resolves as detected.
+      // only send a URL the tab still resolves as detected. This holds
+      // for the no-tab fallback too; only tab-bound context below
+      // (captions, referer, cookies) needs a real tab.
       const detected = await resolvedVideoCandidates(clickTabId);
       if (!detected.some((c) => c.url === url && c.frameId === frameId)) return;
-      captions = captionCandidatesForStream(
-        clickTabId,
-        frameId,
-        url,
-        urls.filter((_, candidateIndex) => frames[candidateIndex] === frameId),
-      );
+      if (hasRealTab) {
+        captions = captionCandidatesForStream(
+          clickTabId,
+          frameId,
+          url,
+          urls.filter((_, candidateIndex) => frames[candidateIndex] === frameId),
+        );
+      }
     }
+    // Detection or the menu may have been turned off while the awaits
+    // above were in flight; a click that started enabled must not send.
+    if (!videoUi.detectVideosOn || !videoUi.showContextMenu) return;
     // Try the paired HTTP handoff first; fall back to grab:// only if Grab is
     // unreachable. Unpaired requests remain URL-only inside postToGrab().
     await explicitSend(url, {

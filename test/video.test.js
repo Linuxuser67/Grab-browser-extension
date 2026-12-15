@@ -163,6 +163,11 @@ function makeChrome(shared) {
         },
         get: async (key) => {
           if (key === null) return Object.fromEntries(session.entries());
+          if (Array.isArray(key)) {
+            return Object.fromEntries(
+              key.filter((item) => session.has(item)).map((item) => [item, session.get(item)]),
+            );
+          }
           const v = session.get(key);
           return v === undefined ? {} : { [key]: v };
         },
@@ -613,6 +618,58 @@ describe("classifyStream", () => {
       const call = chrome._calls.find(([n]) => n === "tabs.update");
       assert.ok(call, "navigated");
       assert.equal(call[2], undefined, "no tab id passed for TAB_ID_NONE");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a no-tab click does not send a stale snapshot the tab no longer detects", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => {
+        throw new Error("connection refused");
+      };
+      const L = chrome._listeners;
+      // Fresh worker: active tab set, menu snapshot only in session
+      // storage, and no finds recorded for the tab (stale snapshot).
+      bg._setVideoMenuContext(5);
+      chrome._session.set("menuTabId", 5);
+      chrome._session.set("menuUrls", ["https://a.example.com/v.mp4"]);
+      chrome._session.set("menuFrames", [0]);
+      await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: -1 });
+      assert.equal(
+        chrome._calls.some(([n]) => n === "tabs.update"),
+        false,
+        "stale snapshot URL is not sent or navigated to",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("turning detection off while a menu click is in flight cancels the send", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => {
+        throw new Error("connection refused");
+      };
+      const L = chrome._listeners;
+      bg._setVideoMenuContext(5);
+      chrome._session.set("menuTabId", 5);
+      chrome._session.set("menuUrls", ["https://a.example.com/v.mp4"]);
+      chrome._session.set("menuFrames", [0]);
+      const clicked = L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: -1 });
+      await L["storage.onChanged"]({ detectVideos: { newValue: false } }, "sync");
+      await clicked;
+      assert.equal(
+        chrome._calls.some(([n]) => n === "tabs.update"),
+        false,
+        "an opt-out during the click's awaits stops the send",
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }
