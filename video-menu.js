@@ -850,13 +850,9 @@ async function bestManifestForVideo(tabId, finds, frameId, candidates, targetVid
         String(url).split("/").pop().split("?")[0],
       ));
     if (masterNamed.length === 1) return masterNamed[0];
-    const firstSeenOf = (url) => firstSeenTimes.get(videoUrlIdentityKey(url, finds, frameId));
-    const firstA = firstSeenOf(merged[0]);
-    const firstB = firstSeenOf(merged[1]);
-    if (Number.isFinite(firstA) && Number.isFinite(firstB)) {
-      return firstA <= firstB ? merged[0] : merged[1];
-    }
-    return merged[0];
+    // Both or neither master-named: genuinely ambiguous (e.g. two equal-rank
+    // masters for different streams), so keep the null outcome.
+    return null;
   }
   return merged[0] || null;
 }
