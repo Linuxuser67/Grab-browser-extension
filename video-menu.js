@@ -839,7 +839,25 @@ async function bestManifestForVideo(tabId, finds, frameId, candidates, targetVid
     secondTiming.phase === 0 &&
     videoManifestPriority(merged[0], kinds, finds, frameId) === videoManifestPriority(merged[1], kinds, finds, frameId) &&
     Math.abs(firstTiming.distance - secondTiming.distance) <= VIDEO_MANIFEST_ATTRIBUTION_TIE_MS
-  ) return null;
+  ) {
+    // The candidates were already scoped to this video by attribution, so
+    // a tie here is a master fetched back-to-back with its rendition whose
+    // collapse inspection was unavailable (e.g. a referer-protected CDN
+    // rejecting the Grab app's credential-less fetch). Prefer the
+    // master-named playlist over dropping the detection entirely.
+    const masterNamed = [merged[0], merged[1]].filter((url) =>
+      /^(?:master|playlist|manifest|stream|hls|abr|all)(?:[._-].*)?\.(?:m3u8|m3u)$/i.test(
+        String(url).split("/").pop().split("?")[0],
+      ));
+    if (masterNamed.length === 1) return masterNamed[0];
+    const firstSeenOf = (url) => firstSeenTimes.get(videoUrlIdentityKey(url, finds, frameId));
+    const firstA = firstSeenOf(merged[0]);
+    const firstB = firstSeenOf(merged[1]);
+    if (Number.isFinite(firstA) && Number.isFinite(firstB)) {
+      return firstA <= firstB ? merged[0] : merged[1];
+    }
+    return merged[0];
+  }
   return merged[0] || null;
 }
 
