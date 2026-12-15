@@ -4749,6 +4749,40 @@ describe("detection wiring", () => {
     assert.deepEqual(await videoUrls(bg, tabId), [manifest]);
   });
 
+  test("a lone blob player resolves its master when the rendition is fetched within the tie window", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 191;
+    const master =
+      "https://cdn1.cdn-video.xyz/hls2/02/00085/abc_,l,n,h,x,.urlset/master.m3u8?t=tok&s=1";
+    const variant =
+      "https://cdn1.cdn-video.xyz/hls2/02/00085/abc_n/index-v1-a1.m3u8?t=tok&s=1";
+    const t0 = Date.now();
+    for (const [url, timeStamp] of [
+      [master, t0],
+      [variant, t0 + 100],
+    ]) {
+      await L["webRequest.onResponseStarted"]({
+        tabId, frameId: 0, url, timeStamp,
+        responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+      });
+    }
+    const video = {
+      src: null, blob: true, blobUrl: "blob:https://embed.example/player",
+      elementId: 7, loadStartedAt: t0 + 300,
+    };
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [video] },
+      { tab: { id: tabId, url: "https://example.com/watch" }, frameId: 0 },
+    );
+    assert.equal(
+      await bg.resolvedBlobVideoUrlForFrame(tabId, 0),
+      master,
+      "master fetched back-to-back with its rendition must resolve to the master, not null",
+    );
+  });
+
   test("pausing one player preserves the uniquely attributed manifest of another active player", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
