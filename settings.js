@@ -82,10 +82,10 @@ async function releaseUnusedPermissions() {
 ///
 /// Video detection is opt-in: its checkbox shows the stored setting only while
 /// page access is also granted, and turning it on requests that access.
-/// `options.deferPermissionPrompt` (popup): a permission prompt closes a
-/// browser-action popup, so the popup hands the request to the Options page
-/// instead of asking itself.
-function bindSettingsForm(doc, options = {}) {
+/// Both pages request directly from the toggle click: a browser prompt may
+/// close the popup (Chrome), so the stored intent lands before the prompt
+/// resolves and the worker recomputes its gate on permissions.onAdded.
+function bindSettingsForm(doc) {
   const els = {
     intercept: doc.getElementById("interceptDownloads"),
     skip: doc.getElementById("skipTypes"),
@@ -149,23 +149,18 @@ function bindSettingsForm(doc, options = {}) {
   async function onDetectChange() {
     if (els.detect.checked) {
       setDetectNote("");
-      if (options.deferPermissionPrompt) {
-        // Popup: never prompt here (the prompt would close the popup) and
-        // never navigate away either; stay put with guidance. The popup's
-        // own Options button remains the deliberate route to granting.
-        if (!(await hasVideoAccess())) {
-          els.detect.checked = false;
-          setDetectNote(
-            "Video detection needs access to web pages. Use the Options button above to grant it.",
-          );
-          return;
-        }
-      } else if (!(await requestVideoAccess())) {
-        // Nothing awaited before the request: the change event's gesture holds.
+      // Start the request synchronously from the gesture, then persist the
+      // intent: a prompt may close this popup before the request resolves
+      // (Chrome), and the worker gate still requires the actual grant, so
+      // an optimistic save is safe and lets permissions.onAdded turn
+      // detection on in the worker when the grant lands.
+      const grantedPromise = requestVideoAccess();
+      void save("detectVideos", true);
+      if (!(await grantedPromise)) {
         els.detect.checked = false;
         setDetectNote("Access to web pages was not granted, so video detection stays off.");
+        void save("detectVideos", false);
       }
-      await save("detectVideos", els.detect.checked);
       return;
     }
     if (!(await save("detectVideos", false))) return;

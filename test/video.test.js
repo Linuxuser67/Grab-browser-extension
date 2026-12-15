@@ -8215,6 +8215,33 @@ describe("opt-in video access", () => {
     );
   });
 
+  test("a permission grant after startup turns detection on for the stored setting", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, false);
+    const bg = loadBackground(chrome);
+    await tick(50);
+
+    state.granted = true;
+    state.webRequest = true;
+    state.scripting = true;
+    await state.onAdded({ permissions: ["webRequest", "scripting"], origins: [] });
+    await tick(30);
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 774,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/master.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    const finds = bg._videoFinds.get(774);
+    assert.equal(
+      finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
+      1,
+      "onAdded recomputes the gate so a grant landing without the popup alive still enables sniffing",
+    );
+  });
+
   test("cookie-only page access does not enable video detection", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, false);
