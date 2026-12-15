@@ -30,6 +30,7 @@
     let requestId = null;
     let currentSecret = null;
     let desiredControl = null;
+    let pendingFetches = [];
     try {
       const bytes = new Uint8Array(16);
       target.crypto.getRandomValues(bytes);
@@ -51,6 +52,17 @@
     function onPortMessage(event) {
       const message = event && event.data;
       if (!message) return;
+      if (message.type === "track-list-result") {
+        try {
+          const result = runtimeExtension?.runtime?.sendMessage({
+            type: "grab-track-list-result",
+            requestId: message.requestId,
+            text: typeof message.text === "string" ? message.text : null,
+          });
+          if (result && typeof result.catch === "function") result.catch(() => {});
+        } catch {}
+        return;
+      }
       if (message.type === "candidate") {
         forwardCandidate(message);
         return;
@@ -84,6 +96,15 @@
         if (result && typeof result.catch === "function") result.catch(() => {});
       } catch {
         // The worker can be restarting or the extension can be updating.
+      }
+    }
+
+    function requestTrackListFetch(requestId, url) {
+      const message = { type: "fetch-track-list", requestId, url };
+      if (port) {
+        try { port.postMessage(message); } catch {}
+      } else {
+        pendingFetches.push(message);
       }
     }
 
@@ -128,6 +149,10 @@
       if (desiredControl) {
         try { port.postMessage({ type: desiredControl }); } catch {}
       }
+      for (const pending of pendingFetches) {
+        try { port.postMessage(pending); } catch {}
+      }
+      pendingFetches = [];
       requestId = null;
       requestSnapshot();
     }
@@ -219,6 +244,7 @@
           try { port.postMessage({ type }); } catch {}
         }
       },
+      requestTrackListFetch,
       dispose() {
         if (disposed) return;
         disposed = true;
@@ -261,6 +287,8 @@
           api?.setControl?.("disable");
         } else if (message && message.type === "grab-enable-video-sniffer") {
           api?.setControl?.("enable");
+        } else if (message && message.type === "grab-fetch-track-list") {
+          api?.requestTrackListFetch?.(message.requestId, message.url);
         }
       });
     }

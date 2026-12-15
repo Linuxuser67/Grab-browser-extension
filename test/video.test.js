@@ -125,7 +125,28 @@ function makeChrome(shared) {
       remove: async (id) => calls.push(["tabs.remove", id]),
       query: (q, cb) => cb([]),
       get: async (id) => ({ id, url: "https://example.com/" }),
-      sendMessage: async (id, msg) => calls.push(["tabs.sendMessage", id, msg]),
+      sendMessage: async (id, msg) => {
+        calls.push(["tabs.sendMessage", id, msg]);
+        if (msg && msg.type === "grab-fetch-track-list") {
+          // Simulated page-context fetch: the page fetch mock stands in
+          // for the MAIN-world sniffer, the body returns over runtime
+          // messaging like the real bridge forwarding.
+          let text = null;
+          try {
+            const resp = await globalThis.fetch(msg.url, { credentials: "omit", redirect: "error" });
+            if (resp && resp.ok !== false) text = await resp.text();
+          } catch {}
+          queueMicrotask(() => {
+            const listener = listeners["runtime.onMessage"];
+            if (listener) {
+              listener(
+                { type: "grab-track-list-result", requestId: msg.requestId, text },
+                { id: chrome.runtime.id },
+              );
+            }
+          });
+        }
+      },
       onActivated: capture("tabs.onActivated"),
       onRemoved: capture("tabs.onRemoved"),
       onUpdated: capture("tabs.onUpdated"),
@@ -9042,6 +9063,87 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("track-list fetch runs in the page context, not the worker", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetches = [];
+    globalThis.fetch = async (url) => {
+      fetches.push(String(url));
+      if (String(url).includes("subs/token.json")) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify([{
+            file: "https://cdn.example.net/captions.en.vtt",
+            label: "English",
+            kind: "captions",
+          }]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 430;
+      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+        header("content-type", "video/mp4"),
+      ], 0, 1000);
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+        header("content-type", "application/json"),
+      ], 0, 2000);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.ok(
+        chrome._calls.some(
+          ([n, , m]) => n === "tabs.sendMessage" && m?.type === "grab-fetch-track-list",
+        ),
+        "the worker asks the page context to fetch",
+      );
+      assert.ok(
+        bg.captionCandidatesForFrame(tabId, 0).some((c) => c.url.includes("captions.en.vtt")),
+        "captions recorded from the page-fetched body",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("track-list fetch failure in page context records nothing", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: true,
+      text: async () => JSON.stringify([{
+        file: "https://cdn.example.net/captions.en.vtt",
+        label: "English",
+        kind: "captions",
+      }]),
+    });
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 431;
+      chrome.tabs.sendMessage = async (id, msg) => {
+        chrome._calls.push(["tabs.sendMessage", id, msg]);
+        if (msg?.type === "grab-fetch-track-list") {
+          queueMicrotask(() => {
+            chrome._listeners["runtime.onMessage"](
+              { type: "grab-track-list-result", requestId: msg.requestId, text: null },
+              { id: chrome.runtime.id },
+            );
+          });
+        }
+      };
+      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+        header("content-type", "video/mp4"),
+      ], 0, 1000);
+      await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+        header("content-type", "application/json"),
+      ], 0, 2000);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("track-list attempt cache fails closed at capacity instead of evicting", async () => {
     const originalFetch = globalThis.fetch;
     let trackFetches = 0;
@@ -9130,111 +9232,46 @@ describe("caption sniffing", () => {
     }
   });
 
-  test("track-list streaming reads enforce the byte budget and merge split codepoints", async () => {
-    const originalFetch = globalThis.fetch;
+  test("track-list page results over the byte budget record nothing", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 406;
     const payload = JSON.stringify([{
       file: "https://subs.example.net/captions.es.vtt",
       label: "Español",
       kind: "captions",
     }]);
-    const bytes = new TextEncoder().encode(payload);
-    // Split inside the two-byte "ñ" so only merged decoding survives.
-    const splitAt = bytes.indexOf(0xc3) + 1;
-    let cancelled = false;
-    const chunkReader = (chunks) => {
-      let index = 0;
-      return {
-        getReader: () => ({
-          read: async () => (index < chunks.length
-            ? { done: false, value: chunks[index++] }
-            : { done: true, value: undefined }),
-          cancel: async () => {
-            cancelled = true;
-          },
-        }),
-      };
+    chrome.tabs.sendMessage = async (id, msg) => {
+      chrome._calls.push(["tabs.sendMessage", id, msg]);
+      if (msg?.type !== "grab-fetch-track-list") return;
+      const text = String(msg.url).includes("too-big") ? "a".repeat(70000) : payload;
+      queueMicrotask(() => {
+        chrome._listeners["runtime.onMessage"](
+          { type: "grab-track-list-result", requestId: msg.requestId, text },
+          { id: chrome.runtime.id },
+        );
+      });
     };
-    globalThis.fetch = async (url) => {
-      const target = String(url);
-      if (target.includes("subs/token.json")) {
-        return {
-          ok: true,
-          body: chunkReader([bytes.slice(0, splitAt), bytes.slice(splitAt)]),
-        };
-      }
-      if (target.includes("subs/too-big.json")) {
-        return {
-          ok: true,
-          body: chunkReader([
-            new Uint8Array(40000).fill(0x61),
-            new Uint8Array(40000).fill(0x61),
-          ]),
-        };
-      }
-      return { ok: true, text: async () => "" };
-    };
-    try {
-      const chrome = makeChrome();
-      const bg = loadBackground(chrome);
-      const tabId = 406;
-      await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
-        header("content-type", "application/vnd.apple.mpegurl"),
-      ], 0, 500);
-      await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
-        header("content-type", "application/json"),
-      ], 0, 1000);
-      const candidates = bg.captionCandidatesForFrame(tabId, 0);
-      assert.deepEqual(candidates.map((c) => c.url), [
-        "https://subs.example.net/captions.es.vtt",
-      ]);
-      assert.deepEqual(candidates.map((c) => c.language), ["es"]);
+    await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+      header("content-type", "application/vnd.apple.mpegurl"),
+    ], 0, 500);
+    await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+      header("content-type", "application/json"),
+    ], 0, 1000);
+    assert.deepEqual(
+      bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
+      ["https://subs.example.net/captions.es.vtt"],
+    );
+    assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0).map((c) => c.language), ["es"]);
 
-      await sniff(chrome, tabId, "https://cdn.example.net/subs/too-big.json", [
-        header("content-type", "application/json"),
-      ], 0, 2000);
-      assert.equal(cancelled, true, "an oversize stream is cancelled at the budget");
-      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url), [
-        "https://subs.example.net/captions.es.vtt",
-      ], "the oversize response records nothing");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  test("track-list fallback rejects declared-oversize bodies without reading them", async () => {
-    const originalFetch = globalThis.fetch;
-    let textCalls = 0;
-    globalThis.fetch = async (url) => {
-      if (String(url).includes("/subs/huge.json")) {
-        return {
-          ok: true,
-          headers: {
-            get: (name) => (name.toLowerCase() === "content-length" ? "70000" : null),
-          },
-          text: async () => {
-            textCalls += 1;
-            return " ".repeat(70000);
-          },
-        };
-      }
-      return { ok: true, text: async () => "" };
-    };
-    try {
-      const chrome = makeChrome();
-      const bg = loadBackground(chrome);
-      const tabId = 417;
-      await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
-        header("content-type", "video/mp4"),
-        header("content-length", "2048"),
-      ], 0, 2000);
-      await sniff(chrome, tabId, "https://cdn.example.net/subs/huge.json", [
-        header("content-type", "application/json"),
-      ], 0, 3000);
-      assert.equal(textCalls, 0, "the declared-oversize body is never buffered");
-      assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+    await sniff(chrome, tabId, "https://cdn.example.net/subs/too-big.json", [
+      header("content-type", "application/json"),
+    ], 0, 2000);
+    assert.deepEqual(
+      bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
+      ["https://subs.example.net/captions.es.vtt"],
+      "an oversize page result records nothing",
+    );
   });
 
   test("a track-list JSON on a private host is never re-fetched", async () => {

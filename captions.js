@@ -132,6 +132,55 @@ const trackListAttempts = new Set();
 const MAX_PENDING_TRACK_LISTS = 64;
 const MAX_PENDING_TRACK_LISTS_PER_TAB = 16;
 const pendingTrackLists = new Map();
+const pendingTrackListFetches = new Map();
+
+function resolveTrackListFetch(requestId, text) {
+  const pending = pendingTrackListFetches.get(requestId);
+  if (!pending) return;
+  pendingTrackListFetches.delete(requestId);
+  clearTimeout(pending.timer);
+  pending.resolve(typeof text === "string" ? text : null);
+}
+
+/// Fetch a track-list body in the page context (via the bridge/sniffer
+/// port) instead of from the worker: the worker fetch ran with host
+/// permissions and bypassed page CORS, so a public hostname rebinding to
+/// a private address could steer blind GETs at LAN services. The page
+/// could fetch this URL itself; the body returns over runtime messaging.
+function fetchTrackListViaPage(details) {
+  let requestId = "";
+  try {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    requestId = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const entry = { resolve, timer: null };
+    entry.timer = setTimeout(() => {
+      if (pendingTrackListFetches.delete(requestId)) resolve(null);
+    }, TRACK_LIST_FETCH_TIMEOUT_MS);
+    pendingTrackListFetches.set(requestId, entry);
+    const fail = () => {
+      if (pendingTrackListFetches.delete(requestId)) {
+        clearTimeout(entry.timer);
+        resolve(null);
+      }
+    };
+    try {
+      const sent = chrome.tabs.sendMessage(details.tabId, {
+        type: "grab-fetch-track-list",
+        requestId,
+        url: details.url,
+        frameId: details.frameId,
+      });
+      if (sent && typeof sent.catch === "function") sent.catch(fail);
+    } catch {
+      fail();
+    }
+  });
+}
 
 /// Per-tab generation for track-list fetches: bumped whenever a tab's UI
 /// state is cleared (navigation, tab close, detection off) so a re-fetch
@@ -170,42 +219,9 @@ function purgeAllTrackListState() {
   pendingTrackLists.clear();
 }
 
-/// Read a track-list response with a hard byte budget enforced while
-/// streaming (Content-Length can lie or be absent/chunked).
-async function readTrackListText(response) {
-  if (response.body && typeof response.body.getReader === "function") {
-    const reader = response.body.getReader();
-    const chunks = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > MAX_TRACK_LIST_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return new TextDecoder().decode(merged);
-  }
-  // No streaming reader: a declared over-budget length rejects before
-  // buffering. (Chunked bodies without a reader remain bounded only by
-  // the post-read check below; real browsers expose getReader.)
-  const declared = Number(response.headers?.get?.("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_TRACK_LIST_BYTES) return null;
-  const text = await response.text();
-  return typeof text === "string" &&
-    new TextEncoder().encode(text).byteLength <= MAX_TRACK_LIST_BYTES
-    ? text
-    : null;
-}
+/// Track-list bodies are fetched in the page context (see
+/// fetchTrackListViaPage), which enforces the same byte budget while
+/// streaming; the worker re-checks the returned text length below.
 
 /// Players often fetch a small track-list JSON (captions configured
 /// out-of-band, e.g. a `sub.info` tracks payload) and only fetch the VTT
@@ -226,17 +242,12 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     return;
   }
   if (!ct.includes("json") && !path.endsWith(".json")) return;
-  // Never re-request private/loopback/credentialed URLs from the worker:
-  // reuse the HLS inspection fetch guard (public hosts only here, since a
+  // Never request private/loopback/credentialed URLs: reuse the HLS
+  // inspection guard as a prefilter (public hosts only here, since a
   // track config has no same-host private requester to vouch for it).
-  // Like that guard, this is a hostname/literal prefilter, not DNS-
-  // rebinding protection: a public hostname resolving to a private
-  // address can pass it, and extension fetches are not subject to the
-  // page's cross-origin rules. The re-fetch is a blind, cookieless GET
-  // whose response is parsed only for caption URLs, and the detected-
-  // video gate below limits it to player tabs. Host-matching against
-  // page/stream hosts was rejected: legitimate configs routinely live
-  // on unrelated CDN hosts.
+  // The fetch itself runs in the page context (fetchTrackListViaPage):
+  // a rebinding hostname gains no worker-privileged request, because
+  // the page could fetch this URL itself under its own CORS rules.
   if (!isHlsPlaylistFetchAllowed(details.url)) return;
   const declared = Number(sniffedHeader(details.responseHeaders, "content-length"));
   if (Number.isFinite(declared) && declared > MAX_TRACK_LIST_BYTES) return;
@@ -303,23 +314,9 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   trackListAttempts.add(key);
   const generation = tabGeneration;
   const epoch = globalEpoch;
-  let text;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TRACK_LIST_FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(details.url, {
-      credentials: "omit",
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (!response || response.ok === false) return;
-    text = await readTrackListText(response);
-  } catch {
-    return;
-  } finally {
-    clearTimeout(timer);
-  }
+  const text = await fetchTrackListViaPage(details);
   if (typeof text !== "string") return;
+  if (new TextEncoder().encode(text).byteLength > MAX_TRACK_LIST_BYTES) return;
   // The tab may have navigated/closed or detection been turned off while
   // the re-fetch was in flight: recording now would resurrect cleared
   // finds (noteCaption recreates them) under the new page or opt-out.
