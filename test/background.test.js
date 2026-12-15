@@ -2307,6 +2307,45 @@ describe("HTTP handoff to Grab", () => {
       "a transient Hello limit is reported without asking the user to re-pair",
     );
   });
+  test("pairing rotation during body build aborts a URL-only signed handoff", async () => {
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: false });
+    mockPairedGrab();
+    const rotated = "2b".repeat(32);
+    const originalGet = chrome.storage.local.get;
+    let pairingReads = 0;
+    chrome.storage.local.get = async (defaults) => {
+      const result = await originalGet(defaults);
+      if (defaults && Object.hasOwn(defaults, "pairingCode")) {
+        pairingReads += 1;
+        // Rotate after the post-verification recheck has read the old code.
+        if (pairingReads === 2) chrome._local.pairingCode = rotated;
+      }
+      return result;
+    };
+    try {
+      await bg.explicitSend("https://example.com/rotated.zip", { tabId: 1 });
+    } finally {
+      chrome.storage.local.get = originalGet;
+    }
+    assert.equal(posts().length, 0, "nothing is posted under the revoked secret");
+  });
+
+  test("a verified handoff clears the unverified-listener warning flag", async () => {
+    const verifiedChrome = makeChrome({
+      localSettings: { pairingCode: SECRET, forwardCookies: false },
+    });
+    await verifiedChrome.storage.session.set({ unverifiedListenerWarned: true });
+    bg = loadBackground(verifiedChrome);
+    mockPairedGrab();
+    await bg.explicitSend("https://example.com/verified.zip", { tabId: 1 });
+    assert.equal(
+      verifiedChrome._session.get("unverifiedListenerWarned"),
+      undefined,
+      "verified pairing resets the once-per-unpaired-epoch warning",
+    );
+  });
+
   test("unpaired success warns once per session, including after worker restart", async () => {
     const shared = {};
     chrome = makeChrome(shared);

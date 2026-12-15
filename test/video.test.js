@@ -7150,6 +7150,23 @@ describe("HLS master playlist filtering", () => {
     );
   });
 
+  test("public inspection cache does not serve entries across an unpair", async () => {
+    const localSettings = { pairingCode: "1a".repeat(32) };
+    const bg = loadBackground(makeChrome({ localSettings }));
+    const url = "https://cdn.example.com/v/42/master.m3u8?token=alpha";
+    let calls = 0;
+    const inspector = async () => {
+      calls += 1;
+      return { is_master: true, child_keys: [] };
+    };
+    const prefer = () => bg.preferMasterPlaylists([url], null, [url], inspector);
+    assert.deepEqual(await prefer(), [url]);
+    assert.equal(calls, 1);
+    localSettings.pairingCode = "";
+    assert.deepEqual(await prefer(), [url]);
+    assert.equal(calls, 2, "unpaired: the paired-era cache entry is not served");
+  });
+
   test("negative-caches public inspection failures with a monotonic TTL", async () => {
     const originalMonotonicNow = performance.now;
     const originalWallClockNow = Date.now;
@@ -7451,6 +7468,94 @@ describe("HLS master playlist filtering", () => {
       assert.deepEqual(second?.child_keys, []);
       assert.equal(badTokens, 0, "no inspection is signed with the revoked secret");
       assert.equal(helloRequests, 2, "the inspector re-verifies after rotation");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("batch inspector does not sign with a secret rotated during verification", async () => {
+    const secretA = "1a".repeat(32);
+    const secretB = "2b".repeat(32);
+    let currentSecret = secretA;
+    const localSettings = { pairingCode: secretA };
+    const chrome = makeChrome({ localSettings });
+    const bg = loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    let releaseHello;
+    const helloGate = new Promise((resolve) => { releaseHello = resolve; });
+    let inspectPosts = 0;
+    globalThis.fetch = async (value, options = {}) => {
+      const url = new URL(String(value));
+      if (url.pathname === "/hello") {
+        const proofSecret = currentSecret;
+        await helloGate;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => createStatelessVideoHello(proofSecret, options.headers?.["X-Grab-Client-Nonce"]),
+        };
+      }
+      if (url.pathname === "/inspect-hls") {
+        inspectPosts += 1;
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ is_master: false, child_keys: [] }),
+        };
+      }
+      throw new Error("unexpected request: " + String(value));
+    };
+    try {
+      const inspector = bg.createHlsInspectionInspectorForBatch();
+      const pending = inspector("https://cdn.example.com/race/master.m3u8");
+      await new Promise((r) => setTimeout(r, 30));
+      currentSecret = secretB;
+      localSettings.pairingCode = secretB;
+      releaseHello();
+      const result = await pending;
+      assert.equal(result, null, "rotated during verification: no inspection is signed");
+      assert.equal(inspectPosts, 0, "no /inspect-hls POST under the revoked secret");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("batch inspector re-verifies the listener instead of trusting the cached proof", async () => {
+    const secret = "1a".repeat(32);
+    const otherSecret = "2b".repeat(32);
+    let serverSecret = secret;
+    const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+    const bg = loadBackground(chrome);
+    const originalFetch = globalThis.fetch;
+    let inspectPosts = 0;
+    globalThis.fetch = async (value, options = {}) => {
+      const url = new URL(String(value));
+      if (url.pathname === "/hello") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => createStatelessVideoHello(serverSecret, options.headers?.["X-Grab-Client-Nonce"]),
+        };
+      }
+      if (url.pathname === "/inspect-hls") {
+        inspectPosts += 1;
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ is_master: false, child_keys: [] }),
+        };
+      }
+      throw new Error("unexpected request: " + String(value));
+    };
+    try {
+      const inspector = bg.createHlsInspectionInspectorForBatch();
+      const first = await inspector("https://cdn.example.com/one/master.m3u8");
+      assert.equal(first?.is_master, false);
+      assert.equal(inspectPosts, 1);
+      serverSecret = otherSecret;
+      const second = await inspector("https://cdn.example.com/two/master.m3u8");
+      assert.equal(second, null, "stale cached proof is not trusted");
+      assert.equal(inspectPosts, 1, "no second inspection is signed");
     } finally {
       globalThis.fetch = originalFetch;
     }
