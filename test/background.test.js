@@ -171,6 +171,9 @@ function makeChrome(shared) {
   shared = shared || {};
   const listeners = {};
   const session = shared.session || (shared.session = new Map());
+  // Real sessions carry a start marker (runtime.onStartup/onInstalled);
+  // seed it so interception tests model current-session downloads.
+  if (!session.has("browserStartTime")) session.set("browserStartTime", Date.now());
   const downloads = shared.downloads || (shared.downloads = new Map());
   const syncSettings = shared.syncSettings || (shared.syncSettings = {});
   const localSettings = shared.localSettings || (shared.localSettings = {});
@@ -179,6 +182,23 @@ function makeChrome(shared) {
 
   const capture = (name) => ({
     addListener: (fn) => {
+      if (name === "downloads.onCreated") {
+        // Real DownloadItems always carry startTime; fixtures that omit it
+        // model a current-session download. Gate tests opt out explicitly
+        // with _omitStartTime to model the missing-field case.
+        listeners[name] = (item) => {
+          if (
+            item &&
+            typeof item === "object" &&
+            item.startTime === undefined &&
+            !item._omitStartTime
+          ) {
+            item.startTime = new Date().toISOString();
+          }
+          return fn(item);
+        };
+        return;
+      }
       if (
         name !== "storage.onChanged" &&
         name !== "permissions.onAdded" &&
@@ -568,6 +588,7 @@ describe("size-wait interception", () => {
     id,
     url: "https://example.com/big.iso",
     fileSize: -1,
+    startTime: new Date().toISOString(),
   });
 
   beforeEach(() => {
@@ -686,6 +707,7 @@ describe("size-wait interception", () => {
   });
 
   test("a download with no session-start marker is left to the browser", async () => {
+    chrome._session.delete("browserStartTime");
     const item = {
       ...bigItem(41),
       fileSize: 200 * MiB,
@@ -1145,6 +1167,7 @@ describe("master interception toggle", () => {
     id,
     url: "https://example.com/file.zip",
     fileSize: 200 * MiB,
+    startTime: new Date().toISOString(),
   });
 
   const intercepted = (chrome, id) =>
@@ -1208,6 +1231,43 @@ describe("master interception toggle", () => {
     };
     await chrome._listeners["downloads.onCreated"](newItem);
     assert.equal(intercepted(chrome, 9), true);
+  });
+
+  test("onCreated leaves a download with no startTime to the browser", async () => {
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    const bg = loadBackground(chrome);
+    void bg;
+    chrome._session.set("browserStartTime", Date.now());
+    const noStart = {
+      ...item(9),
+      url: "https://example.com/file.zip",
+      fileSize: 100,
+      _omitStartTime: true,
+    };
+    delete noStart.startTime;
+    await chrome._listeners["downloads.onCreated"](noStart);
+    assert.equal(intercepted(chrome, 9), false);
+  });
+
+  test("onCreated leaves a download with an unparseable startTime to the browser", async () => {
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    const bg = loadBackground(chrome);
+    void bg;
+    chrome._session.set("browserStartTime", Date.now());
+    const badStart = {
+      ...item(9),
+      url: "https://example.com/file.zip",
+      fileSize: 100,
+      startTime: "not-a-date",
+    };
+    await chrome._listeners["downloads.onCreated"](badStart);
+    assert.equal(intercepted(chrome, 9), false);
   });
 
   test("automatic interception skips cookie permission and reads when forwarding is off", async () => {
@@ -1347,6 +1407,7 @@ describe("handoff tab separation (review fix 1)", () => {
       id: 31,
       url: "https://example.com/big.iso",
       fileSize: -1,
+      startTime: new Date().toISOString(),
     });
     const viaHttp = chrome._calls.some(
       ([name, url]) => name === "handoff" && url === "https://example.com/big.iso"
@@ -1875,6 +1936,7 @@ describe("size-wait deadline design (review fixes 2 and 3)", () => {
     url: "https://example.com/big.iso",
     fileSize: -1,
     state: "in_progress",
+    startTime: new Date().toISOString(),
   });
   const handedOff = (chrome) =>
     chrome._calls.some(([name]) => name === "handoff");
@@ -3889,6 +3951,7 @@ describe("HTTP handoff to Grab", () => {
       cookieStoreId: "firefox-default",
       fileSize: 10 * 1024 * 1024,
       incognito: false,
+      startTime: new Date().toISOString(),
     };
     chrome._downloads.set(96, { ...item, state: "in_progress" });
     await chrome._listeners["downloads.onCreated"](item);
@@ -3915,6 +3978,7 @@ describe("HTTP handoff to Grab", () => {
       cookieStoreId: "firefox-container-3",
       fileSize: 200 * 1024 * 1024,
       incognito: false,
+      startTime: new Date().toISOString(),
     };
     chrome._downloads.set(97, { ...item, state: "in_progress" });
     await chrome._listeners["downloads.onCreated"](item);
@@ -5172,6 +5236,7 @@ describe("interception across worker restarts and fast downloads", () => {
     });
     loadBackground(chrome);
     // No runtime.onStartup in this session: the marker is unknown.
+    chrome._session.delete("browserStartTime");
     const fresh = {
       id: 7,
       url: "https://example.com/fresh.iso",
