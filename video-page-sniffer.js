@@ -11,6 +11,7 @@
   // Bound that materialization separately from the smaller signature prefix.
   const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
   const MAX_PENDING_CANDIDATES = 16;
+  const MAX_TRACK_LIST_BYTES = 65536;
   const MAX_SEEN_CANDIDATES = 128;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
@@ -848,6 +849,71 @@
     let pendingClosedShadowPort = null;
     let pendingClosedShadowPortTimer = null;
 
+    // Page-context track-list fetch: the worker never fetches page URLs
+    // itself (host-permission fetches bypass CORS and can be steered to
+    // loopback/LAN by rebinding hostnames). The page could fetch this
+    // URL itself; the capped body returns over the bridge port.
+    async function fetchTrackListForBridge(port, requestId, rawUrl) {
+      const reply = (text) => {
+        try { port.postMessage({ type: "track-list-result", requestId, text }); } catch {}
+      };
+      try {
+        if (!active || typeof requestId !== "string" || typeof rawUrl !== "string" || rawUrl.length > 8192) {
+          reply(null);
+          return;
+        }
+        const url = new URL(rawUrl);
+        if (
+          (url.protocol !== "http:" && url.protocol !== "https:") ||
+          url.username ||
+          url.password
+        ) {
+          reply(null);
+          return;
+        }
+        const response = await target.fetch(url.href, { credentials: "omit", redirect: "error" });
+        if (!response || response.ok === false) {
+          reply(null);
+          return;
+        }
+        let text = null;
+        if (response.body && typeof response.body.getReader === "function") {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          const chunks = [];
+          let total = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.byteLength;
+            if (total > MAX_TRACK_LIST_BYTES) {
+              try { await reader.cancel(); } catch {}
+              reply(null);
+              return;
+            }
+            chunks.push(decoder.decode(value, { stream: true }));
+          }
+          chunks.push(decoder.decode());
+          text = chunks.join("");
+        } else {
+          const declared = Number(response.headers?.get?.("content-length"));
+          if (Number.isFinite(declared) && declared > MAX_TRACK_LIST_BYTES) {
+            reply(null);
+            return;
+          }
+          const body = await response.text();
+          text =
+            typeof body === "string" &&
+            new TextEncoder().encode(body).byteLength <= MAX_TRACK_LIST_BYTES
+              ? body
+              : null;
+        }
+        reply(text);
+      } catch {
+        reply(null);
+      }
+    }
+
     function canConnectClosedShadowPort(requestId, secret) {
       return Boolean(
         active &&
@@ -903,6 +969,8 @@
               if (typeof target.__grabSnifferControl === "function") {
                 try { target.__grabSnifferControl("disable"); } catch {}
               }
+            } else if (message.type === "fetch-track-list") {
+              fetchTrackListForBridge(port, message.requestId, message.url);
             }
           }
         }]);

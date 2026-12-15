@@ -138,6 +138,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     );
     return true; // Keep the channel open for the async answer.
   }
+  if (msg && msg.type === "grab-track-list-result") {
+    resolveTrackListFetch(
+      msg.requestId,
+      typeof msg.text === "string" ? msg.text : null,
+    );
+    return false;
+  }
   return onVideoReport(msg, sender);
 });
 
