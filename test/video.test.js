@@ -141,7 +141,7 @@ function makeChrome(shared) {
             if (listener) {
               listener(
                 { type: "grab-track-list-result", requestId: msg.requestId, text },
-                { id: chrome.runtime.id },
+                { id: chrome.runtime.id, tab: { id }, frameId: msg.frameId },
               );
             }
           });
@@ -9169,7 +9169,7 @@ describe("caption sniffing", () => {
           queueMicrotask(() => {
             chrome._listeners["runtime.onMessage"](
               { type: "grab-track-list-result", requestId: msg.requestId, text: null },
-              { id: chrome.runtime.id },
+              { id: chrome.runtime.id, tab: { id: tabId }, frameId: msg.frameId },
             );
           });
         }
@@ -9291,7 +9291,7 @@ describe("caption sniffing", () => {
       queueMicrotask(() => {
         chrome._listeners["runtime.onMessage"](
           { type: "grab-track-list-result", requestId: msg.requestId, text },
-          { id: chrome.runtime.id },
+          { id: chrome.runtime.id, tab: { id: tabId }, frameId: msg.frameId },
         );
       });
     };

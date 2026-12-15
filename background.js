@@ -142,6 +142,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     resolveTrackListFetch(
       msg.requestId,
       typeof msg.text === "string" ? msg.text : null,
+      sender,
     );
     return false;
   }

@@ -134,9 +134,16 @@ const MAX_PENDING_TRACK_LISTS_PER_TAB = 16;
 const pendingTrackLists = new Map();
 const pendingTrackListFetches = new Map();
 
-function resolveTrackListFetch(requestId, text) {
+function resolveTrackListFetch(requestId, text, sender) {
   const pending = pendingTrackListFetches.get(requestId);
   if (!pending) return;
+  // Only the requested frame may answer: a sibling frame's reply (or a
+  // hostile frame racing it) must not resolve — or burn — this fetch.
+  if (
+    !sender ||
+    sender.tab?.id !== pending.tabId ||
+    sender.frameId !== pending.frameId
+  ) return;
   pendingTrackListFetches.delete(requestId);
   clearTimeout(pending.timer);
   pending.resolve(typeof text === "string" ? text : null);
@@ -157,7 +164,12 @@ function fetchTrackListViaPage(details) {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
-    const entry = { resolve, timer: null };
+    const entry = {
+      resolve,
+      timer: null,
+      tabId: details.tabId,
+      frameId: details.frameId,
+    };
     entry.timer = setTimeout(() => {
       if (pendingTrackListFetches.delete(requestId)) resolve(null);
     }, TRACK_LIST_FETCH_TIMEOUT_MS);
@@ -169,12 +181,16 @@ function fetchTrackListViaPage(details) {
       }
     };
     try {
-      const sent = chrome.tabs.sendMessage(details.tabId, {
-        type: "grab-fetch-track-list",
-        requestId,
-        url: details.url,
-        frameId: details.frameId,
-      });
+      const sent = chrome.tabs.sendMessage(
+        details.tabId,
+        {
+          type: "grab-fetch-track-list",
+          requestId,
+          url: details.url,
+          frameId: details.frameId,
+        },
+        { frameId: details.frameId },
+      );
       if (sent && typeof sent.catch === "function") sent.catch(fail);
     } catch {
       fail();
