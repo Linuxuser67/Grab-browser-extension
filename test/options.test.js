@@ -493,3 +493,13 @@ test("the reveal toggle unmasks and re-masks the pairing code", () => {
   assert.equal(reveal.attributes.get("aria-label"), "Show pairing code");
   assert.equal(reveal.textContent, "Show");
 });
+
+test("options page text starts at the line start, not centered, with short hints", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "options.html"), "utf8");
+  assert.doesNotMatch(html, /margin:\s*\d+px\s+auto/, "options column must not be centered with auto margins");
+  assert.match(html, /margin:\s*32px 24px/, "desktop options start at the inline-start margin");
+  assert.doesNotMatch(html, /<p class="hint">\s*When on, downloads are cancelled/, "visible hint copy stays short");
+  assert.doesNotMatch(html, /<p class="hint">\s*Offered qualities/, "visible hint copy stays short");
+  assert.match(html, /title="[^"]*Blob and data URLs/, "full explanation is available on hover");
+  assert.match(html, /title="[^"]*network requests/, "detection explanation is available on hover");
+});

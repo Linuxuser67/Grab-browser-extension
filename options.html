@@ -24,8 +24,8 @@
       }
       body {
         max-width: 640px;
-        margin: 32px auto;
-        padding: 0 24px;
+        margin: 32px 24px;
+        padding: 0;
         color: var(--fg);
         background: var(--bg);
         font: 14px/1.5 system-ui, sans-serif;
@@ -143,8 +143,8 @@
       }
       @media (max-width: 560px) {
         body {
-          margin: 20px auto;
-          padding: 0 16px;
+          margin: 20px 16px;
+          padding: 0;
         }
       }
     </style>
@@ -155,31 +155,33 @@
       <fieldset>
         <legend>Downloads</legend>
         <div class="setting">
-          <label class="checkbox">
+          <label
+            class="checkbox"
+            title="When on, browser downloads are cancelled and opened in Grab instead. Blob and data URLs always stay in the browser. Automatic interception requires pairing with Grab; while unpaired, downloads stay in the browser."
+          >
             <input type="checkbox" id="interceptDownloads" />
             <span>Automatically send browser downloads to Grab</span>
           </label>
-          <p class="hint">
-            When on, downloads are cancelled in the browser and opened in Grab
-            instead. Blob and data URLs can't be handed off and always stay in the
-            browser. Automatic interception requires pairing with Grab; while
-            unpaired, downloads stay in the browser.
-          </p>
+          <p class="hint">Downloads open in Grab instead. Requires pairing.</p>
         </div>
 
         <div class="setting">
-          <label for="minSizeMB">Only intercept downloads of at least</label>
+          <label for="minSizeMB" title="Downloads smaller than this stay in the browser."
+            >Only intercept downloads of at least</label
+          >
           <div class="size-row">
             <input type="number" id="minSizeMB" min="0" step="1" />
             <span>MB</span>
           </div>
-          <p class="hint">
-            Smaller downloads stay in the browser. 0 intercepts everything.
-          </p>
+          <p class="hint">0 intercepts everything.</p>
         </div>
 
         <div class="setting">
-          <label for="skipTypes">Don't intercept these file types</label>
+          <label
+            for="skipTypes"
+            title="File extensions that stay in the browser, comma-separated."
+            >Don't intercept these file types</label
+          >
           <input type="text" id="skipTypes" placeholder="pdf, jpg, png" />
           <p class="hint">Comma-separated extensions, e.g. <code>pdf, jpg</code>.</p>
         </div>
@@ -195,15 +197,16 @@
         </div>
 
         <div class="setting">
-          <label class="checkbox">
+          <label
+            class="checkbox"
+            title="Turning this on asks for access to web pages (to see which videos are playing) and to network requests (to find streams). Both are dropped again when you turn it off."
+          >
             <input type="checkbox" id="detectVideos" />
             <span>Detect videos playing in tabs</span>
           </label>
           <p class="hint">
-            Offered qualities appear in the right-click menu under “Videos detected
-            by Grab”. Turning this on asks for access to web pages (to see which
-            videos are playing) and to network requests (to find streams); both
-            are dropped again when you turn it off. Reload open tabs afterwards.
+            Found videos appear in the right-click menu. Reload open tabs after
+            turning this on.
           </p>
           <p class="hint" id="detectVideosNote" role="status" aria-live="polite"></p>
         </div>
@@ -212,7 +215,11 @@
       <fieldset>
         <legend>Pairing</legend>
         <div class="setting">
-          <label for="pairingCode">Pairing code from Grab</label>
+          <label
+            for="pairingCode"
+            title="Pairing verifies Grab's identity and signs what the extension sends. With cookie sharing on, site cookies are shared so Grab can download pages that need them. Without a code, only links are sent."
+            >Pairing code from Grab</label
+          >
           <div class="pairing-row">
             <input
               type="password"
@@ -231,25 +238,23 @@
             </button>
           </div>
           <p class="hint" id="pairingHelp">
-            Find it in Grab → Preferences → Browser extension.
-            With a code, the extension checks that it is talking to Grab, signs what
-            it sends, and shares the site's cookies — while cookie forwarding is on
-            below — so Grab can download pages that need them. Without one, only
-            links are sent. Leave empty to unpair.
+            Find it in Grab → Preferences → Browser. Empty unpairs.
           </p>
         </div>
         <button type="button" id="savePairing">Save &amp; verify</button>
         <span id="pairingStatus" class="hint" role="status" aria-live="polite"></span>
 
         <div class="setting">
-          <label class="checkbox">
+          <label
+            class="checkbox"
+            title="When off, only links are handed over, even while paired."
+          >
             <input type="checkbox" id="forwardCookies" />
             <span>Share site cookies with Grab</span>
           </label>
           <p class="hint">
-            When on, a paired handoff sends the site's cookies so Grab can
-            download pages that need them. Turn this off to hand over links only,
-            even while paired.
+            When on, paired handoffs include this site's cookies for pages that
+            need them.
           </p>
           <p class="hint" id="forwardCookiesStatus" role="status" aria-live="polite"></p>
         </div>
