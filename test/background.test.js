@@ -333,7 +333,11 @@ function makeChrome(shared) {
       openOptionsPage: async () => calls.push(["runtime.openOptionsPage"]),
     },
     permissions: {
+      // A detection-enabled install has both optional permissions granted;
+      // opt-out tests replace this mock wholesale.
+      contains: async () => true,
       onAdded: capture("permissions.onAdded"),
+      onRemoved: capture("permissions.onRemoved"),
     },
     action: {
       onClicked: capture("action.onClicked"),
@@ -1277,8 +1281,8 @@ describe("master interception toggle", () => {
     });
     let permissionChecks = 0;
     chrome.permissions = {
-      contains: async () => {
-        permissionChecks += 1;
+      contains: async (query) => {
+        if ((query?.permissions || []).includes("cookies")) permissionChecks += 1;
         return true;
       },
     };

@@ -1877,6 +1877,9 @@ registerSniffer();
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = info.menuItemId;
   if (typeof id === "string" && id.startsWith(VIDEO_ITEM_PREFIX)) {
+    // Creators must not trust detectVideosOn until the startup gate has
+    // resolved it (it now also awaits the permission checks).
+    await videoSettingsReady;
     // A detected video: same explicit-send channel as the main item (the
     // user picked this tab), not the background-tab interception channel.
     // Resolve the URL, frame and owner as one snapshot. After a worker
@@ -1996,7 +1999,10 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     }
   }
   if (changes.detectVideos) {
-    videoUi.detectVideosOn = changes.detectVideos.newValue !== false;
+    videoUi.detectVideosOn =
+      changes.detectVideos.newValue !== false &&
+      (await hasVideoAccess()) &&
+      (await hasVideoScripting());
     if (!videoUi.detectVideosOn) clearAllVideoUi();
     syncVideoScript();
   }

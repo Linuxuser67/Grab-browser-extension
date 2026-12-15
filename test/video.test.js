@@ -109,6 +109,13 @@ function makeChrome(shared) {
         return item ? [item] : [];
       },
     },
+    permissions: {
+      // A detection-enabled install has both optional permissions granted;
+      // opt-out tests replace this mock wholesale.
+      contains: async () => true,
+      onAdded: capture("permissions.onAdded"),
+      onRemoved: capture("permissions.onRemoved"),
+    },
     tabs: {
       update: (a, b) => calls.push(["tabs.update", b !== undefined ? b : a, b !== undefined ? a : undefined]),
       create: async (props) => {
@@ -7774,6 +7781,7 @@ describe("opt-in video access", () => {
 
     state.granted = true;
     state.webRequest = true;
+    state.scripting = true;
     await bg.syncVideoScript();
     assert.equal(state.registered.length, 3);
     const [pageSniffer, bridge, script] = state.registered;
@@ -7820,6 +7828,64 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 0, "page access revoked: stays unregistered");
   });
 
+  test("sync does not register when scripting is revoked but webRequest remains", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    state.scripting = false;
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 0, "revoked scripting permission: nothing registered");
+  });
+
+  test("startup does not resurrect detection when scripting was revoked", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    state.scripting = false;
+    const bg = loadBackground(chrome);
+    await tick(50);
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 771,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/master.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    const finds = bg._videoFinds.get(771);
+    assert.equal(
+      finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
+      0,
+      "revoked scripting permission: nothing is detected at startup",
+    );
+  });
+
+  test("a settings change does not resurrect detection without scripting", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    state.scripting = false;
+    const bg = loadBackground(chrome);
+    await tick(50);
+    await chrome._listeners["storage.onChanged"](
+      { detectVideos: { newValue: true } },
+      "sync",
+    );
+    await tick(30);
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 772,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/master.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    const finds = bg._videoFinds.get(772);
+    assert.equal(
+      finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
+      0,
+      "settings change without scripting permission: nothing is detected",
+    );
+  });
+
   test("cookie-only page access does not enable video detection", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, false);
@@ -7832,6 +7898,7 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 0, "site access alone is not video consent");
 
     state.webRequest = true;
+    state.scripting = true;
     await bg.syncVideoScript();
     assert.equal(state.registered.length, 3, "video permission plus site access enables all detector scripts");
 
