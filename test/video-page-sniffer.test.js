@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, describe } = require("node:test");
-const { detectManifestKind, normalizeHttpUrl, installPageSniffer } = require("../video-page-sniffer.js");
+const { detectManifestKind, normalizeHttpUrl, installPageSniffer, snifferChannel } = require("../video-page-sniffer.js");
 const URL_CASES = JSON.parse(fs.readFileSync(
   path.join(__dirname, "fixtures", "manifest-url-candidates.json"),
   "utf8",
@@ -27,8 +27,8 @@ function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
     postMessage(data, _origin, transfer) {
       // Legacy "ready" handshake: deliver queued candidates through a
       // fake bridge port so candidate listeners observe the same events.
-      if (data && data.type === "ready" && typeof page.__grabSnifferPortReady === "function") {
-        page.__grabSnifferPortReady({
+      if (data && data.type === "ready" && typeof snifferChannel.onPortReady === "function") {
+        snifferChannel.onPortReady({
           postMessage: (message) => {
             const event = { source: page, data: message, origin: page.location.origin, isTrusted: true };
             for (const listener of listeners.get("message") || []) listener(event);
@@ -183,13 +183,18 @@ describe("page response observation", () => {
     });
     installPageSniffer(page);
     const portMessages = [];
-    page.__grabSnifferPortReady({ postMessage: (m) => portMessages.push(m) });
+    snifferChannel.onPortReady({ postMessage: (m) => portMessages.push(m) });
     await page.fetch("https://cdn.example.com/api/opaque?token=abc");
     await flushTasks();
     assert.equal(portMessages.length, 1);
     assert.equal(portMessages[0].url, "https://cdn.example.com/api/opaque?token=abc");
     assert.equal(portMessages[0].kind, "hls");
     assert.deepEqual(windowCandidates, []);
+    assert.deepEqual(
+      Object.keys(page).filter((k) => k.startsWith("__grabSniffer")),
+      [],
+      "no sniffer capability is exposed as a window property",
+    );
   });
 
   test("disable restores original fetch and XHR methods", () => {
@@ -211,13 +216,13 @@ describe("page response observation", () => {
     assert.notStrictEqual(page.fetch, originalFetch);
     assert.notStrictEqual(FakeXhr.prototype.open, originalOpen);
     assert.notStrictEqual(FakeXhr.prototype.send, originalSend);
-    page.__grabSnifferControl("disable");
+    snifferChannel.onControl("disable");
 
     assert.strictEqual(page.fetch, originalFetch);
     assert.strictEqual(FakeXhr.prototype.open, originalOpen);
     assert.strictEqual(FakeXhr.prototype.send, originalSend);
 
-    page.__grabSnifferControl("enable");
+    snifferChannel.onControl("enable");
 
     assert.notStrictEqual(page.fetch, originalFetch);
     assert.notStrictEqual(FakeXhr.prototype.open, originalOpen);
