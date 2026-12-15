@@ -695,6 +695,37 @@ describe("closed Shadow DOM observer", () => {
     assert.deepEqual(reports, [], "wrong-secret transfers are never published");
   });
 
+  test("page-context track fetch rejects declared-oversize bodies without reading them", async () => {
+    const page = createPage();
+    let textCalls = 0;
+    page.fetch = async () => ({
+      ok: true,
+      headers: {
+        get: (name) => (name.toLowerCase() === "content-length" ? "70000" : null),
+      },
+      text: async () => {
+        textCalls += 1;
+        return " ".repeat(70000);
+      },
+    });
+    installClosedShadowVideoSniffer(page);
+    const results = [];
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage(message) { results.push(message); },
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.requestTrackListFetch("req-oversize", "https://cdn.example.net/subs/huge.json");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(textCalls, 0, "the declared-oversize body is never buffered");
+    assert.deepEqual(results, [
+      { type: "grab-track-list-result", requestId: "req-oversize", text: null },
+    ]);
+  });
+
   test("a synthetic port-transfer event cannot replace the MAIN-world channel", async () => {
     const page = createPage();
     const reports = [];
