@@ -1773,12 +1773,21 @@ async function onSniffedResponse(details) {
   const kind = classifyStream(details.url, contentType, details);
   await videoSettingsReady;
   if (!videoUi.detectVideosOn) return;
+  // Error responses are not streams: never store them or re-fetch track
+  // lists from them (a redirect/error body is not a manifest or captions).
+  // Real webRequest events always carry a numeric statusCode; synthetic
+  // internal calls without one keep their previous behavior. Partial (206)
+  // media responses still count: they prove the media file exists, and
+  // wholeVideoMediaSize drops their size.
+  if (
+    Number.isFinite(details.statusCode) &&
+    details.statusCode !== 200 &&
+    !(kind === "media" && details.statusCode === 206)
+  ) return;
   if (kind === null) {
     await noteSniffedTrackListCaptions(details, contentType);
     return;
   }
-  // Do not surface redirects or HTTP error pages as a stream based on URL shape alone.
-  if (isTextHlsManifestCandidate(details.url) && details.statusCode !== 200) return;
   // Same per-tab/per-frame budget as the body-verified path: this sniff
   // route reaches the same noteSniffed result and must not bypass it.
   if (
