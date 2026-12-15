@@ -152,6 +152,36 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("sniffs a named text playlist by body when the URL ends in playlist.txt", async () => {
+    const url = "https://cdn.example.com/hls/playlist.txt?token=abc";
+    // URL-only candidacy (the shared fixture contract) still rejects named
+    // text endpoints; the body-verified path accepts them.
+    assert.equal(
+      normalizeHttpUrl(url, { location: { href: "https://player.example/watch" } }),
+      null,
+    );
+    const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+      status: 200,
+      headers: { "content-type": "text/plain" },
+    });
+    const page = createPage(async () => response);
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    await page.fetch(url);
+    await flushTasks();
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await flushTasks();
+    assert.equal(candidates.length, 1, "body-verified playlist.txt must candidate");
+    assert.equal(candidates[0].url, url);
+    assert.equal(candidates[0].kind, "hls");
+  });
+
   test("window disable messages do not disable the page sniffer", async () => {
     const response = new Response("#EXTM3U\n", {
       status: 200,
