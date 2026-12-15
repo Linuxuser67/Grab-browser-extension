@@ -9063,6 +9063,49 @@ describe("caption sniffing", () => {
     }
   });
 
+  test("track-list fetch targets only the requesting frame and ignores wrong-frame replies", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 432;
+    const deliveries = [];
+    chrome.tabs.sendMessage = async (id, msg, options) => {
+      chrome._calls.push(["tabs.sendMessage", id, msg, options]);
+      if (msg?.type === "grab-fetch-track-list") deliveries.push({ msg, options });
+    };
+    await sniff(chrome, tabId, "https://cdn.example.com/clip.mp4", [
+      header("content-type", "video/mp4"),
+    ], 0, 1000);
+    const sniffing = sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+      header("content-type", "application/json"),
+    ], 3, 2000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(deliveries.length, 1, "one page fetch was requested");
+    assert.equal(deliveries[0].options?.frameId, 3, "the request targets frame 3 only");
+
+    const reply = (frameId, file) => chrome._listeners["runtime.onMessage"](
+      {
+        type: "grab-track-list-result",
+        requestId: deliveries[0].msg.requestId,
+        text: JSON.stringify([{ file, label: "English", kind: "captions" }]),
+      },
+      { id: chrome.runtime.id, tab: { id: tabId }, frameId },
+    );
+    reply(99, "https://evil.example.net/wrong.vtt");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(
+      bg.captionCandidatesForFrame(tabId, 0),
+      [],
+      "a reply from the wrong frame does not resolve the fetch",
+    );
+
+    reply(3, "https://cdn.example.net/captions.en.vtt");
+    await sniffing;
+    assert.deepEqual(
+      bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
+      ["https://cdn.example.net/captions.en.vtt"],
+    );
+  });
+
   test("track-list fetch runs in the page context, not the worker", async () => {
     const originalFetch = globalThis.fetch;
     const fetches = [];
