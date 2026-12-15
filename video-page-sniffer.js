@@ -12,6 +12,10 @@
   const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
   const MAX_PENDING_CANDIDATES = 16;
   const MAX_TRACK_LIST_BYTES = 65536;
+  // Port + hooks shared by the two MAIN-world installs in this file.
+  // Closure-scoped on purpose: window properties would be readable and
+  // callable by any page script (the port is a capability).
+  const snifferChannel = { port: null, portTarget: null, onPortReady: null, onControl: null };
   const MAX_SEEN_CANDIDATES = 128;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
@@ -120,7 +124,7 @@
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
-    target.__grabSnifferControl = (type) => {
+    snifferChannel.onControl = (type) => {
       if (type === "disable") {
         active = false;
         for (const reader of activeReaders) {
@@ -145,14 +149,16 @@
         }
       }
     };
-    target.__grabSnifferPortReady = (port) => {
+    snifferChannel.onPortReady = (port) => {
       snifferPort = port;
       bridgeReady = true;
       while (pending.length > 0) {
         try { port.postMessage(pending.shift()); } catch { break; }
       }
     };
-    if (target.__grabSnifferPort) target.__grabSnifferPortReady(target.__grabSnifferPort);
+    if (snifferChannel.port && snifferChannel.portTarget === target) {
+      snifferChannel.onPortReady(snifferChannel.port);
+    }
 
     function inspectText(url, contentType, value) {
       if (!genericContentType(contentType)) return;
@@ -332,7 +338,7 @@
       }
     }
 
-    // Bridge discovery is port-driven now (see __grabSnifferPortReady);
+    // Bridge discovery is port-driven now (see snifferChannel.onPortReady);
     // candidates queued before the port connects flush on arrival.
     return true;
   }
@@ -950,9 +956,10 @@
             pendingClosedShadowPortTimer = null;
             pendingClosedShadowPort = null;
             closedShadowPort = port;
-            target.__grabSnifferPort = port;
-            if (typeof target.__grabSnifferPortReady === "function") {
-              try { target.__grabSnifferPortReady(port); } catch {}
+            snifferChannel.port = port;
+            snifferChannel.portTarget = target;
+            if (typeof snifferChannel.onPortReady === "function") {
+              try { snifferChannel.onPortReady(port); } catch {}
             }
           } else if (closedShadowPort === port && message) {
             if (message.type === "snapshot-request") {
@@ -960,14 +967,14 @@
             } else if (message.type === "enable") {
               active = true;
               start();
-              if (typeof target.__grabSnifferControl === "function") {
-                try { target.__grabSnifferControl("enable"); } catch {}
+              if (typeof snifferChannel.onControl === "function") {
+                try { snifferChannel.onControl("enable"); } catch {}
               }
             } else if (message.type === "disable") {
               active = false;
               stop();
-              if (typeof target.__grabSnifferControl === "function") {
-                try { target.__grabSnifferControl("disable"); } catch {}
+              if (typeof snifferChannel.onControl === "function") {
+                try { snifferChannel.onControl("disable"); } catch {}
               }
             } else if (message.type === "fetch-track-list") {
               fetchTrackListForBridge(port, message.requestId, message.url);
@@ -1035,6 +1042,7 @@
       normalizeHttpUrl,
       installPageSniffer,
       installClosedShadowVideoSniffer,
+      snifferChannel,
     };
   }
   if (page) {
