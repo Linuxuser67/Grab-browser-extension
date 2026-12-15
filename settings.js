@@ -150,11 +150,14 @@ function bindSettingsForm(doc, options = {}) {
     if (els.detect.checked) {
       setDetectNote("");
       if (options.deferPermissionPrompt) {
-        // Popup: never prompt here (the prompt would close the popup).
+        // Popup: never prompt here (the prompt would close the popup) and
+        // never navigate away either; stay put with guidance. The popup's
+        // own Options button remains the deliberate route to granting.
         if (!(await hasVideoAccess())) {
           els.detect.checked = false;
-          setDetectNote("Opening Options to grant access to web pages.");
-          chrome.runtime.openOptionsPage();
+          setDetectNote(
+            "Video detection needs access to web pages. Use the Options button above to grant it.",
+          );
           return;
         }
       } else if (!(await requestVideoAccess())) {
