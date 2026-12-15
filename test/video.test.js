@@ -8132,7 +8132,7 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 0, "revoked scripting permission: nothing registered");
   });
 
-  test("startup does not resurrect detection when scripting was revoked", async () => {
+  test("startup still sniffs via webRequest when scripting was revoked", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, true);
     state.scripting = false;
@@ -8149,12 +8149,12 @@ describe("opt-in video access", () => {
     const finds = bg._videoFinds.get(771);
     assert.equal(
       finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
-      0,
-      "revoked scripting permission: nothing is detected at startup",
+      1,
+      "revoked scripting permission: webRequest sniffing still detects at startup",
     );
   });
 
-  test("a settings change does not resurrect detection without scripting", async () => {
+  test("a settings change still enables webRequest sniffing without scripting", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, true);
     state.scripting = false;
@@ -8176,8 +8176,8 @@ describe("opt-in video access", () => {
     const finds = bg._videoFinds.get(772);
     assert.equal(
       finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
-      0,
-      "settings change without scripting permission: nothing is detected",
+      1,
+      "settings change without scripting permission: webRequest sniffing still detects",
     );
   });
 
@@ -8339,6 +8339,30 @@ describe("opt-in video access", () => {
     );
     await tick();
     assert.equal(bg._videoFinds.has(9), false, "reports stay dropped after revocation");
+  });
+
+  test("revoking scripting alone keeps webRequest detection on", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+    await tick(50);
+
+    state.scripting = false;
+    state.onRemoved({ permissions: ["scripting"], origins: [] });
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 773,
+      frameId: 0,
+      url: "https://cdn.example.com/hls/master.m3u8",
+      statusCode: 200,
+      timeStamp: 1000,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    const finds = bg._videoFinds.get(773);
+    assert.equal(
+      finds ? (finds.sniffedByFrame.get(0)?.length || 0) : 0,
+      1,
+      "scripting revocation unregisters page scripts but must not stop webRequest sniffing",
+    );
   });
 
   test("a registered content-script definition is reconciled when its files drift", async () => {

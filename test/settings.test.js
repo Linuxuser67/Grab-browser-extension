@@ -231,6 +231,16 @@ test("releaseUnusedPermissions: video detection keeps page access and webRequest
   assert.deepEqual(state.removals, [{ permissions: ["cookies"] }]);
 });
 
+test("releaseUnusedPermissions: webRequest detection without scripting keeps access", async () => {
+  const { state, context } = setup({
+    sync: { detectVideos: true },
+    grant: true,
+    grantedPermissions: { scripting: false },
+  });
+  await context.releaseUnusedPermissions();
+  assert.deepEqual(state.removals, [{ permissions: ["cookies"] }]);
+});
+
 test("releaseUnusedPermissions: default-on without page access counts as off", async () => {
   const { state, context } = setup({ sync: {}, grant: false });
   await context.releaseUnusedPermissions();
@@ -276,8 +286,8 @@ test("detection stored as on but without page access shows as off, with a note",
   context.bindSettingsForm(doc);
   await tick();
   await tick();
-  assert.equal(elements.get("detectVideos").checked, false);
-  assert.match(elements.get("detectVideosNote").textContent, /Needs access/);
+  assert.equal(elements.get("detectVideos").checked, true);
+  assert.doesNotMatch(elements.get("detectVideosNote").textContent, /Needs access/);
 });
 
 test("detection stored as on with access granted shows as on", async () => {
@@ -288,7 +298,7 @@ test("detection stored as on with access granted shows as on", async () => {
   assert.equal(elements.get("detectVideos").checked, true);
 });
 
-test("detection stored as on with only webRequest shows as off until scripting is granted", async () => {
+test("detection stored as on with only webRequest shows as on", async () => {
   const { elements, context, doc } = setup({
     sync: { detectVideos: true },
     grant: true,
@@ -301,7 +311,7 @@ test("detection stored as on with only webRequest shows as off until scripting i
   assert.match(elements.get("detectVideosNote").textContent, /Needs access/);
 });
 
-test("the popup routes an upgrade to Options when scripting is missing", async () => {
+test("the popup saves normally when webRequest is granted but scripting is missing", async () => {
   const { state, elements, context, doc } = setup({
     sync: { detectVideos: false },
     grant: true,
@@ -313,8 +323,9 @@ test("the popup routes an upgrade to Options when scripting is missing", async (
   box.checked = true;
   await box.listeners.get("change")();
   assert.equal(state.requests.length, 0);
-  assert.equal(state.optionsOpened, 1);
-  assert.equal(box.checked, false);
+  assert.equal(state.optionsOpened, 0);
+  assert.equal(box.checked, true);
+  assert.equal(state.sync.detectVideos, true);
 });
 
 test("turning detection on asks for page access, webRequest and scripting, then saves", async () => {
