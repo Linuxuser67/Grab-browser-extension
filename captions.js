@@ -126,9 +126,11 @@ function captionTracksFromJson(value, baseUrl) {
 
 const MAX_TRACK_LIST_BYTES = 65536;
 const MAX_TRACK_LIST_ATTEMPTS = 512;
+const MAX_TRACK_LIST_ATTEMPTS_PER_TAB = 64;
 const TRACK_LIST_FETCH_TIMEOUT_MS = 3000;
 const trackListAttempts = new Set();
 const MAX_PENDING_TRACK_LISTS = 64;
+const MAX_PENDING_TRACK_LISTS_PER_TAB = 16;
 const pendingTrackLists = new Map();
 
 /// Per-tab generation for track-list fetches: bumped whenever a tab's UI
@@ -211,6 +213,11 @@ async function readTrackListText(response) {
 /// (bounded size/time, attempted URLs cached, no cookies or redirects)
 /// and record its caption tracks for the requesting frame.
 async function noteSniffedTrackListCaptions(details, contentType) {
+  // Snapshot at entry: a navigation/clear during the restore await below
+  // bumps these, and queueing or fetching afterwards would resurrect the
+  // previous page's config into the new page's finds.
+  const tabGeneration = trackListGeneration(details.tabId);
+  const globalEpoch = trackListEpoch;
   const ct = String(contentType || "").toLowerCase();
   let path = "";
   try {
@@ -239,6 +246,10 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   // a config that arrives before any video does not burn its attempt
   // slot, so its later re-issue (after a manifest sniff) can still parse.
   await restoreVideoFinds(details.tabId);
+  if (
+    trackListGeneration(details.tabId) !== tabGeneration ||
+    trackListEpoch !== globalEpoch
+  ) return;
   const finds = videoFinds.get(details.tabId);
   const hasDetectedVideo = finds && [
     finds.frames, finds.sniffedByFrame, finds.mediaByFrame,
@@ -249,7 +260,19 @@ async function noteSniffedTrackListCaptions(details, contentType) {
     // before any sniffable manifest and may never be re-issued. Bounded
     // FIFO so a busy tab cannot grow this without limit.
     const pendingKey = `${details.tabId}\n${details.frameId}\n${details.url}`;
-    if (pendingTrackLists.size >= MAX_PENDING_TRACK_LISTS) {
+    // Per-tab cap first: a flooding tab evicts only its own oldest entry,
+    // never another tab's queued configs. The global cap is the backstop.
+    const tabPrefix = `${details.tabId}\n`;
+    let sameTabPending = 0;
+    let oldestSameTabKey = null;
+    for (const key of pendingTrackLists.keys()) {
+      if (!key.startsWith(tabPrefix)) continue;
+      sameTabPending += 1;
+      if (oldestSameTabKey === null) oldestSameTabKey = key;
+    }
+    if (sameTabPending >= MAX_PENDING_TRACK_LISTS_PER_TAB && oldestSameTabKey !== null) {
+      pendingTrackLists.delete(oldestSameTabKey);
+    } else if (pendingTrackLists.size >= MAX_PENDING_TRACK_LISTS) {
       pendingTrackLists.delete(pendingTrackLists.keys().next().value);
     }
     pendingTrackLists.set(pendingKey, {
@@ -257,6 +280,8 @@ async function noteSniffedTrackListCaptions(details, contentType) {
       frameId: details.frameId,
       url: details.url,
       timeStamp: details.timeStamp,
+      generation: tabGeneration,
+      epoch: globalEpoch,
       // Preserve headers so the drain re-run keeps the Content-Length
       // pre-check instead of relying only on the streaming cap.
       responseHeaders: details.responseHeaders || [],
@@ -265,12 +290,19 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   }
   const key = `${details.tabId}\n${details.frameId}\n${details.url}`;
   if (trackListAttempts.has(key)) return;
-  // Fail closed at capacity: evicting would forget attempted URLs and
-  // let a page with endless distinct configs force unbounded re-fetches.
+  // Per-tab quota first: one tab's endless configs must not consume the
+  // global budget other tabs need. Fail closed at either cap: evicting
+  // would forget attempted URLs and force unbounded re-fetches.
+  const tabPrefix = `${details.tabId}\n`;
+  let sameTabAttempts = 0;
+  for (const attempted of trackListAttempts) {
+    if (attempted.startsWith(tabPrefix)) sameTabAttempts += 1;
+  }
+  if (sameTabAttempts >= MAX_TRACK_LIST_ATTEMPTS_PER_TAB) return;
   if (trackListAttempts.size >= MAX_TRACK_LIST_ATTEMPTS) return;
   trackListAttempts.add(key);
-  const generation = trackListGeneration(details.tabId);
-  const epoch = trackListEpoch;
+  const generation = tabGeneration;
+  const epoch = globalEpoch;
   let text;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TRACK_LIST_FETCH_TIMEOUT_MS);
@@ -345,6 +377,12 @@ function drainPendingTrackLists(tabId) {
   for (const [key, pending] of [...pendingTrackLists]) {
     if (pending.tabId !== tabId) continue;
     pendingTrackLists.delete(key);
+    // Queued before a navigation/clear: dropping it is the whole point of
+    // stamping entries at queue time.
+    if (
+      pending.generation !== trackListGeneration(tabId) ||
+      pending.epoch !== trackListEpoch
+    ) continue;
     void noteSniffedTrackListCaptions(
       {
         tabId: pending.tabId,
