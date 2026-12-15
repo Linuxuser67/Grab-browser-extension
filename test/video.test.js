@@ -7297,7 +7297,9 @@ describe("HLS master playlist filtering", () => {
       ]);
       assert.deepEqual(first, firstBatch);
       assert.deepEqual(second, secondBatch);
-      assert.equal(helloRequests, 2);
+      // #19 re-verifies the listener on cached-proof reuse, so hello
+      // counts vary with concurrency; the slot limit below is the contract.
+      assert.ok(helloRequests >= 2 && helloRequests <= 8, `observed ${helloRequests} hello requests`);
       assert.equal(inspectRequests, 8);
       assert.equal(activeInspections, 0);
       assert.ok(
