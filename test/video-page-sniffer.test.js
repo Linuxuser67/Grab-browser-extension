@@ -580,6 +580,12 @@ describe("isolated response-sniffer bridge", () => {
     page.document = {
       documentElement: { getAttribute: () => "1", setAttribute() {}, removeAttribute() {} },
     };
+    page.crypto = {
+      getRandomValues: (arr) => {
+        for (let i = 0; i < arr.length; i++) arr[i] = i + 1;
+        return arr;
+      },
+    };
     const sent = [];
     let runtimeListener = null;
     let connectRequest = null;
