@@ -12,7 +12,7 @@
   const CLOSED_SHADOW_READY_ATTRIBUTE = "data-grab-closed-shadow-ready";
   const ALLOWED_KINDS = new Set(["hls", "dash"]);
 
-  function installClosedShadowVideoBridge(target) {
+  function installClosedShadowVideoBridge(target, runtimeExtension) {
     if (
       !target ||
       typeof target.addEventListener !== "function" ||
@@ -28,6 +28,8 @@
     let disposed = false;
     const subscribers = new Set();
     let requestId = null;
+    let currentSecret = null;
+    let desiredControl = null;
     try {
       const bytes = new Uint8Array(16);
       target.crypto.getRandomValues(bytes);
@@ -48,8 +50,41 @@
 
     function onPortMessage(event) {
       const message = event && event.data;
-      if (!message || message.type !== "closed-shadow-videos") return;
+      if (!message) return;
+      if (message.type === "candidate") {
+        forwardCandidate(message);
+        return;
+      }
+      if (message.type !== "closed-shadow-videos") return;
       publish(message);
+    }
+
+    // Candidates arrive only over this port (created by the genuine
+    // MAIN-world sniffer handshake), never as window messages.
+    function forwardCandidate(message) {
+      const { url: rawUrl, kind } = message;
+      if (typeof rawUrl !== "string" || rawUrl.length > 8192 || !ALLOWED_KINDS.has(kind)) return;
+      let url;
+      try {
+        url = new URL(rawUrl);
+      } catch {
+        return;
+      }
+      if (
+        (url.protocol !== "http:" && url.protocol !== "https:") ||
+        url.username ||
+        url.password
+      ) return;
+      try {
+        const result = runtimeExtension?.runtime?.sendMessage({
+          type: "grab-manifest-body-detected",
+          url: url.href,
+          kind,
+        });
+        if (result && typeof result.catch === "function") result.catch(() => {});
+      } catch {
+        // The worker can be restarting or the extension can be updating.
+      }
     }
 
     function onPortTransfer(event) {
@@ -66,10 +101,11 @@
 
       const transferredPort = event.ports && event.ports[0];
       if (!transferredPort) return;
-      // requestId is a page-visible correlation value, not authentication.
+      // requestId + the rotating secret echo tie the transfer to the
+      // genuine sniffer handshake; blind forgeries fail either check.
       // Close unrelated transfers and stop later page listeners from seeing
       // the transferred endpoint when this capture listener wins the race.
-      if (event.data.requestId !== requestId) {
+      if (event.data.requestId !== requestId || event.data.secret !== currentSecret) {
         if (typeof event.stopImmediatePropagation === "function") {
           event.stopImmediatePropagation();
         }
@@ -89,6 +125,9 @@
       if (retryTimer !== null) target.clearInterval(retryTimer);
       retryTimer = null;
       port.postMessage({ type: "port-ready", requestId });
+      if (desiredControl) {
+        try { port.postMessage({ type: desiredControl }); } catch {}
+      }
       requestId = null;
       requestSnapshot();
     }
@@ -113,10 +152,18 @@
       // while that observer is plainly absent.
       if (!mainObserverReady()) return;
       try {
+        const bytes = new Uint8Array(16);
+        target.crypto.getRandomValues(bytes);
+        currentSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      } catch {
+        return;
+      }
+      try {
         target.postMessage({
           channel: CHANNEL,
           type: "closed-shadow-connect-request",
           requestId,
+          secret: currentSecret,
         }, "*");
       } catch {
         // Retry while the MAIN-world sniffer is starting.
@@ -165,6 +212,13 @@
         return () => subscribers.delete(listener);
       },
       requestSnapshot,
+      setControl(type) {
+        if (type !== "enable" && type !== "disable") return;
+        desiredControl = type;
+        if (port) {
+          try { port.postMessage({ type }); } catch {}
+        }
+      },
       dispose() {
         if (disposed) return;
         disposed = true;
@@ -197,57 +251,19 @@
       typeof runtimeExtension.runtime.sendMessage !== "function"
     ) return false;
 
-    function sendToWorker(message) {
-      try {
-        const result = runtimeExtension.runtime.sendMessage(message);
-        if (result && typeof result.catch === "function") result.catch(() => {});
-      } catch {
-        // The worker can be restarting or the extension can be updating.
-      }
-    }
-
+    // Candidates and enable/disable travel only over the transferred
+    // port (see installClosedShadowVideoBridge): window messages are
+    // forgeable by any same-window page script and are ignored here.
     if (runtimeExtension.runtime.onMessage) {
       runtimeExtension.runtime.onMessage.addListener((message) => {
+        const api = globalThis[CLOSED_SHADOW_BRIDGE_KEY];
         if (message && message.type === "grab-disable-video-sniffer") {
-          target.postMessage({ channel: CHANNEL, type: "disable" }, "*");
+          api?.setControl?.("disable");
         } else if (message && message.type === "grab-enable-video-sniffer") {
-          target.postMessage({ channel: CHANNEL, type: "enable" }, "*");
+          api?.setControl?.("enable");
         }
       });
     }
-
-    target.addEventListener("message", (event) => {
-      if (event.source !== target || !event.data || event.data.channel !== CHANNEL) return;
-      if (event.data.type === "ping") {
-        target.postMessage({ channel: CHANNEL, type: "ready" }, "*");
-        return;
-      }
-      // Limitation: same-window page scripts can post these messages too,
-      // so candidates are not authenticated as coming from the sniffer.
-      // The worker mitigates by refusing non-public literal hosts and
-      // rate-limiting this path; a capability channel (MessagePort) would
-      // be needed to authenticate the sender itself.
-      if (event.data.type !== "candidate") return;
-
-      const { url: rawUrl, kind } = event.data;
-      if (typeof rawUrl !== "string" || rawUrl.length > 8192 || !ALLOWED_KINDS.has(kind)) return;
-      let url;
-      try {
-        url = new URL(rawUrl);
-      } catch {
-        return;
-      }
-      if (
-        (url.protocol !== "http:" && url.protocol !== "https:") ||
-        url.username ||
-        url.password
-      ) return;
-      sendToWorker({
-        type: "grab-manifest-body-detected",
-        url: url.href,
-        kind,
-      });
-    });
     return true;
   }
 
@@ -255,7 +271,7 @@
     module.exports = { installClosedShadowVideoBridge };
   }
   if (page && extension) {
-    installClosedShadowVideoBridge(page);
+    installClosedShadowVideoBridge(page, extension);
     installManifestCandidateBridge(page, extension);
   }
 })(typeof window !== "undefined" ? window : null,

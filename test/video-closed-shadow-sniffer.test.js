@@ -613,7 +613,12 @@ describe("closed Shadow DOM observer", () => {
         });
       });
       pageWorld.postMessage(
-        { channel: CHANNEL, type: "closed-shadow-port", requestId: event.data.requestId },
+        {
+          channel: CHANNEL,
+          type: "closed-shadow-port",
+          requestId: event.data.requestId,
+          secret: event.data.secret,
+        },
         "*",
         [channel.port2],
       );
@@ -638,6 +643,56 @@ describe("closed Shadow DOM observer", () => {
       ["https://attacker.example/forged.mp4"],
       "a page-forged hint still lets the page impersonate the bridge",
     );
+  });
+
+  test("a port transfer with the wrong secret is rejected", async () => {
+    const { document, createWorld } = createWorldPair();
+    const pageWorld = createWorld();
+    const isolatedWorld = createWorld();
+    const reports = [];
+
+    // Forged readiness hint (residual), but the attacker does not echo
+    // the handshake secret: the transfer must be rejected regardless.
+    document.documentElement.setAttribute("data-grab-closed-shadow-ready", "1");
+    pageWorld.addEventListener("message", (event) => {
+      if (event.data?.type !== "closed-shadow-connect-request") return;
+      const channel = new pageWorld.MessageChannel();
+      channel.port1.addEventListener("message", (portEvent) => {
+        if (portEvent.data?.type !== "snapshot-request") return;
+        channel.port1.postMessage({
+          channel: CHANNEL,
+          type: "closed-shadow-videos",
+          videos: [{
+            src: "https://attacker.example/forged.mp4",
+            blob: false,
+            elementId: 900_000_001,
+          }],
+        });
+      });
+      pageWorld.postMessage(
+        {
+          channel: CHANNEL,
+          type: "closed-shadow-port",
+          requestId: event.data.requestId,
+          secret: "0".repeat(32),
+        },
+        "*",
+        [channel.port2],
+      );
+    });
+
+    const bridge = installClosedShadowVideoBridge(isolatedWorld, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(reports, [], "wrong-secret transfers are never published");
   });
 
   test("a synthetic port-transfer event cannot replace the MAIN-world channel", async () => {
@@ -1057,10 +1112,11 @@ describe("closed Shadow DOM observer", () => {
     installClosedShadowVideoSniffer(page);
     assert.notStrictEqual(page.Element.prototype.attachShadow, original);
 
-    page.postMessage({ channel: CHANNEL, type: "disable" });
+    const bridge = connectClosedShadowReportBridge(page, []);
+    bridge.setControl("disable");
     assert.strictEqual(page.Element.prototype.attachShadow, original);
 
-    page.postMessage({ channel: CHANNEL, type: "enable" });
+    bridge.setControl("enable");
     assert.notStrictEqual(page.Element.prototype.attachShadow, original);
   });
 
@@ -1077,27 +1133,33 @@ describe("closed Shadow DOM observer", () => {
       "install announces readiness",
     );
 
-    page.postMessage({ channel: CHANNEL, type: "disable" });
+    const bridge = connectClosedShadowReportBridge(page, []);
+    bridge.setControl("disable");
     assert.equal(
       page.document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
       null,
       "disable removes the readiness hint",
     );
 
-    const bridge = installClosedShadowVideoBridge(page, {
+    bridge.setControl("enable");
+    assert.equal(
+      page.document.documentElement.getAttribute("data-grab-closed-shadow-ready"),
+      "1",
+      "enable restores the readiness hint",
+    );
+
+    bridge.dispose();
+    requests.length = 0;
+    const lateBridge = installClosedShadowVideoBridge(page, {
       runtime: {
         sendMessage() {},
         onMessage: { addListener() {} },
       },
     });
-    assert.ok(bridge);
-    activeReportBridges.push(bridge);
+    assert.ok(lateBridge);
+    activeReportBridges.push(lateBridge);
     await new Promise((resolve) => setTimeout(resolve, 120));
-    assert.deepEqual(requests, [], "no handshake is requested while MAIN is disabled");
-
-    page.postMessage({ channel: CHANNEL, type: "enable" });
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    assert.ok(requests.length > 0, "enabling MAIN lets the bridge retry through");
+    assert.ok(requests.length > 0, "a late bridge can request once MAIN is enabled again");
   });
 
   test("observes the document only after the first closed root is registered", () => {
@@ -1108,10 +1170,11 @@ describe("closed Shadow DOM observer", () => {
     new page.Element().attachShadow({ mode: "closed" });
     assert.equal(page.document.observers.length, 1, "the first closed root enables host-connectivity tracking");
 
-    page.postMessage({ channel: CHANNEL, type: "disable" });
+    const bridge = connectClosedShadowReportBridge(page, []);
+    bridge.setControl("disable");
     assert.equal(page.document.observers.length, 0, "disable disconnects the lazy observer");
 
-    page.postMessage({ channel: CHANNEL, type: "enable" });
+    bridge.setControl("enable");
     assert.equal(page.document.observers.length, 1, "enable reconnects it while closed roots remain");
   });
 

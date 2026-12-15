@@ -24,8 +24,19 @@ function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
       entries.push(listener);
       listeners.set(type, entries);
     },
-    postMessage(data) {
-      const event = { source: page, data, origin: page.location.origin };
+    postMessage(data, _origin, transfer) {
+      // Legacy "ready" handshake: deliver queued candidates through a
+      // fake bridge port so candidate listeners observe the same events.
+      if (data && data.type === "ready" && typeof page.__grabSnifferPortReady === "function") {
+        page.__grabSnifferPortReady({
+          postMessage: (message) => {
+            const event = { source: page, data: message, origin: page.location.origin, isTrusted: true };
+            for (const listener of listeners.get("message") || []) listener(event);
+          },
+        });
+        return;
+      }
+      const event = { source: page, data, origin: page.location.origin, isTrusted: true, ports: transfer || [] };
       for (const listener of listeners.get("message") || []) listener(event);
     },
     setTimeout,
@@ -141,6 +152,46 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("window disable messages do not disable the page sniffer", async () => {
+    const response = new Response("#EXTM3U\n", {
+      status: 200,
+      headers: { "content-type": "text/plain" },
+    });
+    const originalFetch = async () => response;
+    const page = createPage(originalFetch);
+    assert.equal(installPageSniffer(page), true);
+    assert.notStrictEqual(page.fetch, originalFetch);
+    page.postMessage({ channel: CHANNEL, type: "disable" });
+    assert.notStrictEqual(
+      page.fetch,
+      originalFetch,
+      "window control messages are ignored; control arrives over the bridge port",
+    );
+  });
+
+  test("candidates travel over the bridge port, not window messages", async () => {
+    const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    });
+    const page = createPage(async () => response);
+    const windowCandidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        windowCandidates.push(event.data);
+      }
+    });
+    installPageSniffer(page);
+    const portMessages = [];
+    page.__grabSnifferPortReady({ postMessage: (m) => portMessages.push(m) });
+    await page.fetch("https://cdn.example.com/api/opaque?token=abc");
+    await flushTasks();
+    assert.equal(portMessages.length, 1);
+    assert.equal(portMessages[0].url, "https://cdn.example.com/api/opaque?token=abc");
+    assert.equal(portMessages[0].kind, "hls");
+    assert.deepEqual(windowCandidates, []);
+  });
+
   test("disable restores original fetch and XHR methods", () => {
     const response = new Response("#EXTM3U\\n", {
       status: 200,
@@ -160,13 +211,13 @@ describe("page response observation", () => {
     assert.notStrictEqual(page.fetch, originalFetch);
     assert.notStrictEqual(FakeXhr.prototype.open, originalOpen);
     assert.notStrictEqual(FakeXhr.prototype.send, originalSend);
-    page.postMessage({ channel: CHANNEL, type: "disable" });
+    page.__grabSnifferControl("disable");
 
     assert.strictEqual(page.fetch, originalFetch);
     assert.strictEqual(FakeXhr.prototype.open, originalOpen);
     assert.strictEqual(FakeXhr.prototype.send, originalSend);
 
-    page.postMessage({ channel: CHANNEL, type: "enable" });
+    page.__grabSnifferControl("enable");
 
     assert.notStrictEqual(page.fetch, originalFetch);
     assert.notStrictEqual(FakeXhr.prototype.open, originalOpen);
@@ -502,10 +553,47 @@ describe("page response observation", () => {
 });
 
 describe("isolated response-sniffer bridge", () => {
-  test("forwards only HTTP(S) URL and approved hint metadata", () => {
+  test("window candidate messages are not forwarded to the worker", () => {
     const page = createPage();
     const sent = [];
+    const extension = {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage(message) {
+          sent.push(message);
+          return Promise.resolve();
+        },
+      },
+    };
+    new Function("window", "chrome", BRIDGE_SOURCE)(page, extension);
+    page.postMessage({
+      channel: CHANNEL,
+      type: "candidate",
+      url: "https://cdn.example.com/api/opaque?token=abc",
+      kind: "dash",
+    });
+    assert.deepEqual(sent, [], "candidates arrive over the bridge port only");
+  });
+
+  test("forwards only HTTP(S) URL and approved hint metadata", () => {
+    const page = createPage();
+    page.document = {
+      documentElement: { getAttribute: () => "1", setAttribute() {}, removeAttribute() {} },
+    };
+    page.crypto = {
+      getRandomValues: (arr) => {
+        for (let i = 0; i < arr.length; i++) arr[i] = i + 1;
+        return arr;
+      },
+    };
+    const sent = [];
     let runtimeListener = null;
+    let connectRequest = null;
+    page.addEventListener("message", (event) => {
+      if (event.data?.type === "closed-shadow-connect-request" && !connectRequest) {
+        connectRequest = event.data;
+      }
+    });
     const extension = {
       runtime: {
         onMessage: { addListener(listener) { runtimeListener = listener; } },
@@ -516,27 +604,47 @@ describe("isolated response-sniffer bridge", () => {
       },
     };
     new Function("window", "chrome", BRIDGE_SOURCE)(page, extension);
-    page.postMessage({ channel: CHANNEL, type: "ping" });
-    page.postMessage({
-      channel: CHANNEL,
+    assert.ok(connectRequest, "bridge broadcasts its handshake on install");
+
+    // Complete the handshake with a fake sniffer port, then deliver
+    // candidates over the port (window candidates are ignored).
+    const fakePort = {
+      listeners: [],
+      sentByBridge: [],
+      addEventListener(type, listener) { this.listeners.push(listener); },
+      postMessage(message) { this.sentByBridge.push(message); },
+      start() {},
+      close() {},
+    };
+    page.postMessage(
+      {
+        channel: CHANNEL,
+        type: "closed-shadow-port",
+        requestId: connectRequest.requestId,
+        secret: connectRequest.secret,
+      },
+      "*",
+      [fakePort],
+    );
+    const deliver = (data) => {
+      for (const listener of fakePort.listeners) listener({ data });
+    };
+    deliver({
       type: "candidate",
       url: "https://cdn.example.com/api/opaque?token=abc",
       kind: "dash",
     });
-    page.postMessage({
-      channel: CHANNEL,
+    deliver({
       type: "candidate",
       url: "https://user:pass@cdn.example.com/opaque",
       kind: "hls",
     });
-    page.postMessage({
-      channel: CHANNEL,
+    deliver({
       type: "candidate",
       url: "https://cdn.example.com/opaque",
       kind: "video",
     });
-    page.postMessage({
-      channel: CHANNEL,
+    deliver({
       type: "candidate",
       url: "https://cdn.example.com/opaque",
       kind: "auto",
@@ -552,6 +660,14 @@ describe("isolated response-sniffer bridge", () => {
     assert.equal(typeof runtimeListener, "function");
     runtimeListener({ type: "grab-disable-video-sniffer" });
     runtimeListener({ type: "grab-enable-video-sniffer" });
+    assert.ok(
+      fakePort.sentByBridge.some((m) => m.type === "disable"),
+      "disable is forwarded over the port",
+    );
+    assert.ok(
+      fakePort.sentByBridge.some((m) => m.type === "enable"),
+      "enable is forwarded over the port",
+    );
     assert.equal(sent.length, 1, "enable/disable is handled locally and never forwarded to the worker");
   });
 });
