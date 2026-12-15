@@ -124,6 +124,7 @@ function captionTracksFromJson(value, baseUrl) {
   return tracks;
 }
 
+// Keep in sync with video-page-sniffer.js (page-context fetch cap).
 const MAX_TRACK_LIST_BYTES = 65536;
 const MAX_TRACK_LIST_ATTEMPTS = 512;
 const MAX_TRACK_LIST_ATTEMPTS_PER_TAB = 64;

@@ -11,6 +11,7 @@
   // Bound that materialization separately from the smaller signature prefix.
   const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
   const MAX_PENDING_CANDIDATES = 16;
+  // Keep in sync with captions.js (worker re-checks the same budget).
   const MAX_TRACK_LIST_BYTES = 65536;
   const MAX_SEEN_CANDIDATES = 128;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
@@ -354,6 +355,7 @@
     // to page listeners that run after this hook is installed.
     const nativeReflectApply = Reflect.apply;
     const nativeWindowPostMessage = target.postMessage;
+    const nativeFetch = target.fetch;
     const NativeMessageChannel = target.MessageChannel;
     let nativeShadowRootModeGetter = null;
     try {
@@ -871,7 +873,11 @@
           reply(null);
           return;
         }
-        const response = await target.fetch(url.href, { credentials: "omit", redirect: "error" });
+        if (typeof nativeFetch !== "function") {
+          reply(null);
+          return;
+        }
+        const response = await nativeFetch.call(target, url.href, { credentials: "omit", redirect: "error" });
         if (!response || response.ok === false) {
           reply(null);
           return;
