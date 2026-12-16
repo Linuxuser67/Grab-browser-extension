@@ -129,7 +129,21 @@ async function savePairing() {
   const code = normalizePairingCode(pairingEl.value);
 
   if (code === "") {
-    await savePairingCode("");
+    let saved = false;
+    try {
+      saved = await savePairingCode("");
+    } catch {
+      saved = false;
+    }
+    if (!saved) {
+      // The clear never landed: still paired, so keep its permissions and
+      // say the saved code is unchanged instead of claiming an unpair.
+      if (isCurrentPairingOperation(revision, "")) {
+        pairingEl.setAttribute("aria-invalid", "true");
+        showPairingStatus("Could not clear the saved pairing code.");
+      }
+      return;
+    }
     // Always revoke cookie access when unpairing, even if the input is edited
     // again while the storage operation is in flight. Page access goes too
     // unless video detection still uses it.
