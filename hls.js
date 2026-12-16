@@ -350,7 +350,7 @@ function isHlsPlaylistFetchAllowed(value, requesterOrigin = null) {
       (origin.protocol === "http:" || origin.protocol === "https:") &&
       isPrivateNetworkHost(origin.hostname) &&
       isIpLiteralHost(origin.hostname) &&
-      normalizedHost(origin.hostname) === normalizedHost(url.hostname)
+      origin.origin === url.origin
     );
   } catch {
     return false;
