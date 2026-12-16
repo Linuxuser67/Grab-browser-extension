@@ -317,7 +317,7 @@ test("the popup saves normally when webRequest is granted but scripting is missi
     grant: true,
     grantedPermissions: { scripting: false },
   });
-  context.bindSettingsForm(doc, { deferPermissionPrompt: true });
+  context.bindSettingsForm(doc);
   await tick();
   const box = elements.get("detectVideos");
   box.checked = true;
@@ -375,12 +375,30 @@ test("turning detection off saves it and releases what only it used", async () =
   ]);
 });
 
+test("a failed intent save reconciles the toggle back to the stored off state", async () => {
+  const { state, elements, context, doc } = setup({
+    sync: { detectVideos: false },
+    grant: true,
+    rejectSyncSet: true,
+  });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+  const box = elements.get("detectVideos");
+  box.checked = true;
+  await box.listeners.get("change")();
+  await tick();
+  assert.equal(state.sync.detectVideos, false, "the failed write stored nothing");
+  assert.equal(box.checked, false, "the toggle reconciles to the stored state");
+  assert.match(elements.get("detectVideosNote").textContent, /Could not save/);
+});
+
 test("the popup prompts in place and stays off when permission is declined", async () => {
   const { state, elements, context, doc } = setup({
     sync: { detectVideos: false },
     requestResult: false,
   });
-  context.bindSettingsForm(doc, { deferPermissionPrompt: true });
+  context.bindSettingsForm(doc);
   await tick();
   const box = elements.get("detectVideos");
   box.checked = true;
@@ -399,7 +417,7 @@ test("the popup saves normally when access is already granted", async () => {
     sync: { detectVideos: false },
     grant: true,
   });
-  context.bindSettingsForm(doc, { deferPermissionPrompt: true });
+  context.bindSettingsForm(doc);
   await tick();
   const box = elements.get("detectVideos");
   box.checked = true;

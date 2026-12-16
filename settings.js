@@ -146,7 +146,13 @@ function bindSettingsForm(doc) {
     return true;
   }
 
+  // Bumped on every toggle: a slower earlier change must never write
+  // storage or move the checkbox after a newer one has taken over.
+  let detectChangeRevision = 0;
+
   async function onDetectChange() {
+    const revision = ++detectChangeRevision;
+    const isCurrent = () => revision === detectChangeRevision;
     if (els.detect.checked) {
       setDetectNote("");
       // Start the request synchronously from the gesture, then persist the
@@ -155,15 +161,30 @@ function bindSettingsForm(doc) {
       // an optimistic save is safe and lets permissions.onAdded turn
       // detection on in the worker when the grant lands.
       const grantedPromise = requestVideoAccess();
-      void save("detectVideos", true);
+      const saved = await save("detectVideos", true);
+      if (!isCurrent()) return;
+      if (!saved) {
+        els.detect.checked = false;
+        setDetectNote("Could not save settings, so video detection stays off.");
+        return;
+      }
       if (!(await grantedPromise)) {
+        if (!isCurrent()) return;
         els.detect.checked = false;
         setDetectNote("Access to web pages was not granted, so video detection stays off.");
-        void save("detectVideos", false);
+        await save("detectVideos", false);
       }
       return;
     }
-    if (!(await save("detectVideos", false))) return;
+    if (!(await save("detectVideos", false))) {
+      if (isCurrent()) {
+        // The stored value is still on: put the checkbox back to match it.
+        els.detect.checked = true;
+        setDetectNote("Could not save settings, so video detection stays on.");
+      }
+      return;
+    }
+    if (!isCurrent()) return;
     await releaseUnusedPermissions();
   }
 
