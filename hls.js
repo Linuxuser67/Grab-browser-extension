@@ -436,7 +436,10 @@ async function fetchHlsPlaylistTextOnce(value, requesterOrigin) {
         cacheHlsPlaylistText(value, null);
         return null;
       }
-      text = (await response.text()).slice(0, HLS_PLAYLIST_TEXT_LIMIT);
+      const bodyBytes = new TextEncoder().encode(await response.text());
+      text = new TextDecoder().decode(
+        bodyBytes.subarray(0, HLS_PLAYLIST_TEXT_LIMIT),
+      );
     }
 
     cacheHlsPlaylistText(value, text);
