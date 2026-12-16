@@ -436,7 +436,15 @@ async function fetchHlsPlaylistTextOnce(value, requesterOrigin) {
         cacheHlsPlaylistText(value, null);
         return null;
       }
-      text = (await response.text()).slice(0, HLS_PLAYLIST_TEXT_LIMIT);
+      const bodyBytes = new TextEncoder().encode(await response.text());
+      text = new TextDecoder().decode(
+        bodyBytes.subarray(0, HLS_PLAYLIST_TEXT_LIMIT),
+      );
+      // A multibyte character split by the cut decodes to one replacement
+      // character, which would push the result one byte past the budget.
+      if (bodyBytes.byteLength > HLS_PLAYLIST_TEXT_LIMIT && text.endsWith("\uFFFD")) {
+        text = text.slice(0, -1);
+      }
     }
 
     cacheHlsPlaylistText(value, text);

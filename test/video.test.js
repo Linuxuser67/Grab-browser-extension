@@ -6767,6 +6767,29 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("HLS playlist fallback truncates by bytes, not characters, on multibyte text", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: true,
+      headers: { get: () => null },
+      text: async () => "#EXTM3U\n" + "\u20ac".repeat(300_000),
+    });
+    try {
+      const bg = loadBackground(makeChrome());
+      const result = await bg.fetchHlsPlaylistText(
+        "http://192.168.1.20/hls/multibyte.m3u8",
+        "http://192.168.1.20/watch",
+      );
+      assert.ok(result.startsWith("#EXTM3U\n"));
+      assert.ok(
+        new TextEncoder().encode(result).byteLength <= 256 * 1024,
+        "the fallback result stays within the byte budget",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("drops only explicit variant and audio playlist references", async () => {
     const master = "https://cdn.example.com/v/42/master.m3u8";
     const variant = "https://cdn.example.com/v/42/renditions/720/chunklist.m3u8";
