@@ -3560,6 +3560,28 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("explicit send drops untrusted captions when no source referer is known", async () => {
+    mockPairedGrab();
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: false });
+    await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
+      tabId: 7,
+      incognito: false,
+      captions: [
+        { url: "https://subs.example.com/untrusted.vtt", contentType: "text/vtt", language: "en" },
+        { url: "https://subs.example.com/sniffed.vtt", contentType: "text/vtt", language: "en", frameSniffed: true },
+      ],
+    });
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post);
+    const urls = JSON.parse(post.opts.body).captions.map((caption) => caption.url);
+    assert.deepEqual(
+      urls,
+      ["https://subs.example.com/sniffed.vtt"],
+      "without a source origin only frame-sniffed provenance forwards a caption",
+    );
+  });
+
   test("explicit send keeps a content-type-only caption with a query-string URL", async () => {
     mockPairedGrab();
     await pair();
@@ -3572,6 +3594,7 @@ describe("HTTP handoff to Grab", () => {
     await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
       tabId: 7,
       incognito: false,
+      referer: "https://example.com/watch",
       captions: [candidate],
     });
     const post = posts().find((call) => call.opts.method === "POST");
