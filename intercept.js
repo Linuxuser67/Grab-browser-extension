@@ -311,6 +311,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 const STARTUP_GRACE_MS = 30_000;
 
 chrome.downloads.onCreated.addListener(async (item) => {
+  // Private downloads are left entirely to the browser before any storage,
+  // alarm, or claim side effect below can touch them.
+  if (item.incognito === true || isPrivateCookieStoreId(item.cookieStoreId)) return;
   // A claim proves Grab already accepted this download: finish its
   // cleanup before any settings/marker gate can strand it (mirrors
   // decidePending's precedence).
