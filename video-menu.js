@@ -845,8 +845,16 @@ async function bestManifestForVideo(tabId, finds, frameId, candidates, targetVid
     // collapse inspection was unavailable (e.g. a referer-protected CDN
     // rejecting the Grab app's credential-less fetch). Prefer the
     // master-named playlist over dropping the detection entirely.
+    const baseNameOf = (url) => withoutExtension(fileNameOf(url));
+    // Strong master names win first: `index-v1-a1`-style variant files are
+    // master-shaped only under the broad collapse regex, so a plain
+    // `master`/`main` beside one must not become ambiguous.
+    const strongMasterNamed = [merged[0], merged[1]].filter((url) =>
+      /^(?:master|playlist|manifest|main|stream)(?:[._-].*)?$/i.test(baseNameOf(url)),
+    );
+    if (strongMasterNamed.length === 1) return strongMasterNamed[0];
     const masterNamed = [merged[0], merged[1]].filter((url) =>
-      HLS_MASTER_NAME.test(withoutExtension(fileNameOf(url))),
+      HLS_MASTER_NAME.test(baseNameOf(url)),
     );
     if (masterNamed.length === 1) return masterNamed[0];
     // Both or neither master-named: genuinely ambiguous (e.g. two equal-rank
