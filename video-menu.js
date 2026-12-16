@@ -846,9 +846,8 @@ async function bestManifestForVideo(tabId, finds, frameId, candidates, targetVid
     // rejecting the Grab app's credential-less fetch). Prefer the
     // master-named playlist over dropping the detection entirely.
     const masterNamed = [merged[0], merged[1]].filter((url) =>
-      /^(?:master|playlist|manifest|stream|hls|abr|all)(?:[._-].*)?\.(?:m3u8|m3u)$/i.test(
-        String(url).split("/").pop().split("?")[0],
-      ));
+      HLS_MASTER_NAME.test(withoutExtension(fileNameOf(url))),
+    );
     if (masterNamed.length === 1) return masterNamed[0];
     // Both or neither master-named: genuinely ambiguous (e.g. two equal-rank
     // masters for different streams), so keep the null outcome.
@@ -2214,9 +2213,10 @@ async function onManifestBodyDetection(msg, sender) {
     parsed.username ||
     parsed.password
   ) return;
-  // Bridge candidates arrive over forgeable window messages: never let
-  // them mint body-verified entries for non-public literal hosts. The
-  // webRequest sniff route still records genuine LAN streams.
+  // Bridge candidates are page-influenced (the MAIN-world sniffer forwards
+  // them over a port): never let them mint body-verified entries for
+  // non-public literal hosts. The webRequest sniff route still records
+  // genuine LAN streams.
   if (isPrivateNetworkHost(parsed.hostname)) return;
 
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
