@@ -7872,7 +7872,7 @@ describe("HLS master playlist filtering", () => {
     assert.equal(await bg.inspectHlsPlaylist("http://localhost/master.m3u8"), null);
     assert.equal(bg.isHlsPlaylistFetchAllowed("http://192.168.1.1/master.m3u8", "http://localhost:3000"), false);
     assert.equal(bg.isHlsPlaylistFetchAllowed("http://localhost/master.m3u8", "http://localhost:3000"), false, "named loopback is refused locally; only IP literals may be fetched");
-    assert.equal(bg.isHlsPlaylistFetchAllowed("http://127.0.0.1/master.m3u8", "http://127.0.0.1:3000"), true);
+    assert.equal(bg.isHlsPlaylistFetchAllowed("http://127.0.0.1/master.m3u8", "http://127.0.0.1"), true);
     assert.equal(await bg.inspectHlsPlaylist("https://user:pass@example.com/master.m3u8"), null);
   });
 
@@ -7918,6 +7918,30 @@ describe("HLS master playlist filtering", () => {
       assert.equal(result && result.is_master, true, target);
     }
     assert.deepEqual(inspected, targets);
+  });
+
+  test("private playlist fetches require the requester's full origin, not just its host", async () => {
+    const bg = loadBackground(makeChrome());
+    assert.equal(
+      bg.isHlsPlaylistFetchAllowed("http://192.168.1.20:9999/hls/master.m3u8", "http://192.168.1.20:9999/watch"),
+      true,
+      "the identical private origin may fetch locally",
+    );
+    assert.equal(
+      bg.isHlsPlaylistFetchAllowed("http://192.168.1.20:8080/hls/master.m3u8", "http://192.168.1.20:9999/watch"),
+      false,
+      "a different port on the same private host is a different origin",
+    );
+    assert.equal(
+      bg.isHlsPlaylistFetchAllowed("https://192.168.1.20/hls/master.m3u8", "http://192.168.1.20/watch"),
+      false,
+      "a different scheme on the same private host is a different origin",
+    );
+    assert.equal(
+      bg.isHlsPlaylistFetchAllowed("http://192.168.1.20/hls/master.m3u8", "http://192.168.1.20:80/watch"),
+      true,
+      "an explicit default port is the same origin",
+    );
   });
 
   test("allows private playlists when the tab's own origin is private", async () => {
@@ -7984,7 +8008,7 @@ describe("HLS master playlist filtering", () => {
           ],
         });
       await observe(crossOriginUrl, "https://public.example/embed");
-      await observe(sameOriginUrl, "http://192.168.1.20/player");
+      await observe(sameOriginUrl, "http://192.168.1.20:9999/player");
       const finds = bg._videoFinds.get(tabId);
       const tabOrigin = "http://192.168.1.20/watch";
 
@@ -8057,7 +8081,7 @@ describe("HLS master playlist filtering", () => {
       tabId,
       frameId: 3,
       url,
-      documentUrl: "http://192.168.1.20/player",
+      documentUrl: "http://192.168.1.20:9999/player",
       timeStamp: Date.now(),
       responseHeaders: [
         { name: "content-type", value: "application/vnd.apple.mpegurl" },
