@@ -174,6 +174,14 @@ function isLoopbackOrLinkLocalHost(host) {
   return a === 127 || a === 0 || (a === 169 && b === 254);
 }
 
+/// True when a URL's host is a loopback or link-local literal (the same set
+/// `isLoopbackOrLinkLocalHost` blocks). Deliberate RFC1918 LAN targets are
+/// not loopback/link-local and stay allowed for explicit user sends.
+function isLoopbackOrLinkLocalUrl(value) {
+  const parsed = parseHttpUrl(value);
+  return !!parsed && isLoopbackOrLinkLocalHost(parsed.hostname);
+}
+
 function toGrabUrl(url) {
   if (typeof url !== "string") return null;
   const delimiter = url.indexOf("://");
@@ -319,5 +327,5 @@ function cookiePermissionAllowsRead(status) {
 
 // Export for the test hook (Node) without breaking browser globals.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasVideoScripting, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, normalizedHost, isPrivateNetworkHost, isLoopbackOrLinkLocalHost, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
+  module.exports = { SHARED_DEFAULTS, SHARED_PAGE_ORIGINS, SHARED_PAIRING_CODE_RE, normalizePairingCode, loadForwardCookies, saveForwardCookies, hasVideoAccess, hasVideoScripting, hasCookiePermission, cookiePermissionAllowsRead, utf8Bytes, parseHttpUrl, normalizedHost, isPrivateNetworkHost, isLoopbackOrLinkLocalHost, isLoopbackOrLinkLocalUrl, GRAB_SCHEME, toGrabUrl, fitsGrabUrl, isSkipped, getSettings, tabScope };
 }

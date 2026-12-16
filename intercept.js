@@ -101,8 +101,9 @@ async function interceptDownload(item) {
       ? finalUrl
       : item.url;
   // Non-http(s) URLs (blob:, data:) and URLs with credentials can't be
-  // handed over.
-  if (!toGrabUrl(url)) return;
+  // handed over, and neither can loopback/link-local literals: automatic
+  // interception must never hand Grab a local-endpoint target.
+  if (!toGrabUrl(url) || isLoopbackOrLinkLocalUrl(url)) return;
   // Hand off over Grab's local HTTP endpoint. If Grab isn't running or
   // refuses the request, the download is left to the browser.
   // Only cancel the browser download on HTTP 200 (queued). HTTP 202 means
@@ -216,7 +217,9 @@ function decidePendingAction(item, settings, deadline, now = Date.now()) {
     !settings.interceptDownloads ||
     isSkipped(item.url, settings.skipTypes, item.filename) ||
     isSkipped(item.finalUrl, settings.skipTypes, item.filename) ||
-    !toGrabUrl(item.url)
+    !toGrabUrl(item.url) ||
+    isLoopbackOrLinkLocalUrl(item.url) ||
+    isLoopbackOrLinkLocalUrl(item.finalUrl)
   ) return { action: "drop", reason: "not-eligible" };
 
   const sizeCapBytes = minSizeBytes(settings);
@@ -352,6 +355,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
   if (isSkipped(item.url, settings.skipTypes, item.filename) || isSkipped(item.finalUrl, settings.skipTypes, item.filename)) return;
   // Non-http(s) downloads (blob:, data:) have no server URL to hand over.
   if (!toGrabUrl(item.url)) return;
+  if (isLoopbackOrLinkLocalUrl(item.url) || isLoopbackOrLinkLocalUrl(item.finalUrl)) return;
 
   const cap = minSizeBytes(settings);
   if (cap > 0 && item.fileSize >= 0 && item.fileSize < cap) return;

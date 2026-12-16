@@ -1334,7 +1334,7 @@ async function explicitSend(url, {
   manifestHint,
   cookieStoreId,
 } = {}) {
-  if (!toGrabUrl(url)) return;
+  if (!toGrabUrl(url) || isLoopbackOrLinkLocalUrl(url)) return;
   // The warned-tab set is rebuilt from session storage after a worker restart.
   await warnedTabsReady;
   const referer = normalizeReferer(sourceReferer);

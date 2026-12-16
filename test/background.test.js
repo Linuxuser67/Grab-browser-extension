@@ -580,6 +580,16 @@ describe("pending-download decision policy", () => {
       { action: "intercept" });
     assert.deepEqual(bg.decidePendingAction(item, settings, deadline, 0),
       { action: "intercept" });
+    assert.deepEqual(
+      bg.decidePendingAction({ ...item, url: "http://127.0.0.1:9412/evil.mp4", finalUrl: "http://127.0.0.1:9412/evil.mp4" }, settings, deadline, 0),
+      { action: "drop", reason: "not-eligible" },
+      "a loopback download is never intercepted",
+    );
+    assert.deepEqual(
+      bg.decidePendingAction({ ...item, url: "http://192.168.1.20/movie.mp4", finalUrl: "http://192.168.1.20/movie.mp4" }, settings, deadline, 0),
+      { action: "intercept" },
+      "a deliberate RFC1918 LAN download stays interceptable",
+    );
   });
 });
 
@@ -3580,6 +3590,37 @@ describe("HTTP handoff to Grab", () => {
       urls,
       ["https://subs.example.com/sniffed.vtt"],
       "without a source origin only frame-sniffed provenance forwards a caption",
+    );
+  });
+
+  test("explicit send refuses loopback and link-local targets but allows LAN", async () => {
+    mockPairedGrab();
+    await pair();
+    await chrome.storage.local.set({ forwardCookies: false });
+    for (const url of [
+      "http://127.0.0.1:9412/evil.zip",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://localhost/file.zip",
+      "http://[::1]/file.zip",
+    ]) {
+      await bg.explicitSend(url, { tabId: 7, incognito: false });
+    }
+    assert.equal(
+      posts().filter((call) => call.opts.method === "POST").length,
+      0,
+      "loopback/link-local targets are never handed to Grab, not even as grab:// fallback bait",
+    );
+    assert.equal(
+      chrome._calls.some(([name]) => name === "tabs.update" || name === "tabs.create"),
+      false,
+      "no grab:// navigation for a refused loopback target",
+    );
+
+    await bg.explicitSend("http://192.168.1.20/file.zip", { tabId: 7, incognito: false });
+    assert.equal(
+      posts().filter((call) => call.opts.method === "POST").length,
+      1,
+      "an explicit RFC1918 LAN send stays allowed",
     );
   });
 
