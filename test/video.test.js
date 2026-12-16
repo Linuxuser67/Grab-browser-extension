@@ -7222,6 +7222,34 @@ describe("HLS master playlist filtering", () => {
     assert.equal(calls, 2, "unpaired: the paired-era cache entry is not served");
   });
 
+  test("an in-flight public inspection is not shared across a pairing rotation", async () => {
+    const localSettings = { pairingCode: "1a".repeat(32) };
+    const bg = loadBackground(makeChrome({ localSettings }));
+    const url = "https://cdn.example.com/v/42/master.m3u8?token=rotate";
+    let calls = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let startedResolve;
+    const started = new Promise((resolve) => { startedResolve = resolve; });
+    const inspector = async () => {
+      calls += 1;
+      startedResolve();
+      await gate;
+      return { is_master: true, child_keys: [] };
+    };
+    const prefer = () => bg.preferMasterPlaylists([url], null, [url], inspector);
+
+    const first = prefer();
+    await started;
+    localSettings.pairingCode = "2b".repeat(32);
+    const second = prefer();
+    release();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    assert.deepEqual(firstResult, [url]);
+    assert.deepEqual(secondResult, [url]);
+    assert.equal(calls, 2, "the rotated pairing does not join the previous pairing's pending read");
+  });
+
   test("negative-caches public inspection failures with a monotonic TTL", async () => {
     const originalMonotonicNow = performance.now;
     const originalWallClockNow = Date.now;
