@@ -3079,6 +3079,35 @@ describe("detection wiring", () => {
     );
   });
 
+  test("track-list tab generations stay bounded across many tab cycles without reviving an old snapshot", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    assert.equal(
+      typeof bg._trackListTabGenerationCount,
+      "function",
+      "the generation map size is observable",
+    );
+    assert.equal(typeof bg._trackListSnapshot, "function", "a generation snapshot is observable");
+
+    const tabId = 4242;
+    const before = bg._trackListSnapshot(tabId);
+    await L["tabs.onRemoved"](tabId);
+    for (let id = 10000; id < 10600; id += 1) {
+      await L["tabs.onRemoved"](id);
+    }
+    const after = bg._trackListSnapshot(tabId);
+    assert.ok(
+      bg._trackListTabGenerationCount() <= 512,
+      "closed-tab generation entries do not grow without limit",
+    );
+    assert.notDeepEqual(
+      after,
+      before,
+      "a pre-eviction in-flight snapshot can never match again",
+    );
+  });
+
   test("navigation keeps the unverified-listener warning for the tab", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
