@@ -329,6 +329,69 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("a reused XHR keeps one load listener bound to its current request", async () => {
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseText = "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+        this.responseURL = "";
+      }
+      addEventListener(type, listener, options) {
+        const entries = this.listeners.get(type) || [];
+        entries.push({ listener, once: !!(options && options.once) });
+        this.listeners.set(type, entries);
+      }
+      removeEventListener(type, listener) {
+        const entries = (this.listeners.get(type) || []).filter(
+          (entry) => entry.listener !== listener,
+        );
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "text/plain" : null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {}
+      fireLoad() {
+        const entries = [...(this.listeners.get("load") || [])];
+        this.listeners.set("load", (this.listeners.get("load") || []).filter(
+          (entry) => !entry.once || !entries.includes(entry),
+        ));
+        for (const entry of entries) entry.listener.call(this, { isTrusted: true });
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://cdn.example.com/api/first");
+    xhr.send();
+    xhr.open("GET", "https://cdn.example.com/api/second");
+    xhr.send();
+
+    assert.equal(
+      (xhr.listeners.get("load") || []).length,
+      1,
+      "reusing the XHR does not accumulate load listeners",
+    );
+    xhr.responseURL = "https://cdn.example.com/api/second";
+    xhr.fireLoad();
+    await flushTasks();
+
+    assert.equal(candidates.length, 1, "one load reports one candidate");
+    assert.equal(candidates[0].url, "https://cdn.example.com/api/second");
+  });
+
   test("sniffs XHR manifest prefixes when the body is larger than the prefix limit", async () => {
     let responseTextReads = 0;
     class FakeXhr {
