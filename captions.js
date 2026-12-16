@@ -204,6 +204,7 @@ function fetchTrackListViaPage(details) {
 /// that was in flight across the clear fails its post-fetch recheck
 /// instead of resurrecting cleared finds. A global epoch covers the
 /// clear-all path, whose tabs may have no generation entry yet.
+const MAX_TRACK_LIST_TAB_GENERATIONS = 512;
 const trackListTabGenerations = new Map();
 let trackListEpoch = 0;
 
@@ -224,6 +225,17 @@ function purgeTabTrackListState(tabId) {
 
 /// Invalidate a tab's queued track-lists and any in-flight re-fetch.
 function bumpTrackListGeneration(tabId) {
+  if (
+    !trackListTabGenerations.has(tabId) &&
+    trackListTabGenerations.size >= MAX_TRACK_LIST_TAB_GENERATIONS
+  ) {
+    // Bound the map without ever reviving an evicted tab's snapshot: an
+    // epoch bump invalidates every in-flight/queued snapshot taken so far,
+    // exactly like the detection-off clear, so no evicted entry can compare
+    // equal to a stale snapshot again.
+    trackListTabGenerations.clear();
+    trackListEpoch += 1;
+  }
   trackListTabGenerations.set(tabId, trackListGeneration(tabId) + 1);
   purgeTabTrackListState(tabId);
 }
