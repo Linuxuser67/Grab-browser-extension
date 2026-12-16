@@ -2863,6 +2863,7 @@ describe("HTTP handoff to Grab", () => {
     const ctx = {
       preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
       captions,
+      referer: "https://example.com/watch",
     };
     assert.equal(await bg.postToGrab("https://example.com/f.zip", ctx), 200);
     assert.equal(toggleReads, 2, "the final privacy check observed the toggle changing off");
