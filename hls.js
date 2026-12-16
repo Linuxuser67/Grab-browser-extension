@@ -558,7 +558,8 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
   }
   if (cached) hlsPublicInspectionCache.delete(value);
 
-  const pending = hlsPublicInspectionPending.get(value);
+  const pendingKey = `${pairingCode || ""}\n${value}`;
+  const pending = hlsPublicInspectionPending.get(pendingKey);
   if (pending) return copyHlsInspection(await pending);
 
   const request = (async () => {
@@ -580,12 +581,12 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
     }
     return result;
   })();
-  hlsPublicInspectionPending.set(value, request);
+  hlsPublicInspectionPending.set(pendingKey, request);
   try {
     return copyHlsInspection(await request);
   } finally {
-    if (hlsPublicInspectionPending.get(value) === request) {
-      hlsPublicInspectionPending.delete(value);
+    if (hlsPublicInspectionPending.get(pendingKey) === request) {
+      hlsPublicInspectionPending.delete(pendingKey);
     }
   }
 }
