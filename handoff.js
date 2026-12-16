@@ -477,8 +477,8 @@ const CAPTION_FORMAT_BY_CONTENT_TYPE = new Map([
 ]);
 
 /// Caption tracks are forwarded only when they share the source page's
-/// origin (or the stream's, when no page referer is known): a page must not
-/// steer Grab's caption fetch at an unrelated host. The exception, applied
+/// origin: a page must not steer Grab's caption fetch at an unrelated host,
+/// and a send with no known source page forwards none. The exception, applied
 /// at the filter call site, is `frameSniffed` provenance: a caption the
 /// sniffer itself observed as a network response in the stream's frame, or
 /// one named by a same-origin HTTPS track-list config. That trust is
@@ -489,9 +489,11 @@ const CAPTION_FORMAT_BY_CONTENT_TYPE = new Map([
 /// fetch as untrusted input (https/public-host/size validation,
 /// public-DNS lease, no extension-supplied headers; cookie jar scoped).
 function captionSharesSourceOrigin(captionUrl, streamUrl, referer) {
-  // Without a source page origin there is nothing to compare against; the
-  // stream host is not a reliable anchor (captions often live on another CDN).
-  if (!referer) return true;
+  // Fail closed without a source page origin: the stream host is not a
+  // reliable anchor (captions often live on another CDN), and a caller that
+  // cannot name its page has not earned trust for an arbitrary caption host.
+  // Frame-sniffed provenance is filtered separately at the call site.
+  if (!referer) return false;
   let caption;
   let anchor;
   try {
