@@ -448,6 +448,23 @@ test("unpairing releases the optional permissions it no longer needs", async () 
   assert.equal(status.textContent, "Not paired: links only");
 });
 
+test("a failed unpair save keeps the pairing and its permissions, and says so", async () => {
+  const ui = makeOptions({ storedCode: VALID_CODE, failSavePairing: true });
+  const codeInput = ui.elements.get("pairingCode");
+  const status = ui.elements.get("pairingStatus");
+  await waitFor(() => ui.pendingMessages.length === 1, "the saved code was not verified");
+  ui.pendingMessages[0].resolve({ state: "verified" });
+  await waitFor(() => status.textContent.startsWith("Verified"));
+
+  codeInput.value = "";
+  codeInput.listeners.get("input")();
+  await ui.elements.get("savePairing").listeners.get("click")();
+
+  assert.equal(ui.savedCode, VALID_CODE, "the failed clear did not unpair");
+  assert.equal(ui.releaseCalls, 0, "permissions are not released while still paired");
+  assert.match(status.textContent, /Could not clear/);
+});
+
 test("automatic interception explains that pairing is required", () => {
   const optionsHtml = fs.readFileSync(
     path.join(__dirname, "..", "options.html"),
