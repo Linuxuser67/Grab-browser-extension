@@ -4081,6 +4081,35 @@ describe("HTTP handoff to Grab", () => {
     }
   });
 
+  test("a private download leaves no pending, alarm, or startup-marker side effects", async () => {
+    const privateChrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 100, skipTypes: "" },
+    });
+    loadBackground(privateChrome);
+    privateChrome._session.delete("browserStartTime");
+    const item = {
+      id: 101,
+      url: "https://example.com/private.iso",
+      fileSize: -1,
+      incognito: true,
+      cookieStoreId: "firefox-private",
+      startTime: new Date().toISOString(),
+    };
+    privateChrome._downloads.set(101, { ...item, state: "in_progress" });
+
+    await privateChrome._listeners["downloads.onCreated"](item);
+
+    assert.equal(privateChrome._session.has("pendingSize:101"), false, "a private download is never parked");
+    assert.equal(privateChrome._alarms.has("size-wait:101"), false, "a private download never gets a size-wait alarm");
+    assert.equal(privateChrome._session.has("browserStartTime"), false, "a private download never seeds the startup marker");
+    assert.equal(
+      privateChrome._calls.some(([name]) => name === "handoff" || name === "cancel"),
+      false,
+      "a private download is left entirely to the browser",
+    );
+  });
+
   test("handOff honors the retry delays (not the default 300/900)", async () => {
     mockFetch(429, 429, 200);
     const delays = [];
