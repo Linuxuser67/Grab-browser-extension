@@ -286,6 +286,7 @@
     if (prototype && typeof prototype.open === "function" &&
         typeof prototype.send === "function") {
       const requestUrls = new WeakMap();
+      const requestLoadHandlers = new WeakMap();
       originalOpen = prototype.open;
       originalSend = prototype.send;
       try {
@@ -301,8 +302,11 @@
         };
         wrappedSend = function (...args) {
           const requestedUrl = requestUrls.get(this);
-          if (requestedUrl && typeof this.addEventListener === "function") {
-            this.addEventListener("load", (event) => {
+          if (requestedUrl && typeof this.addEventListener === "function" &&
+              !requestLoadHandlers.has(this)) {
+            const onLoad = (event) => {
+              requestLoadHandlers.delete(this);
+              const currentUrl = requestUrls.get(this);
               try {
                 if (
                   !active ||
@@ -322,7 +326,7 @@
                 const contentType = this.getResponseHeader("content-type") || "";
                 if (!genericContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
-                const url = normalizeHttpUrl(this.responseURL || requestedUrl, target, true);
+                const url = normalizeHttpUrl(this.responseURL || currentUrl, target, true);
                 if (!url) return;
                 const responseText = this.responseText;
                 if (typeof responseText !== "string") return;
@@ -330,7 +334,9 @@
               } catch {
                 // Accessing responseText is forbidden for non-text response types.
               }
-            }, { once: true });
+            };
+            requestLoadHandlers.set(this, onLoad);
+            this.addEventListener("load", onLoad, { once: true });
           }
           return Reflect.apply(originalSend, this, args);
         };
