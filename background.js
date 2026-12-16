@@ -48,11 +48,19 @@ if (
 // access so they cannot read preferences or the machine-local pairing secret.
 // Chrome supports local/sync restrictions from 140; Firefox does not expose it.
 //
-// Accepted risk (Firefox): without setAccessLevel, a content script running on
-// a granted page (video detection) can read storage.local, including the
-// pairing secret that authorizes cookie-bearing handoffs. Moving the secret to
-// extension-origin storage written by the worker/options page would close
-// this; until then Firefox relies on the content script's isolated world.
+// Accepted risk (Chrome <140 and Firefox): without setAccessLevel, a content
+// script running on a granted page (video detection) can read storage.local,
+// including the pairing secret that authorizes cookie-bearing handoffs.
+// Chrome below 140 is in scope because manifest.json keeps
+// minimum_chrome_version at 102: raising it to 140 would drop every older
+// Chrome install for a restriction that only matters when page access has
+// been granted. The accepted exposure is therefore: any script already
+// running in a granted page's isolated world (the extension's own detectors,
+// not page JavaScript itself) can read the secret on those browsers. Moving
+// the secret to extension-origin storage written by the worker/options page
+// would close this; until then those browsers rely on the content script's
+// isolated world, and pairing remains a per-machine convenience secret
+// rather than a credential safe to share with page code.
 function restrictContentScriptStorage(area) {
   if (!area || typeof area.setAccessLevel !== "function") return;
   try {
