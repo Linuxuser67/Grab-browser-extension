@@ -164,6 +164,7 @@ if (typeof module !== "undefined" && module.exports) {
     isSkipped,
     normalizeVideoLifecycle,
     minSizeBytes,
+    interceptDownload,
     decidePendingAction,
     decidePending,
     parkForSize,
