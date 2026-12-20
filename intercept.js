@@ -103,7 +103,11 @@ async function interceptDownload(item) {
   // Non-http(s) URLs (blob:, data:) and URLs with credentials can't be
   // handed over, and neither can loopback/link-local literals: automatic
   // interception must never hand Grab a local-endpoint target.
-  if (!toGrabUrl(url) || isLoopbackOrLinkLocalUrl(url)) return;
+  if (
+    !toGrabUrl(url) ||
+    isLoopbackOrLinkLocalUrl(url) ||
+    isLoopbackOrLinkLocalUrl(item.finalUrl)
+  ) return;
   // Hand off over Grab's local HTTP endpoint. If Grab isn't running or
   // refuses the request, the download is left to the browser.
   // Only cancel the browser download on HTTP 200 (queued). HTTP 202 means
