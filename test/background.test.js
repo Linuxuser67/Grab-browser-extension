@@ -770,6 +770,28 @@ describe("size-wait interception", () => {
     assert.equal(cancelled(42), false);
   });
 
+  test("an overlong loopback final URL is never handed off", async () => {
+    // The post-redirect URL is too long to hand over, so the original
+    // public URL would be sent instead. The redirect target is loopback:
+    // Grab must not be pointed at a local endpoint through it.
+    const item = {
+      ...bigItem(45),
+      fileSize: 200 * MiB,
+      filename: "/downloads/big.iso",
+      finalUrl: `http://127.0.0.1:9412/${"a".repeat(2100)}`,
+    };
+    chrome._downloads.set(45, { ...item, state: "in_progress" });
+
+    await listeners["downloads.onCreated"](item);
+
+    assert.equal(
+      intercepted(),
+      false,
+      "a loopback redirect target must not be handed off under its public URL",
+    );
+    assert.equal(cancelled(45), false, "the browser keeps the download");
+  });
+
   test("an outcome-unknown attempt marker blocks a direct replay", async () => {
     chrome._session.set("pendingHandoffAttempt:43", true);
     const item = { ...bigItem(43), fileSize: 200 * MiB, filename: "/downloads/big.iso" };
