@@ -122,8 +122,11 @@
 
       const transferredPort = event.ports && event.ports[0];
       if (!transferredPort) return;
-      // requestId + the rotating secret echo tie the transfer to the
-      // genuine sniffer handshake; blind forgeries fail either check.
+      // requestId + the rotating secret echo only tie the transfer to the
+      // first handshake: both values are page-visible, so they authenticate
+      // nothing against a hostile page. The real defense is ordering: the
+      // genuine MAIN-world sniffer is registered at document_start, and this
+      // bridge accepts only the first valid port.
       // Close unrelated transfers and stop later page listeners from seeing
       // the transferred endpoint when this capture listener wins the race.
       if (event.data.requestId !== requestId || event.data.secret !== currentSecret) {
