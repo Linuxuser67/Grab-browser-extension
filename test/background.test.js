@@ -773,7 +773,9 @@ describe("size-wait interception", () => {
   test("an overlong loopback final URL is never handed off", async () => {
     // The post-redirect URL is too long to hand over, so the original
     // public URL would be sent instead. The redirect target is loopback:
-    // Grab must not be pointed at a local endpoint through it.
+    // Grab must not be pointed at a local endpoint through it. Driven
+    // through interceptDownload directly: both event callers guard
+    // finalUrl already, so this pins the function's own contract.
     const item = {
       ...bigItem(45),
       fileSize: 200 * MiB,
@@ -782,7 +784,7 @@ describe("size-wait interception", () => {
     };
     chrome._downloads.set(45, { ...item, state: "in_progress" });
 
-    await listeners["downloads.onCreated"](item);
+    await bg.interceptDownload(item);
 
     assert.equal(
       intercepted(),
