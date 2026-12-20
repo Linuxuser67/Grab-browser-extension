@@ -28,9 +28,11 @@ jobs:
           fail=0
 
           # Bot PRs (dependabot/renovate/github-actions) carry no
-          # template body by design; exempt them explicitly.
+          # template body by design; exempt them explicitly. Match the
+          # exact bot logins, not substrings: a human (or hostile) login
+          # such as dependabot-evil must still satisfy the template.
           case "$PR_AUTHOR" in
-            *dependabot*|*renovate*|*github-actions*)
+            'dependabot[bot]'|'renovate[bot]'|'github-actions[bot]')
               echo "PR rules gate: bot author ($PR_AUTHOR) exempt."
               exit 0
               ;;
