@@ -80,7 +80,7 @@ jobs:
         run: |
           fixture="test/fixtures/manifest-url-candidates.json"
           upstream="${RUNNER_TEMP}/grab-manifest-url-candidates.json"
-          curl --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 20 --max-time 60 -fsSL https://raw.githubusercontent.com/Linuxuser67/Grab/main/test/fixtures/manifest-url-candidates.json -o "${upstream}"
+          curl --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 20 --max-time 60 -fsSL https://raw.githubusercontent.com/Linuxuser67/Grab/main/tests/fixtures/manifest-url-candidates.json -o "${upstream}"
           diff -u "${fixture}" "${upstream}"
 
       - name: tests
