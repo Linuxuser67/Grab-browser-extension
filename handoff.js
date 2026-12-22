@@ -887,13 +887,12 @@ async function postToGrab(url, ctx = {}) {
       typeof navigator !== "undefined" && navigator.userAgent
         ? navigator.userAgent
         : undefined;
-    // Source-page context is sent only over the paired, authenticated handoff.
-    // Unpaired explicit sends intentionally remain URL-only, and private
-    // contexts never forward the referer even when Grab receives the URL.
-    const referer =
-      secret && !isPrivateHandoffContext(ctx)
-        ? normalizeReferer(ctx.referer)
-        : undefined;
+    // The referer is normalized to the source origin (no path, query or
+    // fragment), so even the unverified unpaired listener learns only the
+    // site the URL came from. Private contexts never forward it.
+    const referer = isPrivateHandoffContext(ctx)
+      ? undefined
+      : normalizeReferer(ctx.referer);
     const manifestHint = secret ? normalizeManifestHint(url, ctx.manifestHint) : "";
     // Retrying postToGrab verifies a fresh Hello challenge and creates a new Add nonce for each POST.
     const requestMetadata = {

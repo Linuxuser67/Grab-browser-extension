@@ -3860,7 +3860,7 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
-  test("unpaired video sends remain URL-only even when caption candidates exist", async () => {
+  test("unpaired video sends forward only the source origin, never captions", async () => {
     mockFetch(200);
     await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
       tabId: 7,
@@ -3876,7 +3876,7 @@ describe("HTTP handoff to Grab", () => {
     assert.ok(post);
     const body = JSON.parse(post.opts.body);
     assert.equal(body.captions, undefined);
-    assert.equal(body.referer, undefined);
+    assert.equal(body.referer, "https://example.com/");
     assert.equal(post.opts.headers["X-Grab-Token"], undefined);
   });
 
@@ -4974,7 +4974,7 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(posts().length, 0, "no POST ever reached Grab");
   });
 
-  test("unpaired cold start remains URL-only when Grab is woken", async () => {
+  test("unpaired cold start forwards only the source origin", async () => {
     const referer = "https://example.com/watch/episode";
     const targetUrl = "https://cdn.example.com/f.zip";
     bg._setWakeTimeout(1000);
@@ -4992,7 +4992,11 @@ describe("HTTP handoff to Grab", () => {
     assert.ok(post, "the URL-only HTTP retry reaches the unpaired Grab instance");
     const sent = JSON.parse(post.opts.body);
     assert.equal(sent.url, targetUrl);
-    assert.equal(sent.referer, undefined, "unpaired requests never disclose the source page");
+    assert.equal(
+      sent.referer,
+      "https://example.com/",
+      "only the source origin is disclosed, never the page path or query",
+    );
     assert.deepEqual(sent.cookies, []);
     assert.equal(post.opts.headers["X-Grab-Token"], undefined);
   });
