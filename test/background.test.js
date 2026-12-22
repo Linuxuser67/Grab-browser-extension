@@ -1677,14 +1677,15 @@ describe("handoff tab separation (review fix 1)", () => {
       { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
       null
     );
-    const viaSelectedTab = chrome._calls.some(
-      ([name, arg]) =>
-        name === "tabs.update" && arg.url === "grab://https/example.com/f.zip"
+    const updates = chrome._calls.filter(([name]) => name === "tabs.update");
+    assert.deepEqual(
+      updates.map(([, args]) => args.url),
+      ["grab://https/example.com/f.zip"],
+      "one navigation carries the link; no bare wake first",
     );
     const viaBackgroundTab = chrome._calls.some(
       ([name]) => name === "tabs.create"
     );
-    assert.equal(viaSelectedTab, true);
     assert.equal(viaBackgroundTab, false);
   });
 
@@ -4974,7 +4975,7 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(posts().length, 0, "no POST ever reached Grab");
   });
 
-  test("unpaired cold start forwards only the source origin", async () => {
+  test("unpaired cold start launches Grab with the link in one navigation", async () => {
     const referer = "https://example.com/watch/episode";
     const targetUrl = "https://cdn.example.com/f.zip";
     bg._setWakeTimeout(1000);
@@ -4987,18 +4988,12 @@ describe("HTTP handoff to Grab", () => {
     });
 
     const updates = chrome._calls.filter(([name]) => name === "tabs.update");
-    assert.deepEqual(updates.map(([, args]) => args.url), ["grab://https/"]);
-    const post = posts().find((call) => call.opts.method === "POST");
-    assert.ok(post, "the URL-only HTTP retry reaches the unpaired Grab instance");
-    const sent = JSON.parse(post.opts.body);
-    assert.equal(sent.url, targetUrl);
-    assert.equal(
-      sent.referer,
-      "https://example.com/",
-      "only the source origin is disclosed, never the page path or query",
+    assert.deepEqual(
+      updates.map(([, args]) => args.url),
+      ["grab://https/cdn.example.com/f.zip"],
+      "the launch carries the link, with no bare wake first",
     );
-    assert.deepEqual(sent.cookies, []);
-    assert.equal(post.opts.headers["X-Grab-Token"], undefined);
+    assert.equal(posts().length, 0, "the link is not delivered twice");
   });
 
   test("cold start with cookie forwarding off preserves Referer without reading cookies", async () => {

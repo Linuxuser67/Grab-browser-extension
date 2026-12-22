@@ -1352,11 +1352,21 @@ async function explicitSend(url, {
     ...(typeof manifestHint === "string" ? { manifestHint } : {}),
   };
   let status = await postToGrabWithRetry(url, ctx);
-  if (status === 0 && (await wakeGrabAndWait(url, tabId, incognito, ctx))) {
-    // Grab was closed and has just started: retry over HTTP so the source-page
-    // Referer and any permitted cookies travel with the handoff. The grab://
-    // fallback can carry only the target URL.
-    status = await postToGrabWithRetry(url, ctx);
+  if (status === 0) {
+    // Unpaired cold start: nothing in this handoff needs the pairing code
+    // (no cookies, captions, hint or token are sent without it), so one
+    // grab:// navigation that carries the link is the whole handoff: no
+    // wake poll, no second navigation, and the link is not delivered twice.
+    if (!(await getPairingCode())) {
+      sendToGrab(url, tabId);
+      return;
+    }
+    if (await wakeGrabAndWait(url, tabId, incognito, ctx)) {
+      // Grab was closed and has just started: retry over HTTP so the
+      // source-page Referer and any permitted cookies travel with the
+      // handoff. The grab:// fallback can carry only the target URL.
+      status = await postToGrabWithRetry(url, ctx);
+    }
   }
   const tabArg =
     tabScope(tabId) ? { tabId } : {};
