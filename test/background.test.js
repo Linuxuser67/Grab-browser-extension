@@ -4975,6 +4975,67 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(posts().length, 0, "no POST ever reached Grab");
   });
 
+  test("the wake probes immediately instead of sleeping first", async () => {
+    const sleeps = [];
+    bg._setSleep(async (ms) => {
+      sleeps.push(ms);
+    });
+    mockFetch(200);
+
+    assert.equal(
+      await bg.wakeGrabAndWait("https://example.com/f.zip", 7, false, {}),
+      true,
+    );
+    assert.deepEqual(sleeps, [], "the first probe needs no sleep");
+  });
+
+  test("the wake backs off: 100 ms probes for the first second, then the steady interval", async () => {
+    const sleeps = [];
+    let fakeNow = 0;
+    const realNow = Date.now;
+    Date.now = () => fakeNow;
+    bg._setWakeTimeout(1500);
+    bg._setSleep(async (ms) => {
+      sleeps.push(ms);
+      fakeNow += ms;
+    });
+    globalThis.fetch = async () => {
+      throw new Error("connection refused");
+    };
+    try {
+      assert.equal(
+        await bg.wakeGrabAndWait("https://example.com/f.zip", 7, false, {}),
+        false,
+      );
+    } finally {
+      Date.now = realNow;
+    }
+    assert.deepEqual(sleeps, [
+      100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 250, 250,
+    ]);
+  });
+
+  test("the authenticated retry reuses the wake's hello challenge", async () => {
+    await pair();
+    chrome.permissions = { contains: async () => true };
+    chrome.cookies.getAll = async () => [];
+    bg._setWakeTimeout(1000);
+    mockColdStart();
+
+    await bg.explicitSend("https://cdn.example.com/f.zip", {
+      tabId: 7,
+      incognito: false,
+      referer: "https://example.com/watch",
+    });
+
+    const hellos = fetchCalls.filter((call) => call.url.includes("/hello"));
+    assert.equal(hellos.length, 2, "one failed attempt, one from the wake poll");
+    const post = fetchCalls.find((call) => String(call.url).includes("/add"));
+    assert.ok(post);
+    const body = JSON.parse(post.opts.body);
+    assert.equal(body.hello_challenge, hellos[1].challenge);
+  });
+
   test("unpaired cold start launches Grab with the link in one navigation", async () => {
     const referer = "https://example.com/watch/episode";
     const targetUrl = "https://cdn.example.com/f.zip";
