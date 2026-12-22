@@ -866,14 +866,14 @@ async function postToGrab(url, ctx = {}) {
     let verification;
     // The wake poll already proved this listener holds the pairing code, and
     // its timestamped challenge is still fresh: reuse it instead of a second
-    // /hello round trip. A rotated code invalidates the reuse (fail-safe: the
-    // normal verification runs again).
-    const wakeChallenge =
-      ctx.wakeChallengeSecret === secret && typeof ctx.wakeChallenge === "string"
-        ? ctx.wakeChallenge
-        : "";
+    // /hello round trip. It is consumed here, and a rotated code invalidates
+    // the reuse (fail-safe: the normal verification runs again).
+    const wake = ctx.wakeChallenge;
     delete ctx.wakeChallenge;
-    delete ctx.wakeChallengeSecret;
+    const wakeChallenge =
+      wake && wake.secret === secret && typeof wake.challenge === "string"
+        ? wake.challenge
+        : "";
     if (wakeChallenge) {
       verification = {
         verified: true,
@@ -1097,10 +1097,9 @@ async function updateWakeBadge(tabArg, text, title) {
 }
 
 /// Launch Grab without a URL, then wait for its local server to answer.
-/// Cookie forwarding is optional: the wake is also needed to preserve the
-/// source-page referrer when there are no cookies or forwarding is disabled.
-/// A private context never forwards the referer. Paired listeners must prove
-/// their identity before the retry; unpaired retries stay URL-only.
+/// Called for paired sends only: the retry that follows is authenticated and
+/// carries the source-page referer and any permitted cookies (a private
+/// context still never forwards the referer). The launch itself sends nothing.
 async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
   ctx = requireHandoffContext(ctx);
   const secret = await getPairingCode();
@@ -1169,9 +1168,9 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
               : { verified: await probeGrab(), challenge: "" };
             if (verification.verified) {
               if (verification.challenge) {
-                // The retry POST reuses this challenge instead of a second /hello.
-                ctx.wakeChallenge = verification.challenge;
-                ctx.wakeChallengeSecret = secret;
+                // The retry POST reuses this challenge instead of a second
+                // /hello; it is consumed (deleted) on that retry.
+                ctx.wakeChallenge = { challenge: verification.challenge, secret };
               }
               return true;
             }
@@ -1392,10 +1391,12 @@ async function explicitSend(url, {
   };
   let status = await postToGrabWithRetry(url, ctx);
   if (status === 0) {
-    // Unpaired cold start: nothing in this handoff needs the pairing code
-    // (no cookies, captions, hint or token are sent without it), so one
-    // grab:// navigation that carries the link is the whole handoff: no
-    // wake poll, no second navigation, and the link is not delivered twice.
+    // Unpaired cold start: nothing in this handoff needs the pairing code,
+    // and the grab:// navigation can carry only the URL - not cookies,
+    // captions, the manifest hint, the referer or a token - so one
+    // navigation is the whole handoff: no wake poll, no second navigation,
+    // and the link is not delivered twice. A referer is therefore dropped
+    // here; it travels on the ordinary unpaired HTTP handoff when Grab runs.
     if (!(await getPairingCode())) {
       sendToGrab(url, tabId);
       return;

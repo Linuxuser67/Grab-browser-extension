@@ -5036,6 +5036,62 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(body.hello_challenge, hellos[1].challenge);
   });
 
+  test("a pairing rotation during the wake forces a fresh hello before the retry", async () => {
+    await pair();
+    chrome.permissions = { contains: async () => true };
+    chrome.cookies.getAll = async () => [];
+    bg._setWakeTimeout(1000);
+    mockColdStart();
+    // Rotate the code right after the wake poll proves the old one: the retry
+    // must not reuse a challenge MACed under the retired secret.
+    const baseFetch = globalThis.fetch;
+    let rotated = false;
+    globalThis.fetch = async (url, opts = {}) => {
+      const reply = await baseFetch(url, opts);
+      const call = fetchCalls[fetchCalls.length - 1];
+      if (!rotated && String(url).includes("/hello") && call && call.challenge) {
+        rotated = true;
+        chrome._local.pairingCode = "ef".repeat(32);
+      }
+      return reply;
+    };
+
+    await bg.explicitSend("https://cdn.example.com/f.zip", {
+      tabId: 7,
+      incognito: false,
+      referer: "https://example.com/watch",
+    });
+
+    const hellos = fetchCalls.filter((call) => call.url.includes("/hello"));
+    assert.equal(hellos.length, 3, "the retry verifies again under the new code");
+  });
+
+  test("a 429 retry after the wake requests a fresh hello instead of reusing the challenge", async () => {
+    await pair();
+    chrome.permissions = { contains: async () => true };
+    chrome.cookies.getAll = async () => [];
+    bg._setWakeTimeout(1000);
+    bg._setSleep(async () => {});
+    mockColdStart();
+    const baseFetch = globalThis.fetch;
+    let addCalls = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (String(url).includes("/add") && addCalls++ === 0) {
+        fetchCalls.push({ url, opts });
+        return { status: 429, ok: false, headers: { get: () => null } };
+      }
+      return baseFetch(url, opts);
+    };
+
+    await bg.explicitSend("https://cdn.example.com/f.zip", {
+      tabId: 7,
+      incognito: false,
+    });
+
+    const hellos = fetchCalls.filter((call) => call.url.includes("/hello"));
+    assert.equal(hellos.length, 3, "a consumed wake challenge is never reused");
+  });
+
   test("unpaired cold start launches Grab with the link in one navigation", async () => {
     const referer = "https://example.com/watch/episode";
     const targetUrl = "https://cdn.example.com/f.zip";
