@@ -29,6 +29,10 @@ const GRAB_WAKE_URL = "grab://https/";
 /// falling back early would launch Grab without the cookies this wake was for.
 const WAKE_TIMEOUT_MS = 30_000;
 const WAKE_POLL_MS = 250;
+/// Grab usually answers within the first second of its server being up, so
+/// probe fast right after the launch and back off to WAKE_POLL_MS after that.
+const WAKE_FAST_POLL_MS = 100;
+const WAKE_FAST_WINDOW_MS = 1_000;
 
 // Test hook: shorten the cold-start wait.
 let wakeTimeoutMs = WAKE_TIMEOUT_MS;
@@ -860,10 +864,29 @@ async function postToGrab(url, ctx = {}) {
     }
   } else {
     let verification;
-    try {
-      verification = await verifyGrabExchange(secret);
-    } catch {
-      return 0; // Grab not reachable.
+    // The wake poll already proved this listener holds the pairing code, and
+    // its timestamped challenge is still fresh: reuse it instead of a second
+    // /hello round trip. A rotated code invalidates the reuse (fail-safe: the
+    // normal verification runs again).
+    const wakeChallenge =
+      ctx.wakeChallengeSecret === secret && typeof ctx.wakeChallenge === "string"
+        ? ctx.wakeChallenge
+        : "";
+    delete ctx.wakeChallenge;
+    delete ctx.wakeChallengeSecret;
+    if (wakeChallenge) {
+      verification = {
+        verified: true,
+        challenge: wakeChallenge,
+        rateLimited: false,
+        redirected: false,
+      };
+    } else {
+      try {
+        verification = await verifyGrabExchange(secret);
+      } catch {
+        return 0; // Grab not reachable.
+      }
     }
     if (!verification.verified) {
       ctx.helloRateLimited = verification.rateLimited === true;
@@ -1136,14 +1159,30 @@ async function wakeGrabAndWait(url, tabId, incognito, ctx = {}) {
         await updateWakeBadge(tabArg, "…", "Starting Grab…");
       }
       const deadline = Date.now() + wakeTimeoutMs;
+      const started = Date.now();
       return await withWorkerKeepAlive(async () => {
         while (Date.now() < deadline) {
-          await sleep(WAKE_POLL_MS);
+          // Probe first: Grab may already be up by the time the launch returns.
           try {
-            if (await probeGrab(secret)) return true;
+            const verification = secret
+              ? await verifyGrabExchange(secret)
+              : { verified: await probeGrab(), challenge: "" };
+            if (verification.verified) {
+              if (verification.challenge) {
+                // The retry POST reuses this challenge instead of a second /hello.
+                ctx.wakeChallenge = verification.challenge;
+                ctx.wakeChallengeSecret = secret;
+              }
+              return true;
+            }
           } catch {
             // Not up yet.
           }
+          await sleep(
+            Date.now() - started < WAKE_FAST_WINDOW_MS
+              ? WAKE_FAST_POLL_MS
+              : WAKE_POLL_MS,
+          );
         }
         return false;
       });
