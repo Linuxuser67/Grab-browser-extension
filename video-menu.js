@@ -1980,12 +1980,22 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Detection or the menu may have been turned off while the awaits
     // above were in flight; a click that started enabled must not send.
     if (!videoUi.detectVideosOn || !videoUi.showContextMenu) return;
+    // The referer follows the frame that requested the stream: an embedded
+    // player's origin, not the top page's. An unknown origin keeps the tab URL.
+    const referer = hasRealTab
+      ? hlsRequesterOriginFor(
+          videoFinds.get(clickTabId) || null,
+          Number.isInteger(frameId) ? frameId : null,
+          url,
+          hlsOriginOf(tab.url),
+        ) || tab.url
+      : undefined;
     // Try the paired HTTP handoff first; fall back to grab:// only if Grab is
     // unreachable. Unpaired requests remain URL-only inside postToGrab().
     await explicitSend(url, {
       tabId: hasRealTab ? tab.id : undefined,
       incognito: hasRealTab && tab.incognito === true,
-      referer: hasRealTab ? tab.url : undefined,
+      referer,
       captions,
       manifestHint: hasRealTab
         ? manifestHintForHandoff(videoFinds.get(clickTabId) || null, url, frameId)
