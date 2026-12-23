@@ -198,6 +198,166 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("fetch sniffing keeps using hook intrinsics captured at install", async () => {
+    const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    });
+    const page = createPage(() => Promise.resolve(response));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const originals = {
+      reflectApply: Reflect.apply,
+      Uint8Array: globalThis.Uint8Array,
+      mathMin: Math.min,
+    };
+    try {
+      // A page can replace any of these after document_start.
+      Reflect.apply = () => { throw new Error("patched Reflect.apply"); };
+      globalThis.Uint8Array = class {
+        constructor() { throw new Error("patched Uint8Array"); }
+      };
+      Math.min = () => { throw new Error("patched Math.min"); };
+      await page.fetch("https://cdn.example.com/api/opaque?token=abc");
+      await flushTasks();
+    } finally {
+      Reflect.apply = originals.reflectApply;
+      globalThis.Uint8Array = originals.Uint8Array;
+      Math.min = originals.mathMin;
+    }
+
+    assert.equal(candidates.length, 1, "the fetch hook and prefix read used the captured intrinsics");
+    assert.equal(candidates[0].kind, "hls");
+  });
+
+  test("XHR sniffing keeps using hook intrinsics captured at install", async () => {
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseText = "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+        this.responseURL = "https://cdn.example.com/api/xhr-opaque";
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "text/plain" : null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { loaded: 0, isTrusted: true });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const originals = {
+      reflectApply: Reflect.apply,
+      String: globalThis.String,
+    };
+    try {
+      Reflect.apply = () => { throw new Error("patched Reflect.apply"); };
+      globalThis.String = () => { throw new Error("patched String"); };
+      const xhr = new page.XMLHttpRequest();
+      xhr.open("GET", "https://cdn.example.com/api/xhr-opaque");
+      xhr.send();
+      await flushTasks();
+    } finally {
+      Reflect.apply = originals.reflectApply;
+      globalThis.String = originals.String;
+    }
+
+    assert.equal(candidates.length, 1, "the XHR open/send hooks used the captured Reflect.apply");
+    assert.equal(candidates[0].kind, "hls");
+  });
+
+  test("the XHR progress-size guard keeps using Number.isFinite captured at install", async () => {
+    const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
+    let responseTextReads = 0;
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://cdn.example.com/api/cors-large";
+        Object.defineProperty(this, "responseText", {
+          get() {
+            responseTextReads += 1;
+            return "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+          },
+        });
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        if (name.toLowerCase() === "content-type") return "application/octet-stream";
+        // Content-Length is hidden by CORS; only ProgressEvent.loaded is available.
+        return null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { loaded: MAX_XHR_INSPECTION_BYTES + 1, isTrusted: true });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const originalIsFinite = Number.isFinite;
+    try {
+      Number.isFinite = () => false;
+      const xhr = new page.XMLHttpRequest();
+      xhr.open("GET", "https://cdn.example.com/api/cors-large");
+      xhr.send();
+      await flushTasks();
+    } finally {
+      Number.isFinite = originalIsFinite;
+    }
+
+    assert.equal(
+      responseTextReads,
+      0,
+      "a page-patched Number.isFinite cannot discard the progress-size guard",
+    );
+    assert.deepEqual(candidates, []);
+  });
+
   test("sniffs a named text playlist by body when the URL ends in playlist.txt", async () => {
     const url = "https://cdn.example.com/hls/playlist.txt?token=abc";
     // URL-only candidacy (the shared fixture contract) still rejects named

@@ -9,6 +9,10 @@
   // document_start install and can replace any global (hostile or just a
   // polyfill), so the originals are captured once here.
   const nativeReflectApply = Reflect.apply;
+  const nativeString = String;
+  const nativeNumberIsFinite = Number.isFinite;
+  const nativeMathMin = Math.min;
+  const nativeUint8Array = Uint8Array;
   const nativeUrl = URL;
   const nativeTextDecoder = TextDecoder;
   const nativeTextDecode = nativeTextDecoder && nativeTextDecoder.prototype &&
@@ -41,7 +45,7 @@
   ]);
 
   function stripXmlPreamble(value) {
-    let text = String(value || "").replace(/^\uFEFF/, "").trimStart();
+    let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
     while (text.startsWith("<?") || text.startsWith("<!--")) {
       const processingInstruction = text.startsWith("<?");
       const end = text.indexOf(processingInstruction ? "?>" : "-->");
@@ -52,7 +56,7 @@
   }
 
   function detectManifestKind(value) {
-    const text = String(value || "").replace(/^\uFEFF/, "").trimStart();
+    const text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
     if (text.startsWith("#EXTM3U")) return "hls";
 
     const xml = stripXmlPreamble(text);
@@ -61,7 +65,7 @@
   }
 
   function genericContentType(value) {
-    const contentType = String(value || "")
+    const contentType = nativeString(value || "")
       .toLowerCase()
       .split(";")[0]
       .trim();
@@ -191,7 +195,7 @@
         if (!clone.body || typeof clone.body.getReader !== "function") return "";
         reader = clone.body.getReader();
         activeReaders.add(reader);
-        const prefix = new Uint8Array(MAX_PREFIX_BYTES);
+        const prefix = new nativeUint8Array(MAX_PREFIX_BYTES);
         let length = 0;
         timeout = nativeSetTimeout(() => {
           if (reader) {
@@ -203,7 +207,7 @@
         while (length < MAX_PREFIX_BYTES) {
           const result = await reader.read();
           if (!result || result.done || !result.value) break;
-          const count = Math.min(result.value.byteLength, MAX_PREFIX_BYTES - length);
+          const count = nativeMathMin(result.value.byteLength, MAX_PREFIX_BYTES - length);
           prefix.set(result.value.subarray(0, count), length);
           length += count;
           if (count === 0) break;
@@ -238,7 +242,7 @@
         ? init.method
         : (input && typeof input === "object" && input.method) || "GET";
       try {
-        return String(method).toUpperCase();
+        return nativeString(method).toUpperCase();
       } catch {
         // Optional observation must not change the page's fetch behaviour.
         return null;
@@ -250,7 +254,7 @@
     if (typeof originalFetch === "function") {
       try {
         wrappedFetch = function (...args) {
-          const originalPromise = Reflect.apply(originalFetch, this, args);
+          const originalPromise = nativeReflectApply(originalFetch, this, args);
           if (
             requestMethod(args[0], args[1]) !== "GET" ||
             !originalPromise ||
@@ -302,7 +306,7 @@
       originalSend = prototype.send;
       try {
         wrappedOpen = function (method, url, ...args) {
-          const result = Reflect.apply(originalOpen, this, [method, url, ...args]);
+          const result = nativeReflectApply(originalOpen, this, [method, url, ...args]);
           const requestedUrl = requestUrl(url);
           if (requestMethod(null, { method }) === "GET" && requestedUrl) {
             requestUrls.set(this, requestedUrl);
@@ -331,7 +335,7 @@
                 // of CORS header exposure and must be checked before responseText
                 // materializes the complete response body.
                 if (
-                  Number.isFinite(event && event.loaded) &&
+                  nativeNumberIsFinite(event && event.loaded) &&
                   event.loaded > MAX_XHR_INSPECTION_BYTES
                 ) return;
                 const contentType = this.getResponseHeader("content-type") || "";
@@ -349,7 +353,7 @@
             requestLoadHandlers.set(this, onLoad);
             this.addEventListener("load", onLoad, { once: true });
           }
-          return Reflect.apply(originalSend, this, args);
+          return nativeReflectApply(originalSend, this, args);
         };
         prototype.open = wrappedOpen;
         prototype.send = wrappedSend;
@@ -447,6 +451,10 @@
     let reportTimer = null;
     let documentObserver = null;
     let closedShadowPort = null;
+    // A promoted port proves itself alive by carrying one message. Until
+    // then it may be a handoff whose bridge already timed out and closed
+    // its end, so it is the only promoted port a retry may replace.
+    let closedShadowPortAlive = false;
     let lastSnapshot = "";
     const roots = new Map();
     const elementIds = new WeakMap();
@@ -695,6 +703,7 @@
         const failedPort = closedShadowPort;
         closePort(failedPort);
         closedShadowPort = null;
+        closedShadowPortAlive = false;
         // Leave the response sniffer queuing candidates for the next port
         // instead of posting them into the dead one.
         if (snifferChannel.port === failedPort) snifferChannel.port = null;
@@ -986,7 +995,6 @@
     function canConnectClosedShadowPort(requestId) {
       return Boolean(
         active &&
-        !closedShadowPort &&
         typeof nativeSetTimeout === "function" &&
         typeof nativeClearTimeout === "function" &&
         typeof requestId === "string" &&
@@ -999,6 +1007,29 @@
     // travels through the page: the endpoint itself is the capability.
     function connectClosedShadowPort(requestId, port) {
       if (!canConnectClosedShadowPort(requestId) || !port) return;
+      if (closedShadowPort) {
+        // Only a promoted port that never carried a message may be replaced.
+        // It is indistinguishable from a handoff whose bridge hit its
+        // bridge-ready ack timeout, closed its endpoint and retried (MAIN's
+        // endpoint then stays open but can never speak again).
+        //
+        // This cannot become page impersonation: a page request can only ever
+        // offer its own endpoint - it never receives MAIN's endpoint or
+        // anything sent over it - and a port that has carried a single
+        // message is exempt, so an established channel is never evicted. The
+        // worst a racing page can do is claim the channel in the short window
+        // before the genuine bridge's first message, which is the same claim
+        // it can already make while no port is established.
+        if (closedShadowPortAlive) return;
+        const silentPort = closedShadowPort;
+        closedShadowPort = null;
+        closedShadowPortAlive = false;
+        if (snifferChannel.port === silentPort) {
+          snifferChannel.port = null;
+          snifferChannel.portTarget = null;
+        }
+        closePort(silentPort);
+      }
       // A newer request supersedes a pending handoff whose counterpart never
       // acknowledged (a retry, or a page-supplied port that went quiet).
       if (pendingClosedShadowPort) {
@@ -1012,6 +1043,8 @@
       try {
         nativeReflectApply(nativePortAddEventListener, port, ["message", (event) => {
           const message = event && event.data;
+          // Any message over the promoted port proves its peer is alive.
+          if (closedShadowPort === port) closedShadowPortAlive = true;
           if (
             pendingClosedShadowPort === port &&
             message &&
@@ -1024,6 +1057,7 @@
             pendingClosedShadowPortTimer = null;
             pendingClosedShadowPort = null;
             closedShadowPort = port;
+            closedShadowPortAlive = false;
             snifferChannel.port = port;
             snifferChannel.portTarget = target;
             try {

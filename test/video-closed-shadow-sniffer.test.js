@@ -544,6 +544,10 @@ describe("closed Shadow DOM observer", () => {
       requestId: "1".repeat(32),
     }, "*", [first.port2]);
     first.port1.postMessage({ type: "port-ready", requestId: "1".repeat(32) });
+    // A promoted port is established once it carried a message; a silent
+    // one is treated as a dead handoff and may be replaced (see the
+    // recovery test below).
+    first.port1.postMessage({ type: "snapshot-request" });
     assert.strictEqual(snifferChannel.port, first.port2, "the first handoff is established");
 
     const visibleMessages = [];
@@ -791,6 +795,77 @@ describe("closed Shadow DOM observer", () => {
 
     fresh.port1.postMessage({ type: "port-ready", requestId: "2".repeat(32) });
     assert.strictEqual(snifferChannel.port, fresh.port2, "the newest request owns the channel");
+  });
+
+  test("a promoted port that never carried a message is replaced by the next handoff", () => {
+    const page = createPage();
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    snifferChannel.port = null;
+    snifferChannel.portTarget = null;
+
+    const stale = new page.MessageChannel();
+    page.postMessage({
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "1".repeat(32),
+    }, "*", [stale.port2]);
+    stale.port1.postMessage({ type: "port-ready", requestId: "1".repeat(32) });
+    assert.strictEqual(snifferChannel.port, stale.port2, "the first handoff is promoted");
+
+    // The bridge never received bridge-ready: it hit its ack timeout, closed
+    // its endpoint and retried. MAIN's endpoint stays open but can never
+    // speak again, and no message ever arrived over it.
+    stale.port1.close();
+
+    const fresh = new page.MessageChannel();
+    page.postMessage({
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "2".repeat(32),
+    }, "*", [fresh.port2]);
+    fresh.port1.postMessage({ type: "port-ready", requestId: "2".repeat(32) });
+
+    assert.strictEqual(snifferChannel.port, fresh.port2, "the silent dead port is replaced");
+    assert.equal(stale.port2.closed, true, "MAIN released its end of the dead port");
+
+    snifferChannel.port = null;
+    snifferChannel.portTarget = null;
+  });
+
+  test("a page request never supersedes a promoted port that carried a message", () => {
+    const page = createPage();
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    snifferChannel.port = null;
+    snifferChannel.portTarget = null;
+
+    const established = new page.MessageChannel();
+    page.postMessage({
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "3".repeat(32),
+    }, "*", [established.port2]);
+    established.port1.postMessage({ type: "port-ready", requestId: "3".repeat(32) });
+    // The bridge's snapshot request right after the handshake proves the
+    // channel is alive in both directions.
+    established.port1.postMessage({ type: "snapshot-request" });
+    assert.strictEqual(snifferChannel.port, established.port2);
+
+    const forged = new page.MessageChannel();
+    page.dispatchSyntheticMessage(
+      { channel: CHANNEL, type: "closed-shadow-connect-request", requestId: "4".repeat(32) },
+      [forged.port2],
+    );
+    forged.port1.postMessage({ type: "port-ready", requestId: "4".repeat(32) });
+
+    assert.strictEqual(
+      snifferChannel.port,
+      established.port2,
+      "an established port is never superseded by a page request",
+    );
+    assert.equal(forged.port2.closed, false, "the refused page port is left for its sender");
+
+    snifferChannel.port = null;
+    snifferChannel.portTarget = null;
   });
 
   test("a failed private port reconnects with a fresh request id", async () => {
