@@ -41,12 +41,8 @@ function isCurrentPairingOperation(revision, code) {
 /// The background worker runs the same nonce/HMAC handshake used before a
 /// paired handoff. A saved or well-formed code alone is never "Verified".
 async function verifySavedPairing(code, cookieAccessStatus, revision) {
-  let reply;
-  try {
-    reply = await chrome.runtime.sendMessage({ type: "grab-status", force: true });
-  } catch {
-    // The worker may be restarting or unavailable.
-  }
+  // A worker that is restarting or gone must not leave this page waiting.
+  const reply = await sendMessageWithTimeout({ type: "grab-status", force: true });
 
   if (!isCurrentPairingOperation(revision, code)) return;
 
@@ -244,18 +240,68 @@ async function loadForwardCookiesToggle() {
 }
 
 forwardCookiesEl.addEventListener("change", async () => {
-  forwardCookiesRevision += 1;
+  const revision = ++forwardCookiesRevision;
+  const isCurrent = () => revision === forwardCookiesRevision;
   const enabled = forwardCookiesEl.checked;
-  try {
-    await saveForwardCookies(enabled);
-  } catch {
-    forwardCookiesEl.checked = !enabled;
-    forwardCookiesStatusEl.textContent = "Could not save this setting.";
+
+  if (!enabled) {
+    try {
+      await saveForwardCookies(false);
+    } catch {
+      if (isCurrent()) {
+        forwardCookiesEl.checked = true;
+        forwardCookiesStatusEl.textContent = "Could not save this setting.";
+      }
+      return;
+    }
+    if (!isCurrent()) return;
+    forwardCookiesStatusEl.textContent =
+      "Cookie forwarding is off; handoffs stay URL-only.";
     return;
   }
-  forwardCookiesStatusEl.textContent = enabled
-    ? "Cookie forwarding is on."
-    : "Cookie forwarding is off; handoffs stay URL-only.";
+
+  // Ask from the change gesture, before any await: Firefox requires the
+  // permission call to stay in the user-gesture stack. Forwarding without
+  // the cookies permission would silently hand off URL-only.
+  let granted = true;
+  if (typeof chrome.permissions?.request === "function") {
+    try {
+      granted = !!(await chrome.permissions.request({
+        permissions: ["cookies"],
+        origins: SHARED_PAGE_ORIGINS,
+      }));
+    } catch {
+      granted = false;
+    }
+  }
+  if (!isCurrent()) return;
+  if (!granted) {
+    forwardCookiesEl.checked = false;
+    forwardCookiesStatusEl.textContent =
+      "Cookie access was not granted, so handoffs are URL-only.";
+    return;
+  }
+
+  try {
+    await saveForwardCookies(true);
+  } catch {
+    if (isCurrent()) {
+      forwardCookiesEl.checked = false;
+      forwardCookiesStatusEl.textContent = "Could not save this setting.";
+    }
+    return;
+  }
+  if (!isCurrent()) return;
+
+  // The toggle alone is not enough: say so when the permission is missing.
+  const access = await hasCookiePermission();
+  if (!isCurrent()) return;
+  forwardCookiesStatusEl.textContent =
+    access === "granted"
+      ? "Cookie forwarding is on."
+      : access === "denied"
+        ? "Cookie forwarding is on, but cookie access is not granted, so handoffs are URL-only."
+        : "Cookie forwarding is on; cookie permission status is unavailable.";
 });
 
 loadPairing();
