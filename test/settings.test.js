@@ -35,6 +35,8 @@ function setup({
   requestResult,
   rejectSyncGet = false,
   rejectSyncSet = false,
+  gateContains = false,
+  manualTimers = false,
 } = {}) {
   const state = {
     sync: { ...sync },
@@ -45,7 +47,23 @@ function setup({
     removals: [],
     messages: [],
     optionsOpened: 0,
+    timeouts: new Map(),
   };
+  let releaseContains;
+  const containsGate = gateContains
+    ? new Promise((resolve) => { releaseContains = resolve; })
+    : null;
+  let nextTimeoutId = 1;
+  const timers = manualTimers
+    ? {
+        setTimeout: (fn) => {
+          const id = nextTimeoutId++;
+          state.timeouts.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id) => state.timeouts.delete(id),
+      }
+    : { setTimeout, clearTimeout };
   const chrome = {
     storage: {
       sync: {
@@ -66,6 +84,7 @@ function setup({
     permissions: {
       contains: async (query) => {
         const permissions = (query && query.permissions) || [];
+        if (containsGate && permissions.includes("webRequest")) await containsGate;
         return permissions.every((permission) =>
           Object.prototype.hasOwnProperty.call(state.grantedPermissions, permission)
             ? state.grantedPermissions[permission]
@@ -100,10 +119,10 @@ function setup({
       return elements.get(id);
     },
   };
-  const context = vm.createContext({ chrome, document: doc, setTimeout, clearTimeout });
+  const context = vm.createContext({ chrome, document: doc, ...timers });
   vm.runInContext(SHARED_SOURCE, context, { filename: "shared.js" });
   vm.runInContext(SETTINGS_SOURCE, context, { filename: "settings.js" });
-  return { state, elements, context, doc, chrome };
+  return { state, elements, context, doc, chrome, releaseContains };
 }
 
 test("a settings page writes only the preference that changed", async () => {
@@ -465,4 +484,166 @@ test("missing Permissions API preserves cookie-read fallback but disables video 
   assert.equal(status, "unknown");
   assert.equal(context.cookiePermissionAllowsRead(status), true);
   assert.equal(await context.hasVideoAccess(), false);
+});
+
+// --- Async races between the form, storage and the worker -------------------
+
+test("a slow earlier detection write cannot land after a newer off", async () => {
+  const { state, elements, context, doc, chrome } = setup({
+    sync: { detectVideos: false },
+    grant: true,
+  });
+  const originalSet = chrome.storage.sync.set;
+  let releaseFirstWrite;
+  let firstWriteStartedResolve;
+  const firstWriteStarted = new Promise((resolve) => { firstWriteStartedResolve = resolve; });
+  let gated = false;
+  chrome.storage.sync.set = async (obj) => {
+    if (Object.hasOwn(obj, "detectVideos") && !gated) {
+      gated = true;
+      firstWriteStartedResolve();
+      await new Promise((resolve) => { releaseFirstWrite = resolve; });
+    }
+    await originalSet(obj);
+  };
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  const box = elements.get("detectVideos");
+  box.checked = true;
+  const turningOn = box.listeners.get("change")();
+  await firstWriteStarted;
+
+  box.checked = false;
+  const turningOff = box.listeners.get("change")();
+  await tick();
+
+  releaseFirstWrite();
+  await turningOn;
+  await turningOff;
+
+  assert.equal(state.sync.detectVideos, false, "the newer off intent wins");
+  assert.equal(box.checked, false);
+});
+
+test("a superseded detection change never reaches storage", async () => {
+  const { state, elements, context, doc, chrome } = setup({
+    sync: { detectVideos: false },
+    grant: true,
+  });
+  const writes = [];
+  const originalSet = chrome.storage.sync.set;
+  chrome.storage.sync.set = async (obj) => {
+    if (Object.hasOwn(obj, "detectVideos")) writes.push(obj.detectVideos);
+    await originalSet(obj);
+  };
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  const box = elements.get("detectVideos");
+  box.checked = true;
+  const turningOn = box.listeners.get("change")();
+  // A newer change arrives before the queued on-write reaches storage.
+  box.checked = false;
+  const turningOff = box.listeners.get("change")();
+  await Promise.all([turningOn, turningOff]);
+
+  assert.deepEqual(writes, [false], "only the newest intent is written");
+  assert.equal(state.sync.detectVideos, false);
+});
+
+test("a settings load in flight does not overwrite a control the user changed", async () => {
+  const { elements, context, doc, releaseContains } = setup({
+    sync: { minSizeMB: 10, detectVideos: false },
+    gateContains: true,
+  });
+  context.bindSettingsForm(doc);
+  await tick(); // storage read done; the form is waiting on hasVideoAccess()
+
+  const minSize = elements.get("minSizeMB");
+  minSize.value = "50";
+  await minSize.listeners.get("change")();
+
+  releaseContains();
+  await tick();
+  await tick();
+
+  assert.equal(minSize.value, "50", "the user's edit wins over the stale load");
+});
+
+test("a settings load in flight does not overwrite the detection toggle", async () => {
+  const { elements, context, doc, releaseContains } = setup({
+    sync: { detectVideos: false },
+    grant: true,
+    gateContains: true,
+  });
+  context.bindSettingsForm(doc);
+  await tick();
+
+  const box = elements.get("detectVideos");
+  box.checked = true;
+  await box.listeners.get("change")();
+
+  releaseContains();
+  await tick();
+  await tick();
+
+  assert.equal(box.checked, true, "the toggle the user turned on stays on");
+  assert.equal(elements.get("detectVideosNote").textContent, "");
+});
+
+test("a failed save restores the control to the stored value", async () => {
+  const { elements, context, doc } = setup({
+    sync: { minSizeMB: 25 },
+    rejectSyncSet: true,
+  });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  const minSize = elements.get("minSizeMB");
+  minSize.value = "50";
+  await minSize.listeners.get("change")();
+
+  assert.equal(minSize.value, 25, "the control shows the value that is actually stored");
+});
+
+test("turning detection off clears its note", async () => {
+  const { elements, context, doc } = setup({
+    sync: { detectVideos: true },
+    grant: true,
+  });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  const note = elements.get("detectVideosNote");
+  note.textContent = "Access to web pages was not granted, so video detection stays off.";
+  const box = elements.get("detectVideos");
+  box.checked = false;
+  await box.listeners.get("change")();
+
+  assert.equal(note.textContent, "");
+});
+
+test("releaseUnusedPermissions stops waiting when the worker never answers", async () => {
+  const { state, context, chrome } = setup({
+    sync: { detectVideos: false },
+    manualTimers: true,
+  });
+  chrome.runtime.sendMessage = () => new Promise(() => {});
+
+  const pending = context.releaseUnusedPermissions();
+  await tick();
+  assert.equal(state.timeouts.size, 1, "the message wait has a deadline");
+
+  for (const fire of [...state.timeouts.values()]) fire();
+  await pending;
+
+  // A timed-out worker cannot confirm unregistration, so scripting stays.
+  assert.deepEqual(state.removals, [
+    { permissions: ["webRequest", "cookies"], origins: ORIGINS },
+  ]);
 });
