@@ -11,6 +11,26 @@ async function saveSetting(key, value) {
   await chrome.storage.sync.set({ [key]: normalized[key] });
 }
 
+/// How long a runtime message may take before the worker is presumed gone.
+const SETTINGS_MESSAGE_TIMEOUT_MS = 4_000;
+
+/// Send a runtime message with a deadline: a worker that is restarting or
+/// gone must not leave the page waiting forever. Resolves null on timeout or
+/// error, like a missing reply.
+async function sendMessageWithTimeout(message, timeoutMs = SETTINGS_MESSAGE_TIMEOUT_MS) {
+  let timeoutId;
+  try {
+    const timeout = new Promise((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), timeoutMs);
+    });
+    return await Promise.race([chrome.runtime.sendMessage(message), timeout]);
+  } catch {
+    return null;
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
+}
+
 /// Ask for what video detection needs: page access (so the detector can run),
 /// webRequest (so streams behind blob: players can be sniffed) and scripting
 /// (so the detector's content scripts can be registered). Must run from a
@@ -31,12 +51,8 @@ async function requestVideoAccess() {
 /// the scripting permission. Resolves false when the worker cannot confirm, so
 /// the caller keeps the permission for a later cleanup.
 async function syncVideoScriptInWorker() {
-  try {
-    const reply = await chrome.runtime.sendMessage({ type: "grab-sync-video-script" });
-    return !!(reply && reply.ok);
-  } catch {
-    return false;
-  }
+  const reply = await sendMessageWithTimeout({ type: "grab-sync-video-script" });
+  return !!(reply && reply.ok);
 }
 
 /// Drop optional permissions nothing uses any more. Video detection owns
@@ -96,6 +112,15 @@ function bindSettingsForm(doc) {
     detectNote: doc.getElementById("detectVideosNote"),
   };
   let saveTimer = null;
+  // Last value known to be in storage, so a failed save can put a control
+  // back instead of showing a value that was never saved.
+  const stored = { ...SHARED_DEFAULTS };
+  // Controls the user has changed: a load still in flight must not overwrite
+  // them with an older snapshot.
+  const touched = new Set();
+  // One write chain per setting: storage.set calls have no ordering guarantee,
+  // so a slow earlier change must not land after a newer one.
+  const writeChains = new Map();
 
   function setDetectNote(text) {
     if (els.detectNote) els.detectNote.textContent = text;
@@ -117,33 +142,51 @@ function bindSettingsForm(doc) {
     }, 1200);
   }
 
+  // Apply a loaded value unless the user already changed that control. The
+  // check runs after every await, and stored[] tracks what storage really has.
+  function applyLoaded(control, setting, property, value) {
+    if (touched.has(control)) return;
+    els[control][property] = value;
+    stored[setting] = value;
+  }
+
   async function load() {
     const settings = await getSettings();
-    els.intercept.checked = settings.interceptDownloads;
-    els.skip.value = settings.skipTypes;
-    els.menu.checked = settings.showContextMenu;
+    applyLoaded("intercept", "interceptDownloads", "checked", settings.interceptDownloads);
+    applyLoaded("skip", "skipTypes", "value", settings.skipTypes);
+    applyLoaded("menu", "showContextMenu", "checked", settings.showContextMenu);
     // "On" with no webRequest/page access detects nothing: show it off.
     // A missing scripting grant only disables the page detectors, so it
     // must not show webRequest detection as off.
     const access = await hasVideoAccess();
-    els.detect.checked = settings.detectVideos !== false && access;
-    if (settings.detectVideos !== false && !access) {
-      setDetectNote("Needs access to web pages. Turn on to grant it.");
+    if (!touched.has("detect")) {
+      stored.detectVideos = settings.detectVideos;
+      els.detect.checked = settings.detectVideos !== false && access;
+      if (settings.detectVideos !== false && !access) {
+        setDetectNote("Needs access to web pages. Turn on to grant it.");
+      }
     }
-    els.minSize.value = settings.minSizeMB;
+    applyLoaded("minSize", "minSizeMB", "value", settings.minSizeMB);
   }
 
-  async function save(key, value) {
-    try {
-      await saveSetting(key, value);
-    } catch {
-      flashStatus("Could not save settings", true);
-      return false;
-    }
-    // Populate the live region only after a save so it does not announce
-    // "Saved" when the popup or Options page first opens.
-    flashStatus("Saved", false);
-    return true;
+  function save(key, value, isCurrent = () => true) {
+    const previous = writeChains.get(key) ?? Promise.resolve();
+    const write = previous.then(async () => {
+      // Re-check right before the write: a newer change owns the key now.
+      if (!isCurrent()) return false;
+      try {
+        await saveSetting(key, value);
+      } catch {
+        if (isCurrent()) flashStatus("Could not save settings", true);
+        return false;
+      }
+      // Populate the live region only after a save so it does not announce
+      // "Saved" when the popup or Options page first opens.
+      if (isCurrent()) flashStatus("Saved", false);
+      return true;
+    });
+    writeChains.set(key, write);
+    return write;
   }
 
   // Bumped on every toggle: a slower earlier change must never write
@@ -153,6 +196,7 @@ function bindSettingsForm(doc) {
   async function onDetectChange() {
     const revision = ++detectChangeRevision;
     const isCurrent = () => revision === detectChangeRevision;
+    touched.add("detect");
     if (els.detect.checked) {
       setDetectNote("");
       // Start the request synchronously from the gesture, then persist the
@@ -161,7 +205,7 @@ function bindSettingsForm(doc) {
       // an optimistic save is safe and lets permissions.onAdded turn
       // detection on in the worker when the grant lands.
       const grantedPromise = requestVideoAccess();
-      const saved = await save("detectVideos", true);
+      const saved = await save("detectVideos", true, isCurrent);
       if (!isCurrent()) return;
       if (!saved) {
         els.detect.checked = false;
@@ -172,11 +216,11 @@ function bindSettingsForm(doc) {
         if (!isCurrent()) return;
         els.detect.checked = false;
         setDetectNote("Access to web pages was not granted, so video detection stays off.");
-        await save("detectVideos", false);
+        await save("detectVideos", false, isCurrent);
       }
       return;
     }
-    if (!(await save("detectVideos", false))) {
+    if (!(await save("detectVideos", false, isCurrent))) {
       if (isCurrent()) {
         // The stored value is still on: put the checkbox back to match it.
         els.detect.checked = true;
@@ -185,6 +229,7 @@ function bindSettingsForm(doc) {
       return;
     }
     if (!isCurrent()) return;
+    setDetectNote("");
     await releaseUnusedPermissions();
   }
 
@@ -195,7 +240,18 @@ function bindSettingsForm(doc) {
     minSize: ["minSizeMB", "value"],
   };
   for (const [control, [setting, property]] of Object.entries(settingControls)) {
-    els[control].addEventListener("change", () => save(setting, els[control][property]));
+    els[control].addEventListener("change", async () => {
+      touched.add(control);
+      const value = els[control][property];
+      const saved = await save(setting, value);
+      if (saved) {
+        stored[setting] = value;
+      } else {
+        // The write did not land: show the value storage still has.
+        els[control][property] = stored[setting];
+      }
+      return saved;
+    });
   }
   els.detect.addEventListener("change", onDetectChange);
   load().catch(() => flashStatus("Could not load settings", true));

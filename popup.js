@@ -4,8 +4,8 @@
 bindSettingsForm(document);
 
 const STATUS_REFRESH_INTERVAL_MS = 5_000;
-const STATUS_MESSAGE_TIMEOUT_MS = 4_000;
 let statusCheckInFlight = false;
+let lastStatusText = "";
 
 // The worker probes the local endpoint and verifies the pairing proof when
 // a code is saved.
@@ -23,24 +23,17 @@ async function checkGrabStatus() {
   statusCheckInFlight = true;
 
   let state = "unknown";
-  let timeoutId;
   try {
-    const timeout = new Promise((resolve) => {
-      timeoutId = setTimeout(() => resolve(null), STATUS_MESSAGE_TIMEOUT_MS);
-    });
-    const reply = await Promise.race([
-      chrome.runtime.sendMessage({ type: "grab-status" }),
-      timeout,
-    ]);
+    const reply = await sendMessageWithTimeout({ type: "grab-status" });
     if (reply && STATUS_TEXT[reply.state]) state = reply.state;
-  } catch {
-    // A missing worker response is not evidence that Grab itself is down.
   } finally {
-    if (timeoutId !== undefined) clearTimeout(timeoutId);
     statusCheckInFlight = false;
   }
 
   const [text, className] = STATUS_TEXT[state];
+  // Rewriting identical text would make the live region announce it again.
+  if (text === lastStatusText) return;
+  lastStatusText = text;
   el.textContent = text;
   el.className = className;
 }

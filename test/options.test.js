@@ -14,6 +14,10 @@ const SHARED_SOURCE = fs.readFileSync(
   path.join(__dirname, "..", "shared.js"),
   "utf8",
 );
+const SETTINGS_SOURCE = fs.readFileSync(
+  path.join(__dirname, "..", "settings.js"),
+  "utf8",
+);
 const VALID_CODE = "ab".repeat(32);
 
 function makeElement(id) {
@@ -42,13 +46,16 @@ function makeOptions({
   storedCode = VALID_CODE,
   forwardCookies = true,
   cookiePermission = true,
+  containsResult,
   delayInitialLoad = false,
   delayToggleLoad = false,
   failSavePairing = false,
   delayPermissionRequest = false,
+  timeoutImmediately = false,
 } = {}) {
   const elements = new Map();
   const pendingMessages = [];
+  const timeouts = [];
   let savedCode = storedCode;
   let initialReadStartedResolve;
   let releaseInitialRead;
@@ -112,7 +119,7 @@ function makeOptions({
         if (permissionRequestGate) await permissionRequestGate;
         return cookiePermission;
       },
-      contains: async () => cookiePermission,
+      contains: async () => (containsResult === undefined ? cookiePermission : containsResult),
       remove: async () => true,
     },
     storage: {
@@ -144,7 +151,20 @@ function makeOptions({
   const context = vm.createContext({
     document,
     chrome,
-    // Real implementation lives in settings.js and is tested in settings.test.js.
+    // Real timeout unless a test wants to fire the deadline by hand.
+    setTimeout: timeoutImmediately
+      ? (fn) => timeouts.push(fn)
+      : setTimeout,
+    clearTimeout: timeoutImmediately ? () => {} : clearTimeout,
+  });
+
+  // shared.js holds the storage helpers both the page and the worker use.
+  vm.runInContext(SHARED_SOURCE, context, { filename: "shared.js" });
+  // The page loads settings.js before options.js: run it for the real
+  // sendMessageWithTimeout (and friends), then swap in the stubs these tests
+  // use to control storage timing and count cleanup calls.
+  vm.runInContext(SETTINGS_SOURCE, context, { filename: "settings.js" });
+  Object.assign(context, {
     async releaseUnusedPermissions() {
       releaseCalls += 1;
     },
@@ -165,9 +185,6 @@ function makeOptions({
       return true;
     },
   });
-
-  // shared.js holds the storage helpers both the page and the worker use.
-  vm.runInContext(SHARED_SOURCE, context, { filename: "shared.js" });
   vm.runInContext(OPTIONS_SOURCE, context, { filename: "options.js" });
 
   return {
@@ -190,6 +207,9 @@ function makeOptions({
     },
     get releaseCalls() {
       return releaseCalls;
+    },
+    fireTimeouts() {
+      timeouts.splice(0).forEach((fire) => fire());
     },
   };
 }
@@ -519,4 +539,63 @@ test("options page text starts at the line start, not centered, with short hints
   assert.doesNotMatch(html, /<p class="hint">\s*Offered qualities/, "visible hint copy stays short");
   assert.match(html, /title="[^"]*Blob and data URLs/, "full explanation is available on hover");
   assert.match(html, /title="[^"]*network requests/, "detection explanation is available on hover");
+});
+
+// --- Cookie-forwarding permission and worker deadline ----------------------
+
+test("enabling cookie forwarding asks for the cookies permission from the change gesture", async () => {
+  const ui = makeOptions({ forwardCookies: false, cookiePermission: true });
+  const toggle = ui.elements.get("forwardCookies");
+  await waitFor(() => toggle.checked === false, "the stored setting was not applied");
+
+  ui.setUserGestureActive(true);
+  toggle.checked = true;
+  const changing = toggle.listeners.get("change")();
+  ui.setUserGestureActive(false);
+  await changing;
+
+  assert.deepEqual(ui.permissionGestures, [true], "the permission request must stay in the change gesture");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.requests)), [
+    { permissions: ["cookies"], origins: ["http://*/*", "https://*/*"] },
+  ]);
+  assert.equal(ui.local.forwardCookies, true);
+  assert.match(ui.elements.get("forwardCookiesStatus").textContent, /Cookie forwarding is on/);
+});
+
+test("denied cookie access reverts the forwarding toggle and warns", async () => {
+  const ui = makeOptions({ forwardCookies: false, cookiePermission: false });
+  const toggle = ui.elements.get("forwardCookies");
+  await waitFor(() => toggle.checked === false, "the stored setting was not applied");
+
+  toggle.checked = true;
+  await toggle.listeners.get("change")();
+
+  assert.equal(toggle.checked, false, "the toggle reflects the missing permission");
+  assert.equal(ui.local.forwardCookies, false, "the setting was not saved as on");
+  assert.match(ui.elements.get("forwardCookiesStatus").textContent, /not granted|URL-only/i);
+});
+
+test("the forwarding status does not claim success without cookie access", async () => {
+  const ui = makeOptions({ forwardCookies: false, containsResult: false });
+  const toggle = ui.elements.get("forwardCookies");
+  await waitFor(() => toggle.checked === false, "the stored setting was not applied");
+
+  toggle.checked = true;
+  await toggle.listeners.get("change")();
+
+  const status = ui.elements.get("forwardCookiesStatus").textContent;
+  assert.equal(ui.local.forwardCookies, true);
+  assert.doesNotMatch(status, /^Cookie forwarding is on\.$/);
+  assert.match(status, /not granted|URL-only/i);
+});
+
+test("verification gives up when the worker never answers", async () => {
+  const ui = makeOptions({ timeoutImmediately: true });
+  const status = ui.elements.get("pairingStatus");
+
+  await waitFor(() => ui.pendingMessages.length === 1, "handshake message was not sent");
+  ui.fireTimeouts();
+  await waitFor(() => /unavailable/.test(status.textContent), "the status never settled");
+
+  assert.match(status.textContent, /verification status is unavailable/);
 });

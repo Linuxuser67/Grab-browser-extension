@@ -57,3 +57,10 @@ test("popup keeps the pairing requirement in a hover hint, not a subtitle", () =
   assert.match(label, /title="[^"]*Pair with Grab[^"]*"/i);
   assert.match(label, /title="[^"]*stay in the browser[^"]*"/i);
 });
+
+test("popup and options documents declare their language, and the popup has a title", () => {
+  assert.match(html, /<html lang="en">/);
+  assert.match(html, /<title>Grab<\/title>/);
+  const optionsHtml = fs.readFileSync(path.join(__dirname, "..", "options.html"), "utf8");
+  assert.match(optionsHtml, /<html lang="en">/);
+});
