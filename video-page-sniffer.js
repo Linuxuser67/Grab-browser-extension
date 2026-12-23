@@ -5,6 +5,16 @@
   "use strict";
 
   const CHANNEL = "grab-video-response-sniffer-v1";
+  // Intrinsics used by the page helpers below. Page scripts run after this
+  // document_start install and can replace any global (hostile or just a
+  // polyfill), so the originals are captured once here.
+  const nativeReflectApply = Reflect.apply;
+  const nativeUrl = URL;
+  const nativeTextDecoder = TextDecoder;
+  const nativeTextDecode = nativeTextDecoder && nativeTextDecoder.prototype &&
+    nativeTextDecoder.prototype.decode;
+  const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
+  const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
   const INSTALL_FLAG = "__grabVideoResponseSnifferV1";
   const MAX_PREFIX_BYTES = 16 * 1024;
   // XHR exposes the entire responseText, unlike fetch's streamed prefix read.
@@ -72,7 +82,7 @@
   function normalizeHttpUrl(value, target, allowTextManifest = false) {
     if (typeof value !== "string" || value.length === 0 || value.length > 8192) return null;
     try {
-      const url = new URL(value, target && target.location && target.location.href);
+      const url = new nativeUrl(value, target && target.location && target.location.href);
       if (
         (url.protocol !== "http:" && url.protocol !== "https:") ||
         url.username ||
@@ -183,7 +193,7 @@
         activeReaders.add(reader);
         const prefix = new Uint8Array(MAX_PREFIX_BYTES);
         let length = 0;
-        timeout = setTimeout(() => {
+        timeout = nativeSetTimeout(() => {
           if (reader) {
             const cancelled = reader.cancel();
             if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -198,11 +208,12 @@
           length += count;
           if (count === 0) break;
         }
-        return new TextDecoder("utf-8").decode(prefix.subarray(0, length));
+        return nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"),
+          [prefix.subarray(0, length)]);
       } catch {
         return "";
       } finally {
-        if (timeout) clearTimeout(timeout);
+        if (timeout) nativeClearTimeout(timeout);
         if (reader) {
           activeReaders.delete(reader);
           const cancelled = reader.cancel();
