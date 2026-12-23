@@ -1280,8 +1280,8 @@ async function flagTab(tabId, title, kind = "handoff") {
     await persistGlobalWarningKind(kind);
   }
   try {
-    await chrome.action.setBadgeText({ ...(scope || {}), text: "!" });
-    await chrome.action.setBadgeBackgroundColor({ ...(scope || {}), color: "#cc0000" });
+    // The reason lives in the tooltip only: a persistent "!" badge reads as
+    // an app-state error and stays after Grab is closed.
     await chrome.action.setTitle({ ...(scope || {}), title });
   } catch {}
 }

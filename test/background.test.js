@@ -1699,13 +1699,14 @@ describe("handoff tab separation (review fix 1)", () => {
       { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
       { id: 5 }
     );
-    assert.ok(
-      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.tabId === 5 && args.text === "!"),
-      "failed explicit send should show a toolbar badge"
+    assert.equal(
+      chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === "!"),
+      false,
+      "warnings stay in the toolbar title, not as a persistent badge"
     );
     assert.ok(
       chrome._calls.some(([name, args]) => name === "action.setTitle" && args.tabId === 5 && /queue is full/.test(args.title)),
-      "badge title should explain exhausted queue-full retries"
+      "the title should explain exhausted queue-full retries"
     );
   });
 
@@ -1747,12 +1748,13 @@ describe("handoff tab separation (review fix 1)", () => {
         false,
         "an indeterminate POST must not trigger grab:// fallback",
       );
-      assert.ok(
+      assert.equal(
         chrome._calls.some(
           ([name, args]) =>
             name === "action.setBadgeText" && args.text === "!",
         ),
-        "an indeterminate outcome must leave a visible badge",
+        false,
+        "an indeterminate outcome leaves no persistent badge",
       );
       assert.ok(
         chrome._calls.some(
@@ -5350,8 +5352,7 @@ describe("HTTP handoff to Grab", () => {
       const badgeTexts = chrome._calls
         .filter(([name]) => name === "action.setBadgeText")
         .map(([, args]) => args.text);
-      assert.ok(badgeTexts.includes("!"), "the error badge was written");
-      assert.equal(badgeTexts.includes(""), false, "video refresh did not erase the error badge");
+      assert.equal(badgeTexts.includes("!"), false, "no persistent error badge is written");
       assert.ok(
         chrome._calls.some(
           ([name, args]) => name === "action.setTitle" && /HTTP 429/.test(args.title),
@@ -6391,9 +6392,9 @@ describe("global interception warnings", () => {
       "the older clean attempt must not clear the newer warning",
     );
     assert.equal(
-      badgeWrites.at(-1)?.[1].text,
-      "!",
-      "the global warning badge must remain visible",
+      badgeWrites.some(([, args]) => args.text === "!"),
+      false,
+      "warnings are title-only, never a persistent badge",
     );
     const titleWrites = chrome._calls.filter(
       ([name, args]) => name === "action.setTitle" && args.tabId === undefined,
