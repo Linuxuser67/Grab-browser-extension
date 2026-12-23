@@ -2557,6 +2557,120 @@ describe("usableVideoSrc (content script)", () => {
   });
 });
 
+describe("closed-shadow report normalization bounds (content script)", () => {
+  let content;
+  beforeEach(() => {
+    content = loadContent();
+  });
+
+  const BASE = "https://cdn.example.com/";
+  const fitting = BASE + "a".repeat(2048 - BASE.length);
+  const oversized = fitting + "a";
+  const BLOB_BASE = "blob:https://example.com/";
+
+  test("keeps a closed-root src exactly at the worker's 2048-byte URL budget", () => {
+    const [entry] = content.normalizeClosedShadowVideoReport([
+      { src: fitting, blob: false, elementId: 900_000_001 },
+    ]);
+    assert.equal(entry.src, fitting);
+  });
+
+  test("drops a closed-root src beyond the worker's 2048-byte URL budget", () => {
+    assert.deepEqual(
+      content.normalizeClosedShadowVideoReport([
+        { src: oversized, blob: false, elementId: 900_000_001 },
+      ]),
+      [],
+    );
+  });
+
+  test("drops a closed-root blob identity beyond the worker's 2048-byte URL budget", () => {
+    assert.deepEqual(
+      content.normalizeClosedShadowVideoReport([{
+        src: null,
+        blob: true,
+        blobUrl: BLOB_BASE + "a".repeat(2048 - BLOB_BASE.length + 1),
+        elementId: 900_000_001,
+      }]),
+      [],
+    );
+  });
+
+  test("counts UTF-8 bytes for closed-root identities, not characters", () => {
+    const multibyte = BASE + "é".repeat(1044);
+    assert.ok(multibyte.length < 2048);
+    assert.deepEqual(
+      content.normalizeClosedShadowVideoReport([
+        { src: multibyte, blob: false, elementId: 900_000_001 },
+      ]),
+      [],
+    );
+  });
+
+  test("drops a closed-root lifecycle source beyond the worker's 2048-byte URL budget", () => {
+    assert.equal(
+      content.normalizeClosedShadowVideoLifecycle({
+        lifecycle: "pause",
+        lifecycleSource: oversized,
+        lifecycleAt: Date.now(),
+      }),
+      null,
+    );
+  });
+});
+
+describe("bounded deep shadow walk (content script)", () => {
+  let content;
+  beforeEach(() => {
+    content = loadContent();
+  });
+
+  const emptyRoot = () => ({ querySelectorAll: () => [] });
+
+  test("a deeply nested shadow tree does not overflow the call stack", () => {
+    const rootAt = (depth) => ({
+      querySelectorAll: (selector) => {
+        if (selector !== "*" || depth <= 0) return [];
+        return [{ shadowRoot: rootAt(depth - 1) }];
+      },
+    });
+    let rootsSeen = 0;
+    assert.doesNotThrow(() => {
+      content.collectVideos(rootAt(20_000), () => true, () => { rootsSeen += 1; });
+    });
+    assert.ok(rootsSeen <= 128, `walked ${rootsSeen} shadow roots`);
+  });
+
+  test("a wide fan-out of shadow hosts is bounded", () => {
+    const hosts = Array.from({ length: 10_000 }, () => ({ shadowRoot: emptyRoot() }));
+    const root = {
+      querySelectorAll: (selector) => (selector === "*" ? hosts : []),
+    };
+    let rootsSeen = 0;
+    content.collectVideos(root, () => true, () => { rootsSeen += 1; });
+    assert.ok(rootsSeen > 0);
+    assert.ok(rootsSeen <= 128, `walked ${rootsSeen} shadow roots`);
+  });
+
+  test("a root with thousands of videos stops at the worker's per-frame item budget", () => {
+    const videos = Array.from({ length: 1000 }, (_, index) => ({
+      currentSrc: `https://cdn.example.com/video-${index}.mp4`,
+      src: `https://cdn.example.com/video-${index}.mp4`,
+      videoWidth: 640,
+      videoHeight: 360,
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ width: 640, height: 360 }),
+    }));
+    const root = {
+      querySelectorAll: (selector) => (selector === "video" ? videos : []),
+    };
+    let inspected = 0;
+    const reported = content.collectVideos(root, () => true, null, () => { inspected += 1; });
+    assert.equal(inspected, 50, "the walk stops at the worker's per-frame limit");
+    assert.equal(reported.length, 50);
+  });
+});
+
 describe("isActiveVideo (content script)", () => {
   let content;
   beforeEach(() => {
