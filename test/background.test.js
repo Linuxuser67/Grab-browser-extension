@@ -805,7 +805,7 @@ describe("size-wait interception", () => {
     assert.equal(cancelled(43), false, "the browser copy stays");
   });
 
-  test("finished onChanged finishes claimed cleanup before dropping pending", async () => {
+  test("finished onChanged releases a claim without deleting a completed copy", async () => {
     chrome._session.set("pendingSize:44", Date.now() - 1);
     chrome._session.set("pendingHandoffAttempt:44", true);
     chrome._session.set("claimedDownload:44", true);
@@ -819,9 +819,10 @@ describe("size-wait interception", () => {
 
     await listeners["downloads.onChanged"]({ id: 44, state: { current: "complete" } });
 
-    assert.ok(
+    assert.equal(
       chrome._calls.some(([name, id]) => name === "removeFile" && id === 44),
-      "the claimed browser copy is removed",
+      false,
+      "a browser file that already completed is kept for a failed Grab fetch",
     );
     assert.equal(chrome._session.has("claimedDownload:44"), false);
     assert.equal(chrome._session.has("pendingSize:44"), false);
@@ -5566,7 +5567,7 @@ describe("interception across worker restarts and fast downloads", () => {
     );
   });
 
-  test("a download that completed during the handoff leaves no history entry or claim", async () => {
+  test("a download that completed during the handoff keeps its browser copy and claim release", async () => {
     const chrome = makeChrome({
       localSettings: pairedLocal(),
       syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
@@ -5580,8 +5581,12 @@ describe("interception across worker restarts and fast downloads", () => {
     };
     chrome._downloads.set(5, done);
     await chrome._listeners["downloads.onCreated"](done);
-    assert.ok(chrome._calls.some(([n, a]) => n === "removeFile" && a === 5));
-    assert.ok(chrome._calls.some(([n, a]) => n === "erase" && a.id === 5));
+    assert.equal(
+      chrome._calls.some(([n, a]) => n === "removeFile" && a === 5),
+      false,
+      "the completed browser file is the fallback when Grab's fetch fails",
+    );
+    assert.equal(chrome._calls.some(([n, a]) => n === "erase" && a.id === 5), false);
     assert.equal(chrome._session.has("claimedDownload:5"), false);
   });
 });
@@ -6432,5 +6437,109 @@ describe("automatic interception pairing race", () => {
     assert.ok(reads >= 2, "the pairing code was re-read at the POST boundary");
     assert.equal(chrome._calls.some(([name]) => name === "handoff"), false);
     assert.equal(chrome._calls.some(([name]) => name === "cancel"), false);
+  });
+});
+
+describe("completed browser downloads survive a queued handoff", () => {
+  const interceptingChrome = () => makeChrome({
+    localSettings: pairedLocal(),
+    syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+  });
+
+  test("keeps the browser file when the download completed before Grab queued it", async () => {
+    const chrome = interceptingChrome();
+    loadBackground(chrome);
+    const done = {
+      id: 61,
+      url: "https://example.com/one-time.bin",
+      fileSize: 10,
+      state: "complete",
+    };
+    chrome._downloads.set(61, done);
+
+    await chrome._listeners["downloads.onCreated"](done);
+
+    assert.equal(
+      chrome._calls.some(([name]) => name === "handoff"),
+      true,
+      "Grab accepted the URL",
+    );
+    assert.equal(
+      chrome._calls.some(([name, id]) => name === "removeFile" && id === 61),
+      false,
+      "a completed browser file is kept: it is the only copy left when Grab's fetch fails",
+    );
+    assert.equal(
+      chrome._calls.some(([name, query]) => name === "erase" && query.id === 61),
+      false,
+      "its browser history entry is kept too",
+    );
+    assert.equal(
+      chrome._session.has("claimedDownload:61"),
+      false,
+      "the claim is still released",
+    );
+  });
+
+  test("keeps the browser file on the pending onChanged path when it completed", async () => {
+    const chrome = interceptingChrome();
+    loadBackground(chrome);
+    chrome._session.set("pendingSize:62", Date.now() - 1);
+    chrome._session.set("pendingHandoffAttempt:62", true);
+    chrome._session.set("claimedDownload:62", true);
+    chrome._downloads.set(62, {
+      id: 62,
+      url: "https://example.com/one-time.bin",
+      fileSize: 10,
+      state: "complete",
+    });
+
+    await chrome._listeners["downloads.onChanged"]({
+      id: 62,
+      state: { current: "complete" },
+    });
+
+    assert.equal(
+      chrome._calls.some(([name, id]) => name === "removeFile" && id === 62),
+      false,
+      "the completed browser file is not deleted",
+    );
+    assert.equal(
+      chrome._session.has("claimedDownload:62"),
+      false,
+      "the claim is released",
+    );
+    assert.equal(
+      chrome._session.has("pendingSize:62"),
+      false,
+      "the pending entry is dropped",
+    );
+  });
+
+  test("still cancels and removes an in-progress browser copy after a queued handoff", async () => {
+    const chrome = interceptingChrome();
+    loadBackground(chrome);
+    const item = { id: 63, url: "https://example.com/big.iso", fileSize: 10 };
+    chrome._downloads.set(63, { ...item, state: "in_progress" });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    assert.ok(
+      chrome._calls.some(([name, id]) => name === "cancel" && id === 63),
+      "the in-progress download is cancelled",
+    );
+    assert.ok(
+      chrome._calls.some(([name, id]) => name === "removeFile" && id === 63),
+      "its partial file is removed",
+    );
+    assert.ok(
+      chrome._calls.some(([name, query]) => name === "erase" && query.id === 63),
+      "its history entry is erased",
+    );
+    assert.equal(
+      chrome._session.has("claimedDownload:63"),
+      false,
+      "the claim is released",
+    );
   });
 });

@@ -56,12 +56,18 @@ async function finishClaimedDownload(id) {
   } catch {
     // Grab has the accepted copy; continue cleanup even if state lookup fails.
   }
-  if (!current || current.state !== "complete") {
-    try {
-      await chrome.downloads.cancel(id);
-    } catch {
-      // Already gone; the onChanged guard below still cleans up.
-    }
+  // HTTP 200 means Grab queued the URL, not that it fetched the file: its
+  // fetch can still fail (one-time or form-generated URL). A browser copy
+  // that already completed is the fallback, so it is kept (a duplicate at
+  // worst); an in-progress one is cancelled and removed as before.
+  if (current && current.state === "complete") {
+    await unclaimDownload(id);
+    return;
+  }
+  try {
+    await chrome.downloads.cancel(id);
+  } catch {
+    // Already gone; the onChanged guard below still cleans up.
   }
   await removeBrowserCopy(id);
   await unclaimDownload(id);
