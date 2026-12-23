@@ -213,6 +213,7 @@ test("packager writes stay in the created directory if it is swapped for a symli
       fs.writeFileSync(target, "fixture");
     }
     const output = path.join(temporary, "staging");
+    const realOutput = `${output}-real`;
     const python = [
       "import importlib.util, os, shutil, sys",
       "from pathlib import Path",
@@ -221,21 +222,23 @@ test("packager writes stay in the created directory if it is swapped for a symli
       "module = importlib.util.module_from_spec(spec)",
       "spec.loader.exec_module(module)",
       "module.ROOT = Path(source).resolve()",
-      "real_copy2 = shutil.copy2",
+      "real_copyfileobj = shutil.copyfileobj",
       "state = {'swapped': False}",
-      "def racy_copy2(src, dst, *args, **kwargs):",
+      "def racy_copyfileobj(src, dst, *args, **kwargs):",
       "    if not state['swapped']:",
       "        state['swapped'] = True",
       "        os.rename(output, output + '-real')",
       "        os.symlink(victim, output)",
-      "    return real_copy2(src, dst, *args, **kwargs)",
-      "shutil.copy2 = racy_copy2",
+      "    return real_copyfileobj(src, dst, *args, **kwargs)",
+      "shutil.copyfileobj = racy_copyfileobj",
       "module.assemble('chrome', Path(output))",
+      "if not state['swapped']:",
+      "    raise SystemExit('the symlink swap was never exercised')",
     ].join("\n");
 
     execFileSync("python3", ["-c", python, PACKAGER, source, output, victim]);
     assert.deepEqual(fs.readdirSync(victim), [], "no packaged file lands in the swapped-in victim");
-    assert.ok(fs.existsSync(path.join(output, "manifest.json")), "packaging completed in the real destination");
+    assert.ok(fs.existsSync(path.join(realOutput, "manifest.json")), "packaging completed in the real destination");
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
