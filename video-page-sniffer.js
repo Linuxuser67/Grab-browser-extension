@@ -389,10 +389,34 @@
     const nativePortClose = messagePortPrototype && messagePortPrototype.close;
     const nativeSetTimeout = target.setTimeout;
     const nativeClearTimeout = target.clearTimeout;
+    // Intrinsics used after document_start are captured too: page scripts run
+    // later and can replace any of these globals.
+    const nativeJsonStringify = (target.JSON || JSON).stringify;
+    const nativeSet = target.Set || Set;
+    const nativeUrl = target.URL || URL;
+    const nativeTextDecoder = target.TextDecoder || TextDecoder;
+    const nativeTextEncoder = target.TextEncoder || TextEncoder;
+    const nativeTextDecode = nativeTextDecoder && nativeTextDecoder.prototype &&
+      nativeTextDecoder.prototype.decode;
+    const nativeTextEncode = nativeTextEncoder && nativeTextEncoder.prototype &&
+      nativeTextEncoder.prototype.encode;
     if (
       typeof nativePortAddEventListener !== "function" ||
       typeof nativePortPostMessage !== "function"
     ) return false;
+
+    // Same 2048 UTF-8-byte URL budget as content.js fitsReportUrl, replicated
+    // locally because MAIN- and isolated-world scripts cannot share modules.
+    const MAX_REPORT_URL_BYTES = 2048;
+    let reportUrlEncoder = null;
+    function fitsReportUrl(value) {
+      // UTF-8 is never shorter than UTF-16, so the cheap length check rejects
+      // oversized strings without encoding them.
+      if (typeof value !== "string" || value.length > MAX_REPORT_URL_BYTES) return false;
+      if (!reportUrlEncoder) reportUrlEncoder = new nativeTextEncoder();
+      return nativeReflectApply(nativeTextEncode, reportUrlEncoder, [value]).byteLength <=
+        MAX_REPORT_URL_BYTES;
+    }
 
     const closePort = (port) => {
       if (port && typeof nativePortClose === "function") {
@@ -446,12 +470,13 @@
       let src = null;
       for (const candidate of candidates) {
         try {
-          const url = new URL(candidate, target.location && target.location.href);
+          const url = new nativeUrl(candidate, target.location && target.location.href);
           if (
             (url.protocol === "http:" || url.protocol === "https:") &&
             url.hostname &&
             !url.username &&
-            !url.password
+            !url.password &&
+            fitsReportUrl(url.href)
           ) {
             src = url.href;
             break;
@@ -464,7 +489,7 @@
       const blobUrl = candidates.find((value) =>
         typeof value === "string" &&
         value.startsWith("blob:") &&
-        value.length <= 8192
+        fitsReportUrl(value)
       ) || null;
       return { src, blobUrl };
     }
@@ -526,10 +551,10 @@
 
     function scheduleReport() {
       if (!active || reportTimer !== null) return;
-      reportTimer = setTimeout(() => {
+      reportTimer = nativeReflectApply(nativeSetTimeout, target, [() => {
         reportTimer = null;
         reportSnapshot();
-      }, 50);
+      }, 50]);
     }
 
     function noteLifecycle(lifecycle, source, at) {
@@ -563,7 +588,9 @@
 
     function reportSnapshot(force = false) {
       if (!active) return;
-      if (reportTimer !== null) clearTimeout(reportTimer);
+      if (reportTimer !== null) {
+        nativeReflectApply(nativeClearTimeout, target, [reportTimer]);
+      }
       reportTimer = null;
 
       const videos = [];
@@ -614,7 +641,7 @@
         }
       }
 
-      const currentSources = new Set(
+      const currentSources = new nativeSet(
         videos.map((video) => video.src || video.blobUrl)
           .filter((source) => typeof source === "string" && source.length > 0),
       );
@@ -631,7 +658,7 @@
       }
 
       if (!closedShadowPort) return;
-      const snapshot = JSON.stringify(videos);
+      const snapshot = nativeJsonStringify(videos);
       if (!force && snapshot === lastSnapshot && pendingLifecycle === null) return;
       const message = {
         channel: CHANNEL,
@@ -846,7 +873,9 @@
 
     function stop() {
       setClosedShadowReady(false);
-      if (reportTimer !== null) clearTimeout(reportTimer);
+      if (reportTimer !== null) {
+        nativeReflectApply(nativeClearTimeout, target, [reportTimer]);
+      }
       reportTimer = null;
       lastSnapshot = "";
       lastReportedSources.clear();
@@ -883,7 +912,7 @@
           reply(null);
           return;
         }
-        const url = new URL(rawUrl);
+        const url = new nativeUrl(rawUrl);
         if (
           (url.protocol !== "http:" && url.protocol !== "https:") ||
           url.username ||
@@ -896,7 +925,10 @@
           reply(null);
           return;
         }
-        const response = await nativeFetch.call(target, url.href, { credentials: "omit", redirect: "error" });
+        const response = await nativeReflectApply(nativeFetch, target, [
+          url.href,
+          { credentials: "omit", redirect: "error" },
+        ]);
         if (!response || response.ok === false) {
           reply(null);
           return;
@@ -904,7 +936,7 @@
         let text = null;
         if (response.body && typeof response.body.getReader === "function") {
           const reader = response.body.getReader();
-          const decoder = new TextDecoder();
+          const decoder = new nativeTextDecoder();
           const chunks = [];
           let total = 0;
           for (;;) {
@@ -916,9 +948,9 @@
               reply(null);
               return;
             }
-            chunks.push(decoder.decode(value, { stream: true }));
+            chunks.push(nativeReflectApply(nativeTextDecode, decoder, [value, { stream: true }]));
           }
-          chunks.push(decoder.decode());
+          chunks.push(nativeReflectApply(nativeTextDecode, decoder, []));
           text = chunks.join("");
         } else {
           const declared = Number(response.headers?.get?.("content-length"));
@@ -929,7 +961,8 @@
           const body = await response.text();
           text =
             typeof body === "string" &&
-            new TextEncoder().encode(body).byteLength <= MAX_TRACK_LIST_BYTES
+            nativeReflectApply(nativeTextEncode, new nativeTextEncoder(), [body]).byteLength <=
+              MAX_TRACK_LIST_BYTES
               ? body
               : null;
         }
@@ -982,6 +1015,9 @@
             closedShadowPort = port;
             snifferChannel.port = port;
             snifferChannel.portTarget = target;
+            try {
+              nativeReflectApply(nativePortPostMessage, port, [{ type: "bridge-ready" }]);
+            } catch {}
             if (typeof snifferChannel.onPortReady === "function") {
               try { snifferChannel.onPortReady(port); } catch {}
             }
@@ -1033,13 +1069,21 @@
         event.data.type !== "closed-shadow-connect-request"
       ) return;
       const port = event.ports && event.ports[0];
-      if (!port || !canConnectClosedShadowPort(event.data.requestId)) return;
-      // Only suppress a valid handoff request that this observer can claim;
-      // unrelated page messages must retain their normal listeners.
+      const requestId = event.data.requestId;
+      // A well-formed handoff always carries a transferred endpoint. Suppress
+      // it even when it cannot be accepted: a later page listener must not be
+      // able to capture the bridge's endpoint. Malformed requests stay visible.
+      if (
+        !port ||
+        typeof requestId !== "string" ||
+        !/^[0-9a-f]{32}$/.test(requestId)
+      ) return;
       if (typeof event.stopImmediatePropagation === "function") {
         event.stopImmediatePropagation();
       }
-      connectClosedShadowPort(event.data.requestId, port);
+      if (canConnectClosedShadowPort(requestId)) {
+        connectClosedShadowPort(requestId, port);
+      }
     }
 
     target.addEventListener("message", onClosedShadowConnectRequest, true);

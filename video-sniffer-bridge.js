@@ -14,6 +14,9 @@
   const ALLOWED_KINDS = new Set(["hls", "dash"]);
   const RETRY_DELAY_MIN_MS = 50;
   const RETRY_DELAY_MAX_MS = 2000;
+  // MAIN acknowledges a promoted port with {type:"bridge-ready"}. Without it
+  // the port may be dead (no MAIN listener), so release it and retry.
+  const PORT_ACK_TIMEOUT_MS = 1000;
 
   function installClosedShadowVideoBridge(target, runtimeExtension) {
     if (
@@ -30,6 +33,7 @@
     const NativeMessageChannel = target.MessageChannel;
 
     let port = null;
+    let portAckTimer = null;
     let latestMessage = null;
     let retryTimer = null;
     let retryDelay = RETRY_DELAY_MIN_MS;
@@ -57,6 +61,10 @@
     function onPortMessage(event) {
       const message = event && event.data;
       if (!message) return;
+      if (message.type === "bridge-ready") {
+        clearPortAckTimer();
+        return;
+      }
       if (message.type === "track-list-result") {
         try {
           const result = runtimeExtension?.runtime?.sendMessage({
@@ -132,6 +140,13 @@
       retryTimer = null;
     }
 
+    function clearPortAckTimer() {
+      if (portAckTimer !== null && typeof target.clearTimeout === "function") {
+        target.clearTimeout(portAckTimer);
+      }
+      portAckTimer = null;
+    }
+
     // Back off instead of giving up: the MAIN-world observer may register
     // after this bridge, and a document never runs out of retries.
     function scheduleRetry() {
@@ -146,6 +161,7 @@
     }
 
     function releasePort() {
+      clearPortAckTimer();
       if (port && typeof port.close === "function") {
         try { port.close(); } catch {}
       }
@@ -191,6 +207,13 @@
       port = nextPort;
       retryDelay = RETRY_DELAY_MIN_MS;
       clearRetryTimer();
+      if (typeof target.setTimeout === "function") {
+        portAckTimer = target.setTimeout(() => {
+          portAckTimer = null;
+          if (port !== nextPort) return;
+          releasePort();
+        }, PORT_ACK_TIMEOUT_MS);
+      }
       try { port.postMessage({ type: "port-ready", requestId }); } catch {}
       if (desiredControl) {
         try { port.postMessage({ type: desiredControl }); } catch {}
@@ -243,6 +266,7 @@
         if (disposed) return;
         disposed = true;
         clearRetryTimer();
+        clearPortAckTimer();
         if (
           runtimeMessageListener &&
           runtimeExtension?.runtime?.onMessage?.removeListener
