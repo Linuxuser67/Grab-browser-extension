@@ -36,6 +36,10 @@ function connectClosedShadowReportBridge(page, reports) {
   return bridge;
 }
 
+function bridgeRequestSnapshot() {
+  return activeReportBridges.at(-1).requestSnapshot();
+}
+
 class FakeMutationObserver {
   constructor(callback) {
     this.callback = callback;
@@ -528,6 +532,39 @@ describe("closed Shadow DOM observer", () => {
     assert.equal(report.lifecycleAt, 20_000, "the stronger reset event owns the cutoff time");
   });
 
+  test("a second connect request while the private channel is established is suppressed but not accepted", () => {
+    const page = createPage();
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    snifferChannel.port = null;
+    snifferChannel.portTarget = null;
+    const first = new page.MessageChannel();
+    page.postMessage({
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "1".repeat(32),
+    }, "*", [first.port2]);
+    first.port1.postMessage({ type: "port-ready", requestId: "1".repeat(32) });
+    assert.strictEqual(snifferChannel.port, first.port2, "the first handoff is established");
+
+    const visibleMessages = [];
+    page.addEventListener("message", (event) => {
+      if (event.data?.type === "closed-shadow-connect-request") visibleMessages.push(event.data);
+    }, true);
+    const second = new page.MessageChannel();
+    const secondRequest = {
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "2".repeat(32),
+    };
+    page.postMessage(secondRequest, "*", [second.port2]);
+
+    assert.deepEqual(visibleMessages, [], "the refused handoff is suppressed from page listeners");
+    assert.strictEqual(snifferChannel.port, first.port2, "the established channel is not replaced");
+    assert.equal(second.port2.closed, false, "the refused port is left for its sender to release");
+    snifferChannel.port = null;
+    snifferChannel.portTarget = null;
+  });
+
   test("does not suppress page listeners for an invalid closed-shadow connect request", () => {
     const page = createPage();
     installClosedShadowVideoSniffer(page);
@@ -545,7 +582,7 @@ describe("closed Shadow DOM observer", () => {
     assert.equal(channel.port2.closed, false, "an invalid request keeps its page port");
   });
 
-  test("does not suppress page listeners or close a page port after the private handoff completes", () => {
+  test("suppresses but does not close a page port after the private handoff completes", () => {
     const page = createPage();
     const bridge = installClosedShadowVideoBridge(page, {
       runtime: {
@@ -571,7 +608,11 @@ describe("closed Shadow DOM observer", () => {
 
     try {
       page.postMessage(forged, "*", [forgedChannel.port2]);
-      assert.deepEqual(visibleMessages, [forged]);
+      assert.deepEqual(
+        visibleMessages,
+        [],
+        "a well-formed handoff is suppressed even when the established bridge refuses it",
+      );
       assert.equal(forgedChannel.port2.closed, false, "an established bridge leaves later page ports alone");
     } finally {
       bridge.dispose();
@@ -842,6 +883,40 @@ describe("closed Shadow DOM observer", () => {
       3000,
     );
     assert.equal(report.videos[0].src, video.src);
+  });
+
+  test("an unacknowledged connect request releases its port and schedules a retry", async () => {
+    const { document, createWorld } = createWorldPair();
+    const isolatedWorld = createWorld();
+    // Page-forged readiness hint: no MAIN-world observer is installed, so the
+    // request is never acknowledged.
+    document.documentElement.setAttribute("data-grab-closed-shadow-ready", "1");
+    let random = 0;
+    isolatedWorld.crypto = {
+      getRandomValues(bytes) {
+        random += 1;
+        bytes.fill(random);
+        return bytes;
+      },
+    };
+    const requests = [];
+    isolatedWorld.addEventListener("message", (event) => {
+      if (event.data?.type === "closed-shadow-connect-request") requests.push(event.data.requestId);
+    });
+    const bridge = installClosedShadowVideoBridge(isolatedWorld, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    assert.equal(requests.length, 1, "the bridge asks once on install");
+
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+
+    assert.ok(requests.length >= 2, "the unacknowledged port is released and a retry is scheduled");
+    assert.notEqual(requests[1], requests[0], "the retry rotates the request id");
   });
 
   test("dispose removes the runtime message listener it installed", () => {
@@ -1514,6 +1589,176 @@ describe("closed Shadow DOM observer", () => {
       resumedReport.videos.some((video) => video.src === player.src),
       "the active player's root remains wired after empty roots are evicted",
     );
+  });
+
+  test("drops a closed-root source above the 2048-byte report budget", () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const base = "https://cdn.example.test/";
+    const oversized = makeVideo(base + "a".repeat(2049 - base.length));
+    assert.equal(new TextEncoder().encode(oversized.src).byteLength, 2049);
+    root.videos.push(oversized);
+
+    root.dispatch("playing", oversized);
+    bridgeRequestSnapshot();
+
+    assert.deepEqual(reports.at(-1).videos, [], "an oversized src is not reported");
+  });
+
+  test("drops an oversized closed-root blob source using the same UTF-8 byte budget", () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const prefix = "blob:https://player.example/";
+    const oversizedAscii = makeVideo(prefix + "a".repeat(2048 - prefix.length + 1));
+    const multibyte = makeVideo(prefix + "é".repeat(1100));
+    // UTF-16 length alone would accept the multibyte value; UTF-8 bytes do not.
+    assert.ok(multibyte.src.length <= 2048);
+    assert.ok(new TextEncoder().encode(multibyte.src).byteLength > 2048);
+    root.videos.push(oversizedAscii, multibyte);
+
+    root.dispatch("playing", oversizedAscii);
+    root.dispatch("playing", multibyte);
+    bridgeRequestSnapshot();
+
+    assert.deepEqual(reports.at(-1).videos, [], "oversized blob identities are not reported");
+  });
+
+  test("keeps a closed-root source exactly at the 2048-byte report budget", () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const base = "https://cdn.example.test/";
+    const exactSrc = base + "a".repeat(2048 - base.length);
+    const blobPrefix = "blob:https://player.example/";
+    const exactBlob = blobPrefix + "a".repeat(2048 - blobPrefix.length);
+    assert.equal(new TextEncoder().encode(exactSrc).byteLength, 2048);
+    assert.equal(new TextEncoder().encode(exactBlob).byteLength, 2048);
+    const direct = makeVideo(exactSrc);
+    const blob = makeVideo(exactBlob);
+    root.videos.push(direct, blob);
+
+    root.dispatch("playing", direct);
+    root.dispatch("playing", blob);
+    bridgeRequestSnapshot();
+
+    const report = reports.at(-1);
+    assert.equal(report.videos.length, 2);
+    assert.ok(report.videos.some((entry) => entry.src === exactSrc));
+    assert.ok(report.videos.some((entry) => entry.blobUrl === exactBlob));
+  });
+
+  test("closed-root reporting keeps using intrinsics captured at install", () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    // Drain the report scheduled by registering the root so the next media
+    // event schedules a fresh timer inside the patched window.
+    bridgeRequestSnapshot();
+    const video = makeVideo("https://cdn.example.test/captured-intrinsics.mp4");
+    root.videos.push(video);
+
+    const originals = {
+      JSON: globalThis.JSON,
+      Set: globalThis.Set,
+      URL: globalThis.URL,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    };
+    try {
+      globalThis.JSON = { ...originals.JSON, stringify() { throw new Error("patched JSON.stringify"); } };
+      globalThis.Set = class { constructor() { throw new Error("patched Set"); } };
+      globalThis.URL = class { constructor() { throw new Error("patched URL"); } };
+      globalThis.setTimeout = () => { throw new Error("patched setTimeout"); };
+      globalThis.clearTimeout = () => { throw new Error("patched clearTimeout"); };
+      root.dispatch("playing", video);
+      bridgeRequestSnapshot();
+    } finally {
+      globalThis.JSON = originals.JSON;
+      globalThis.Set = originals.Set;
+      globalThis.URL = originals.URL;
+      globalThis.setTimeout = originals.setTimeout;
+      globalThis.clearTimeout = originals.clearTimeout;
+    }
+
+    const report = reports.at(-1);
+    assert.ok(report);
+    assert.ok(
+      report.videos.some((entry) => entry.src === video.src),
+      "the snapshot was serialized and delivered without the page-patched intrinsics",
+    );
+  });
+
+  test("track-list bridge decoding keeps using intrinsics captured at install", async () => {
+    const streamPayload = "#EXTM3U\n";
+    const streamBytes = new TextEncoder().encode(streamPayload);
+    const page = createPage();
+    page.fetch = async (url) => {
+      if (String(url).endsWith("/stream.json")) {
+        let offset = 0;
+        return {
+          ok: true,
+          headers: { get: () => null },
+          body: {
+            getReader() {
+              return {
+                async read() {
+                  if (offset >= streamBytes.length) return { done: true };
+                  const value = streamBytes.subarray(offset);
+                  offset = streamBytes.length;
+                  return { done: false, value };
+                },
+                async cancel() {},
+              };
+            },
+          },
+        };
+      }
+      return {
+        ok: true,
+        headers: { get: () => null },
+        body: null,
+        text: async () => "hello",
+      };
+    };
+    const results = [];
+    installClosedShadowVideoSniffer(page);
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage(message) { results.push(message); },
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+
+    const originals = {
+      TextDecoder: globalThis.TextDecoder,
+      TextEncoder: globalThis.TextEncoder,
+    };
+    try {
+      globalThis.TextDecoder = class { constructor() { throw new Error("patched TextDecoder"); } };
+      globalThis.TextEncoder = class { constructor() { throw new Error("patched TextEncoder"); } };
+      bridge.requestTrackListFetch("req-text", "https://cdn.example.net/subs/text.json");
+      bridge.requestTrackListFetch("req-stream", "https://cdn.example.net/subs/stream.json");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      globalThis.TextDecoder = originals.TextDecoder;
+      globalThis.TextEncoder = originals.TextEncoder;
+    }
+
+    const textById = new Map(results.map((result) => [result.requestId, result.text]));
+    assert.equal(textById.get("req-text"), "hello");
+    assert.equal(textById.get("req-stream"), streamPayload);
   });
 
 });
