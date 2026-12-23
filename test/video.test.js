@@ -11124,3 +11124,144 @@ describe("track-list reply bounds", () => {
     }
   });
 });
+
+describe("detected-video handoff referer", () => {
+  const PAGE = "https://site.example/watch";
+  const PLAYER = "https://player.example";
+  const TAB_ID = 3;
+  const FRAME_ID = 5;
+  const MANIFEST = "https://cdn.example.com/player/master.m3u8";
+  const SECRET = "3c".repeat(32);
+
+  /// Record every handoff body. Paired Grab answers /hello, so the signed
+  /// request path (and caption forwarding) runs as in production.
+  function installFetch(handoffs) {
+    globalThis.fetch = async (value, opts = {}) => {
+      const url = new URL(String(value));
+      if ((opts.method || "GET") === "GET" && url.pathname === "/hello") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => createStatelessVideoHello(
+            SECRET,
+            opts.headers?.["X-Grab-Client-Nonce"],
+          ),
+        };
+      }
+      if (url.pathname === "/inspect-hls") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ is_master: false, child_keys: [], max_variant_height: null }),
+        };
+      }
+      if (opts.method === "POST" && opts.body) {
+        handoffs.push(JSON.parse(opts.body));
+        return { ok: true, status: 200, headers: { get: () => null } };
+      }
+      return { ok: true, status: 200, text: async () => "#EXTM3U\n" };
+    };
+  }
+
+  /// One playing video in `frameId`, with the manifest sniffed from
+  /// `requester`'s frame (null: the browser reported no requester origin).
+  async function detect(chrome, { frameId, requester, startedAt }) {
+    const created = new Map();
+    const original = chrome.contextMenus.create;
+    chrome.contextMenus.create = (props) => {
+      created.set(props.id, props);
+      return original(props);
+    };
+    const L = chrome._listeners;
+    await L["tabs.onActivated"]({ tabId: TAB_ID });
+    L["runtime.onMessage"](
+      {
+        type: "grab-videos-detected",
+        videos: [{ src: MANIFEST, blob: false, elementId: 1, loadStartedAt: startedAt }],
+      },
+      { tab: { id: TAB_ID, url: PAGE }, frameId },
+    );
+    await L["webRequest.onResponseStarted"]({
+      tabId: TAB_ID,
+      frameId,
+      url: MANIFEST,
+      timeStamp: startedAt - 50,
+      ...(requester ? { initiator: requester } : {}),
+      responseHeaders: [
+        { name: "content-type", value: "application/vnd.apple.mpegurl" },
+      ],
+    });
+    for (let i = 0; i < 100 && !created.has("grabVideo:0"); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const rows = [...created.values()].filter(
+      (item) => item.parentId === "grabVideos" && item.type !== "separator",
+    );
+    assert.equal(rows.length, 1, "the detected stream is one menu row");
+    return { L, rows };
+  }
+
+  function build() {
+    const chrome = makeChrome({ localSettings: { pairingCode: SECRET } });
+    const handoffs = [];
+    const bg = loadBackground(chrome);
+    installFetch(handoffs);
+    return { chrome, bg, handoffs };
+  }
+
+  async function click({ L, rows, handoffs }) {
+    await L["menus.onClicked"]({ menuItemId: rows[0].id }, { id: TAB_ID, url: PAGE });
+    assert.equal(handoffs.length, 1, "one HTTP handoff was posted");
+    return handoffs[0];
+  }
+
+  test("an embedded player's stream is handed off with the player origin as referer", async () => {
+    const context = build();
+    const { L, rows } = await detect(context.chrome, {
+      frameId: FRAME_ID,
+      requester: PLAYER,
+      startedAt: Date.now(),
+    });
+    const handoff = await click({ ...context, L, rows });
+    assert.equal(handoff.url, MANIFEST);
+    assert.equal(
+      handoff.referer,
+      "https://player.example/",
+      "the frame that requested the stream is the referer, not the top page",
+    );
+  });
+
+  test("a top-frame stream keeps the tab URL as referer when the requester is unknown", async () => {
+    const context = build();
+    const { L, rows } = await detect(context.chrome, {
+      frameId: 0,
+      requester: null,
+      startedAt: Date.now(),
+    });
+    const handoff = await click({ ...context, L, rows });
+    assert.equal(handoff.referer, "https://site.example/");
+  });
+
+  test("an iframe stream anchors caption trust to the player origin", async () => {
+    const context = build();
+    const startedAt = Date.now();
+    const { L, rows } = await detect(context.chrome, {
+      frameId: FRAME_ID,
+      requester: PLAYER,
+      startedAt,
+    });
+    const playerCaption = "https://player.example/subs/en.vtt";
+    const topCaption = "https://site.example/subs/en.vtt";
+    // Track-list config captions: untrusted provenance, so the handoff's
+    // source-origin filter is what decides.
+    context.bg.noteCaption(TAB_ID, FRAME_ID, playerCaption, "text/vtt", startedAt + 100, "en");
+    context.bg.noteCaption(TAB_ID, FRAME_ID, topCaption, "text/vtt", startedAt + 200, "fr");
+    const handoff = await click({ ...context, L, rows });
+    assert.deepEqual(
+      (handoff.captions || []).map((caption) => caption.url),
+      [playerCaption],
+      "captions follow the player origin; top-page captions no longer ride an iframe stream",
+    );
+    assert.equal(handoff.referer, "https://player.example/");
+  });
+});
