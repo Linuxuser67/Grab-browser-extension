@@ -117,8 +117,8 @@ async function loadPairing() {
   await verifySavedPairing(code, cookieAccessStatus, revision);
 }
 
-/// Save a code (or unpair when empty), request optional cookie access, then
-/// ask the background worker to cryptographically verify the saved code.
+/// Save a code (or unpair when empty), request cookie access when sharing is
+/// already on, then ask the background worker to verify the saved code.
 async function savePairing() {
   const revision = invalidatePairingStatus();
   pairingEl.removeAttribute("aria-invalid");
@@ -160,17 +160,21 @@ async function savePairing() {
     return;
   }
 
-  // Start the optional-permission request before the first await. Firefox
+  // Cookie sharing is opt-in: ask for cookie access at pairing time only when
+  // the forwarding toggle is already on. The toggle's own change handler asks
+  // when it is turned on. Start the request before the first await: Firefox
   // requires the permission API call itself to remain in the Save click's
-  // user-gesture stack; awaiting storage first loses that context.
+  // user-gesture stack, so the toggle is read synchronously from the DOM.
   let cookiePermissionRequest = Promise.resolve(false);
-  try {
-    cookiePermissionRequest = Promise.resolve(chrome.permissions.request({
-      permissions: ["cookies"],
-      origins: SHARED_PAGE_ORIGINS,
-    })).catch(() => false);
-  } catch {
-    // The permission API is optional in browsers that do not expose it.
+  if (forwardCookiesEl.checked === true) {
+    try {
+      cookiePermissionRequest = Promise.resolve(chrome.permissions.request({
+        permissions: ["cookies"],
+        origins: SHARED_PAGE_ORIGINS,
+      })).catch(() => false);
+    } catch {
+      // The permission API is optional in browsers that do not expose it.
+    }
   }
 
   let saved = false;

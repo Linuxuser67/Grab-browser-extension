@@ -1,6 +1,6 @@
 // Focused tests for the Options page's pairing-status state machine.
 // Run with: node --test test/*.test.js
-const { test } = require("node:test");
+const { describe, test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -598,4 +598,66 @@ test("verification gives up when the worker never answers", async () => {
   await waitFor(() => /unavailable/.test(status.textContent), "the status never settled");
 
   assert.match(status.textContent, /verification status is unavailable/);
+});
+
+// --- Pairing requests cookie access only when forwarding is already on -----
+
+describe("pairing permission scope", () => {
+  test("pairing with cookie forwarding off saves the code without asking for cookie access", async () => {
+    const ui = makeOptions({ storedCode: "", forwardCookies: false });
+    const toggle = ui.elements.get("forwardCookies");
+    const codeInput = ui.elements.get("pairingCode");
+
+    await waitFor(() => toggle.checked === false, "the stored setting was not applied");
+    codeInput.value = VALID_CODE;
+    codeInput.listeners.get("input")();
+
+    const savePromise = ui.elements.get("savePairing").listeners.get("click")();
+    await waitFor(() => ui.pendingMessages.length === 1, "saved code was not checked");
+    assert.equal(ui.savedCode, VALID_CODE);
+    ui.pendingMessages[0].resolve({ state: "verified" });
+    await savePromise;
+
+    assert.deepEqual(ui.requests, [], "cookie access must not be requested while sharing is off");
+    assert.deepEqual(ui.permissionGestures, [], "no permission prompt is opened while sharing is off");
+    assert.equal(ui.local.forwardCookies, false, "pairing must not turn sharing on");
+  });
+
+  test("pairing with cookie forwarding on still asks for cookie access in the click gesture", async () => {
+    const ui = makeOptions({ storedCode: "", forwardCookies: true });
+    const toggle = ui.elements.get("forwardCookies");
+    const codeInput = ui.elements.get("pairingCode");
+
+    await waitFor(() => toggle.checked === true, "the stored setting was not applied");
+    codeInput.value = VALID_CODE;
+    codeInput.listeners.get("input")();
+
+    ui.setUserGestureActive(true);
+    const savePromise = ui.elements.get("savePairing").listeners.get("click")();
+    ui.setUserGestureActive(false);
+    await waitFor(() => ui.pendingMessages.length === 1, "saved code was not checked");
+    ui.pendingMessages[0].resolve({ state: "verified" });
+    await savePromise;
+
+    assert.deepEqual(ui.permissionGestures, [true], "Firefox permission request must run inside the click gesture");
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.requests)), [
+      { permissions: ["cookies"], origins: ["http://*/*", "https://*/*"] },
+    ]);
+  });
+
+  test("enabling cookie forwarding still asks for cookie access", async () => {
+    const ui = makeOptions({ forwardCookies: false, cookiePermission: true });
+    const toggle = ui.elements.get("forwardCookies");
+    await waitFor(() => toggle.checked === false, "the stored setting was not applied");
+
+    ui.setUserGestureActive(true);
+    toggle.checked = true;
+    const changing = toggle.listeners.get("change")();
+    ui.setUserGestureActive(false);
+    await changing;
+
+    assert.deepEqual(ui.permissionGestures, [true], "the toggle keeps its own in-gesture request");
+    assert.equal(ui.requests.length, 1);
+    assert.equal(ui.local.forwardCookies, true);
+  });
 });
