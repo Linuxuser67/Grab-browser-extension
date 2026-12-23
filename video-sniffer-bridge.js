@@ -12,6 +12,12 @@
   // attribute. The page can write it too: this is a hint, not authentication.
   const CLOSED_SHADOW_READY_ATTRIBUTE = "data-grab-closed-shadow-ready";
   const ALLOWED_KINDS = new Set(["hls", "dash"]);
+  // Keep in sync with captions.js MAX_TRACK_LIST_BYTES (and the page-context
+  // fetch cap in video-page-sniffer.js): the MAIN world is page-controlled,
+  // so nothing larger than the worker's budget may cross this boundary.
+  const MAX_TRACK_LIST_BYTES = 65536;
+  // Same shape the worker mints in captions.js fetchTrackListViaPage.
+  const TRACK_LIST_REQUEST_ID = /^[0-9a-f]{32}$/;
   const RETRY_DELAY_MIN_MS = 50;
   const RETRY_DELAY_MAX_MS = 2000;
   // MAIN acknowledges a promoted port with {type:"bridge-ready"}. Without it
@@ -66,11 +72,20 @@
         return;
       }
       if (message.type === "track-list-result") {
+        const requestId = message.requestId;
+        const text = typeof message.text === "string" ? message.text : null;
+        // MAIN is untrusted: forward only a well-formed request id and a
+        // body within the worker's byte budget.
+        if (
+          typeof requestId !== "string" ||
+          !TRACK_LIST_REQUEST_ID.test(requestId)
+        ) return;
+        if (text !== null && text.length > MAX_TRACK_LIST_BYTES) return;
         try {
           const result = runtimeExtension?.runtime?.sendMessage({
             type: "grab-track-list-result",
-            requestId: message.requestId,
-            text: typeof message.text === "string" ? message.text : null,
+            requestId,
+            text,
           });
           if (result && typeof result.catch === "function") result.catch(() => {});
         } catch {}

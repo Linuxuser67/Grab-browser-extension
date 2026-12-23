@@ -10907,3 +10907,220 @@ describe("video content-script teardown ordering", () => {
     ]);
   });
 });
+describe("track-list reply bounds", () => {
+  const { installClosedShadowVideoBridge } = require("../video-sniffer-bridge.js");
+  const replyHeader = (name, value) => ({ name, value });
+  const sniffResponse = (
+    chrome, tabId, url, headers = [], frameId = 0, timeStamp = 1000,
+  ) => chrome._listeners["webRequest.onResponseStarted"]({
+    tabId, frameId, url, timeStamp, statusCode: 200, responseHeaders: headers,
+  });
+
+  test("track-list JSON only accepts http(s) caption URLs with a host", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("subs/token.json")) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify([
+            { file: "javascript:alert(1).vtt", label: "Script" },
+            { file: "data:text/vtt;base64,AAAA", type: "text/vtt", label: "Data" },
+            { file: "ftp://cdn.example.net/captions.ftp.vtt", label: "FTP" },
+            { file: "https://cdn.example.net/captions.en.vtt", label: "English" },
+            { file: "http://cdn.example.net/captions.de.vtt", label: "German" },
+            { file: "captions.fr.vtt", label: "French" },
+          ]),
+        };
+      }
+      return { ok: true, text: async () => "" };
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 441;
+      await sniffResponse(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+        replyHeader("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 1000);
+      await sniffResponse(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+        replyHeader("content-type", "application/json"),
+      ], 0, 2000);
+      assert.deepEqual(
+        bg.captionCandidatesForFrame(tabId, 0).map((candidate) => candidate.url),
+        [
+          "https://cdn.example.net/captions.en.vtt",
+          "http://cdn.example.net/captions.de.vtt",
+          "https://cdn.example.net/subs/captions.fr.vtt",
+        ],
+        "only http(s) URLs with a host become caption candidates",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Minimal two-world page for the isolated bridge: window messaging with a
+  // transfer list, and a paired MessageChannel whose ports deliver synchronously.
+  function makeBridgePage() {
+    const posted = [];
+    const attributes = new Map([["data-grab-closed-shadow-ready", "1"]]);
+    class FakePort {
+      constructor() {
+        this.listeners = new Map();
+        this.peer = null;
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      start() {}
+      postMessage(data) {
+        for (const listener of this.peer?.listeners.get("message") || []) {
+          listener({ data });
+        }
+      }
+      close() {}
+    }
+    class FakeChannel {
+      constructor() {
+        this.port1 = new FakePort();
+        this.port2 = new FakePort();
+        this.port1.peer = this.port2;
+        this.port2.peer = this.port1;
+      }
+    }
+    const page = {
+      crypto: {
+        getRandomValues(bytes) {
+          bytes.fill(0xab);
+          return bytes;
+        },
+      },
+      MessageChannel: FakeChannel,
+      document: {
+        documentElement: { getAttribute: (name) => attributes.get(name) ?? null },
+      },
+      postMessage(data, _targetOrigin, transfer = []) {
+        posted.push({ data, transfer });
+      },
+      setTimeout,
+      clearTimeout,
+    };
+    return { page, posted };
+  }
+
+  function installBridge(runtime) {
+    const { page, posted } = makeBridgePage();
+    const bridge = installClosedShadowVideoBridge(page, runtime);
+    assert.ok(bridge, "the isolated bridge installs");
+    assert.equal(posted.length, 1, "the bridge opens one channel");
+    return { bridge, mainPort: posted[0].transfer[0] };
+  }
+
+  function bridgeRuntime(forwarded) {
+    return {
+      runtime: {
+        sendMessage(message) { forwarded.push(message); },
+        onMessage: { addListener() {} },
+      },
+    };
+  }
+
+  test("the bridge does not forward an oversized track-list reply", () => {
+    const forwarded = [];
+    const { bridge, mainPort } = installBridge(bridgeRuntime(forwarded));
+    try {
+      mainPort.postMessage({
+        type: "track-list-result",
+        requestId: "a".repeat(32),
+        text: "a".repeat(65537),
+      });
+      assert.deepEqual(forwarded, [], "one code unit over the budget is dropped");
+      mainPort.postMessage({
+        type: "track-list-result",
+        requestId: "b".repeat(32),
+        text: "a".repeat(65536),
+      });
+    } finally {
+      bridge.dispose();
+    }
+    assert.equal(forwarded.length, 1, "the reply exactly at the budget crosses");
+    assert.equal(forwarded[0].requestId, "b".repeat(32));
+    assert.equal(forwarded[0].text.length, 65536);
+  });
+
+  test("the bridge does not forward a track-list reply with a malformed request id", () => {
+    const forwarded = [];
+    const { bridge, mainPort } = installBridge(bridgeRuntime(forwarded));
+    try {
+      for (const requestId of [
+        undefined, null, 42, "", "a".repeat(31), "a".repeat(33), "g".repeat(32),
+      ]) {
+        mainPort.postMessage({ type: "track-list-result", requestId, text: "[]" });
+      }
+      mainPort.postMessage({
+        type: "track-list-result", requestId: "c".repeat(32), text: "[]",
+      });
+    } finally {
+      bridge.dispose();
+    }
+    assert.deepEqual(
+      forwarded,
+      [{ type: "grab-track-list-result", requestId: "c".repeat(32), text: "[]" }],
+      "only a 32-hex request id crosses",
+    );
+  });
+
+  test("the worker rejects an oversized track-list reply before encoding it", async () => {
+    const OriginalTextEncoder = globalThis.TextEncoder;
+    const encoded = [];
+    globalThis.TextEncoder = class extends OriginalTextEncoder {
+      encode(input) {
+        encoded.push(String(input));
+        return super.encode(input);
+      }
+    };
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 442;
+      const oversized = "a".repeat(65537);
+      const validText = JSON.stringify([{
+        file: "https://cdn.example.net/captions.es.vtt",
+        label: "Español",
+      }]);
+      chrome.tabs.sendMessage = async (id, msg) => {
+        chrome._calls.push(["tabs.sendMessage", id, msg]);
+        if (msg?.type !== "grab-fetch-track-list") return;
+        const text = String(msg.url).includes("too-big") ? oversized : validText;
+        queueMicrotask(() => {
+          chrome._listeners["runtime.onMessage"](
+            { type: "grab-track-list-result", requestId: msg.requestId, text },
+            { id: chrome.runtime.id, tab: { id: tabId }, frameId: msg.frameId },
+          );
+        });
+      };
+      await sniffResponse(chrome, tabId, "https://cdn.example.com/master.m3u8", [
+        replyHeader("content-type", "application/vnd.apple.mpegurl"),
+      ], 0, 500);
+      await sniffResponse(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+        replyHeader("content-type", "application/json"),
+      ], 0, 1000);
+      await sniffResponse(chrome, tabId, "https://cdn.example.net/subs/too-big.json", [
+        replyHeader("content-type", "application/json"),
+      ], 0, 2000);
+      assert.deepEqual(
+        bg.captionCandidatesForFrame(tabId, 0).map((candidate) => candidate.url),
+        ["https://cdn.example.net/captions.es.vtt"],
+        "the valid reply is recorded and the oversized one is not",
+      );
+      assert.equal(
+        encoded.includes(oversized),
+        false,
+        "the oversized body is rejected by length before TextEncoder runs",
+      );
+    } finally {
+      globalThis.TextEncoder = OriginalTextEncoder;
+    }
+  });
+});
