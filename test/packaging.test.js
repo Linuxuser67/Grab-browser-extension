@@ -328,6 +328,17 @@ test("packager CLI rejects the removed --force flag", () => {
   }
 });
 
+test("Firefox manifest declares the data collection permissions matching data sent to Grab", () => {
+  const firefoxManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.firefox.json"), "utf8"));
+  assert.deepEqual(
+    firefoxManifest.browser_specific_settings.gecko.data_collection_permissions,
+    {
+      required: ["browsingActivity"],
+      optional: ["authenticationInfo"],
+    },
+  );
+});
+
 test("packager ignores files outside the explicit runtime allow-list", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-packaging-allowlist-"));
   try {

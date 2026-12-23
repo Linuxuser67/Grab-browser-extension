@@ -67,7 +67,10 @@
     "gecko": {
       "data_collection_permissions": {
         "required": [
-          "none"
+          "browsingActivity"
+        ],
+        "optional": [
+          "authenticationInfo"
         ]
       },
       "id": "grab@linuxuser67.github.io",
