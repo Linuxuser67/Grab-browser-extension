@@ -158,7 +158,13 @@ async function syncVideoScriptNow() {
 
   const registeredById = new Map(found.map((script) => [script.id, script]));
   let mainObserverReady = false;
-  for (const definition of VIDEO_SCRIPT_DEFINITIONS) {
+  let bridgeUnregisterFailed = false;
+  // Registration keeps the bridge after its MAIN-world suppressor; teardown
+  // reverses that so the suppressor is always the last script to go.
+  const definitions = wanted
+    ? VIDEO_SCRIPT_DEFINITIONS
+    : [...VIDEO_SCRIPT_DEFINITIONS].reverse();
+  for (const definition of definitions) {
     const current = registeredById.get(definition.id);
     if (wanted) {
       if (definition.id === VIDEO_SNIFFER_BRIDGE_SCRIPT_ID && !mainObserverReady) {
@@ -195,10 +201,16 @@ async function syncVideoScriptNow() {
         warnVideoScriptSync("register", definition.id, error);
       }
     } else if (current) {
+      if (definition.id === VIDEO_PAGE_SNIFFER_SCRIPT_ID && bridgeUnregisterFailed) {
+        // The bridge may still be injected: keep its suppressor installed and
+        // let the next sync retry the bridge first.
+        continue;
+      }
       try {
         await scripting.unregisterContentScripts({ ids: [definition.id] });
       } catch (error) {
         failed = true;
+        if (definition.id === VIDEO_SNIFFER_BRIDGE_SCRIPT_ID) bridgeUnregisterFailed = true;
         warnVideoScriptSync("unregister", definition.id, error);
       }
     }
