@@ -1039,11 +1039,11 @@ describe("closed Shadow DOM observer", () => {
     });
     assert.ok(bridge);
     activeReportBridges.push(bridge);
-    bridge.requestTrackListFetch("req-oversize", "https://cdn.example.net/subs/huge.json");
+    bridge.requestTrackListFetch("a1".repeat(16), "https://cdn.example.net/subs/huge.json");
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(textCalls, 0, "the declared-oversize body is never buffered");
     assert.deepEqual(results, [
-      { type: "grab-track-list-result", requestId: "req-oversize", text: null },
+      { type: "grab-track-list-result", requestId: "a1".repeat(16), text: null },
     ]);
   });
 
@@ -1071,10 +1071,10 @@ describe("closed Shadow DOM observer", () => {
     });
     assert.ok(bridge);
     activeReportBridges.push(bridge);
-    bridge.requestTrackListFetch("req-native", "https://cdn.example.net/subs/token.json");
+    bridge.requestTrackListFetch("b2".repeat(16), "https://cdn.example.net/subs/token.json");
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual(results, [
-      { type: "grab-track-list-result", requestId: "req-native", text: payload },
+      { type: "grab-track-list-result", requestId: "b2".repeat(16), text: payload },
     ]);
   });
 
@@ -1823,8 +1823,8 @@ describe("closed Shadow DOM observer", () => {
     try {
       globalThis.TextDecoder = class { constructor() { throw new Error("patched TextDecoder"); } };
       globalThis.TextEncoder = class { constructor() { throw new Error("patched TextEncoder"); } };
-      bridge.requestTrackListFetch("req-text", "https://cdn.example.net/subs/text.json");
-      bridge.requestTrackListFetch("req-stream", "https://cdn.example.net/subs/stream.json");
+      bridge.requestTrackListFetch("c3".repeat(16), "https://cdn.example.net/subs/text.json");
+      bridge.requestTrackListFetch("d4".repeat(16), "https://cdn.example.net/subs/stream.json");
       await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
       globalThis.TextDecoder = originals.TextDecoder;
@@ -1832,8 +1832,8 @@ describe("closed Shadow DOM observer", () => {
     }
 
     const textById = new Map(results.map((result) => [result.requestId, result.text]));
-    assert.equal(textById.get("req-text"), "hello");
-    assert.equal(textById.get("req-stream"), streamPayload);
+    assert.equal(textById.get("c3".repeat(16)), "hello");
+    assert.equal(textById.get("d4".repeat(16)), streamPayload);
   });
 
 });

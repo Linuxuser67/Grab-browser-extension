@@ -117,6 +117,12 @@ function captionTracksFromJson(value, baseUrl) {
       } catch {
         continue;
       }
+      // Only real web URLs: a page-supplied javascript:/data:/ftp: string
+      // must never become a caption candidate (or consume a slot).
+      if (
+        (resolved.protocol !== "http:" && resolved.protocol !== "https:") ||
+        !resolved.hostname
+      ) continue;
       const mime = String(item.type ?? "").toLowerCase().split(";")[0].trim();
       const path = resolved.pathname.toLowerCase();
       const format = path.endsWith(".vtt") || mime === "text/vtt" || mime === "text/webvtt"
@@ -367,6 +373,9 @@ async function noteSniffedTrackListCaptions(details, contentType) {
   const epoch = globalEpoch;
   const text = await fetchTrackListViaPage(details);
   if (typeof text !== "string") return;
+  // Code units are a cheap lower bound on UTF-8 bytes: reject oversized
+  // bodies before TextEncoder allocates the full encoded copy.
+  if (text.length > MAX_TRACK_LIST_BYTES) return;
   if (new TextEncoder().encode(text).byteLength > MAX_TRACK_LIST_BYTES) return;
   // The tab may have navigated/closed or detection been turned off while
   // the re-fetch was in flight: recording now would resurrect cleared
