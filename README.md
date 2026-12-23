@@ -25,4 +25,3 @@ The extension is not listed in the Chrome Web Store yet, so install it manually:
 3. Enable **Developer mode**.
 4. Choose **Load unpacked** and select the extension folder (the one containing `manifest.json`).
 
-The Grab desktop app must be running for handoffs to reach it.
