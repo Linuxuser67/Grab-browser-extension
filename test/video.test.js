@@ -10807,3 +10807,103 @@ describe("warned badge survives navigation", () => {
     );
   });
 });
+describe("video content-script teardown ordering", () => {
+  /// Scripting mock that records every unregister and the registered set
+  /// after it, and can fail selected unregistrations.
+  function withScriptingOrder(chrome) {
+    const state = {
+      registered: [],
+      unregisterOrder: [],
+      snapshotsAfterUnregister: [],
+      failUnregisterIds: new Set(),
+    };
+    chrome.scripting = {
+      getRegisteredContentScripts: async ({ ids }) =>
+        state.registered.filter((script) => ids.includes(script.id)),
+      registerContentScripts: async (scripts) => {
+        for (const script of scripts) state.registered.push(script);
+      },
+      unregisterContentScripts: async ({ ids }) => {
+        for (const id of ids) {
+          if (state.failUnregisterIds.has(id)) {
+            throw new Error("Injected unregister failure: " + id);
+          }
+        }
+        state.unregisterOrder.push(...ids);
+        state.registered = state.registered.filter((script) => !ids.includes(script.id));
+        state.snapshotsAfterUnregister.push(state.registered.map((script) => script.id));
+      },
+    };
+    return state;
+  }
+
+  test("disabling unregisters the sniffer bridge before its MAIN-world suppressor", async () => {
+    const chrome = makeChrome();
+    const state = withScriptingOrder(chrome);
+    const bg = loadBackground(chrome);
+
+    await bg.syncVideoScript();
+    assert.deepEqual(
+      state.registered.map((script) => script.id),
+      ["grab-video-page-sniffer", "grab-video-sniffer-bridge", bg.VIDEO_SCRIPT_ID],
+      "registration keeps the MAIN-world suppressor first and the bridge last",
+    );
+
+    chrome.permissions.contains = async () => false;
+    const settled = await bg.syncVideoScript();
+    assert.equal(settled, true);
+    assert.deepEqual(
+      state.unregisterOrder,
+      [bg.VIDEO_SCRIPT_ID, "grab-video-sniffer-bridge", "grab-video-page-sniffer"],
+      "teardown is the reverse of registration",
+    );
+    assert.equal(state.registered.length, 0);
+    for (const snapshot of state.snapshotsAfterUnregister) {
+      assert.ok(
+        !snapshot.includes("grab-video-sniffer-bridge") ||
+          snapshot.includes("grab-video-page-sniffer"),
+        "the bridge never outlives its MAIN-world suppressor",
+      );
+    }
+  });
+
+  test("a failed bridge unregistration keeps the MAIN-world suppressor registered", async () => {
+    const chrome = makeChrome();
+    const state = withScriptingOrder(chrome);
+    chrome.tabs.query = (_query, callback) => callback([{ id: 7 }]);
+    const bg = loadBackground(chrome);
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 3);
+
+    state.failUnregisterIds.add("grab-video-sniffer-bridge");
+    chrome.permissions.contains = async () => false;
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    let settled;
+    try {
+      settled = await bg.syncVideoScript();
+    } finally {
+      console.warn = originalWarn;
+    }
+    assert.equal(settled, false, "the caller keeps scripting permission for a retry");
+    assert.deepEqual(
+      state.registered.map((script) => script.id),
+      ["grab-video-page-sniffer", "grab-video-sniffer-bridge"],
+      "the bridge could not be removed, so its suppressor stays installed",
+    );
+    assert.ok(
+      chrome._calls.some(
+        ([name, , msg]) => name === "tabs.sendMessage" && msg?.type === "grab-disable-video-sniffer",
+      ),
+      "open tabs are still told to disable",
+    );
+
+    state.failUnregisterIds.clear();
+    await bg.syncVideoScript();
+    assert.equal(state.registered.length, 0, "the retry removes the bridge and then the suppressor");
+    assert.deepEqual(state.unregisterOrder.slice(-2), [
+      "grab-video-sniffer-bridge",
+      "grab-video-page-sniffer",
+    ]);
+  });
+});
