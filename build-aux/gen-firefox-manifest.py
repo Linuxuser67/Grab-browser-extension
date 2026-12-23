@@ -43,7 +43,16 @@ def generate():
     # Firefox-only metadata.
     m["browser_specific_settings"] = {
         "gecko": {
-            "data_collection_permissions": {"required": ["none"]},
+            # Mozilla counts data handed to another program as transmitted
+            # (handled outside the add-on or local browser). Every handoff
+            # sends the URL, source origin and caption/manifest URLs:
+            # browsingActivity, required. Site cookies follow only after
+            # pairing, the cookie toggle and the cookies permission:
+            # authenticationInfo, optional.
+            "data_collection_permissions": {
+                "required": ["browsingActivity"],
+                "optional": ["authenticationInfo"],
+            },
             "id": "grab@linuxuser67.github.io",
             "strict_min_version": "142.0",
         }
