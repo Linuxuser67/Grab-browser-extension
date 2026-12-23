@@ -1,7 +1,8 @@
 // Isolated-world bridges for page-world media observations.
 // Closed-shadow video metadata travels only over a transferred MessagePort.
-// Page messages used for the handoff contain no media data; the transfer event
-// is intercepted in the capture phase before page listeners can observe it.
+// The isolated world creates the channel and transfers one endpoint inside the
+// connect request; MAIN intercepts that transfer in the capture phase before
+// page listeners can observe it.
 (function installVideoSnifferBridge(page, extension) {
   "use strict";
 
@@ -11,33 +12,37 @@
   // attribute. The page can write it too: this is a hint, not authentication.
   const CLOSED_SHADOW_READY_ATTRIBUTE = "data-grab-closed-shadow-ready";
   const ALLOWED_KINDS = new Set(["hls", "dash"]);
+  const RETRY_DELAY_MIN_MS = 50;
+  const RETRY_DELAY_MAX_MS = 2000;
 
   function installClosedShadowVideoBridge(target, runtimeExtension) {
     if (
       !target ||
-      typeof target.addEventListener !== "function" ||
-      typeof target.postMessage !== "function"
+      typeof target.postMessage !== "function" ||
+      !target.crypto ||
+      typeof target.crypto.getRandomValues !== "function"
     ) return null;
     const existing = globalThis[CLOSED_SHADOW_BRIDGE_KEY];
     if (existing) return existing;
 
+    // Capture the constructor once: a retry must use the same primitive as
+    // the first attempt even if the page later replaces the global.
+    const NativeMessageChannel = target.MessageChannel;
+
     let port = null;
     let latestMessage = null;
     let retryTimer = null;
-    let attempts = 0;
+    let retryDelay = RETRY_DELAY_MIN_MS;
     let disposed = false;
     const subscribers = new Set();
-    let requestId = null;
-    let currentSecret = null;
     let desiredControl = null;
     let pendingFetches = [];
-    try {
+    let runtimeMessageListener = null;
+
+    function randomRequestId() {
       const bytes = new Uint8Array(16);
       target.crypto.getRandomValues(bytes);
-      requestId = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-    } catch {
-      // Without secure randomness, do not expose a weaker handoff token.
-      return null;
+      return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
     }
 
     function publish(message) {
@@ -108,58 +113,6 @@
       }
     }
 
-    function onPortTransfer(event) {
-      if (
-        event.isTrusted !== true ||
-        event.source !== target ||
-        !event.data ||
-        event.data.channel !== CHANNEL ||
-        event.data.type !== "closed-shadow-port" ||
-        port ||
-        disposed ||
-        requestId === null
-      ) return;
-
-      const transferredPort = event.ports && event.ports[0];
-      if (!transferredPort) return;
-      // requestId + the rotating secret echo only tie the transfer to the
-      // first handshake: both values are page-visible, so they authenticate
-      // nothing against a hostile page. The real defense is ordering: the
-      // genuine MAIN-world sniffer is registered at document_start, and this
-      // bridge accepts only the first valid port.
-      // Close unrelated transfers and stop later page listeners from seeing
-      // the transferred endpoint when this capture listener wins the race.
-      if (event.data.requestId !== requestId || event.data.secret !== currentSecret) {
-        if (typeof event.stopImmediatePropagation === "function") {
-          event.stopImmediatePropagation();
-        }
-        if (typeof transferredPort.close === "function") transferredPort.close();
-        return;
-      }
-
-      // Keep the transferred endpoint in the isolated bridge and suppress
-      // later page listeners when this capture listener runs first. The
-      // page-visible requestId does not authenticate the sender.
-      if (typeof event.stopImmediatePropagation === "function") {
-        event.stopImmediatePropagation();
-      }
-      port = transferredPort;
-      port.addEventListener("message", onPortMessage);
-      if (typeof port.start === "function") port.start();
-      if (retryTimer !== null) target.clearInterval(retryTimer);
-      retryTimer = null;
-      port.postMessage({ type: "port-ready", requestId });
-      if (desiredControl) {
-        try { port.postMessage({ type: desiredControl }); } catch {}
-      }
-      for (const pending of pendingFetches) {
-        try { port.postMessage(pending); } catch {}
-      }
-      pendingFetches = [];
-      requestId = null;
-      requestSnapshot();
-    }
-
     function mainObserverReady() {
       try {
         const documentElement = target.document && target.document.documentElement;
@@ -172,60 +125,98 @@
       }
     }
 
+    function clearRetryTimer() {
+      if (retryTimer !== null && typeof target.clearTimeout === "function") {
+        target.clearTimeout(retryTimer);
+      }
+      retryTimer = null;
+    }
+
+    // Back off instead of giving up: the MAIN-world observer may register
+    // after this bridge, and a document never runs out of retries.
+    function scheduleRetry() {
+      if (disposed || port || retryTimer !== null ||
+          typeof target.setTimeout !== "function") return;
+      retryTimer = target.setTimeout(() => {
+        retryTimer = null;
+        requestPort();
+        scheduleRetry();
+      }, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, RETRY_DELAY_MAX_MS);
+    }
+
+    function releasePort() {
+      if (port && typeof port.close === "function") {
+        try { port.close(); } catch {}
+      }
+      port = null;
+      retryDelay = RETRY_DELAY_MIN_MS;
+      scheduleRetry();
+    }
+
     function requestPort() {
       if (disposed || port) return;
       // The readiness attribute is only a hint the page can forge; the real
       // control is video-scripts.js registering this bridge only after the
-      // MAIN-world observer registered. Still, do not hand out requestId
+      // MAIN-world observer registered. Still, do not hand out a request
       // while that observer is plainly absent.
       if (!mainObserverReady()) return;
+      if (typeof NativeMessageChannel !== "function") return;
+      let requestId;
+      let channel;
       try {
-        const bytes = new Uint8Array(16);
-        target.crypto.getRandomValues(bytes);
-        currentSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        // Rotate the id per attempt: a retry after a closed port must be a
+        // request MAIN has not seen and can therefore accept again.
+        requestId = randomRequestId();
+        channel = new NativeMessageChannel();
       } catch {
         return;
       }
+      const nextPort = channel.port1;
       try {
+        nextPort.addEventListener("message", onPortMessage);
+        if (typeof nextPort.start === "function") nextPort.start();
         target.postMessage({
           channel: CHANNEL,
           type: "closed-shadow-connect-request",
           requestId,
-          secret: currentSecret,
-        }, "*");
+        }, "*", [channel.port2]);
       } catch {
-        // Retry while the MAIN-world sniffer is starting.
+        if (typeof nextPort.close === "function") nextPort.close();
+        if (channel.port2 && typeof channel.port2.close === "function") {
+          channel.port2.close();
+        }
+        return;
       }
+      port = nextPort;
+      retryDelay = RETRY_DELAY_MIN_MS;
+      clearRetryTimer();
+      try { port.postMessage({ type: "port-ready", requestId }); } catch {}
+      if (desiredControl) {
+        try { port.postMessage({ type: desiredControl }); } catch {}
+      }
+      for (const pending of pendingFetches) {
+        try { port.postMessage(pending); } catch {}
+      }
+      pendingFetches = [];
+      // The observer may already hold media from before this channel
+      // existed (or from before it was re-established).
+      try { port.postMessage({ type: "snapshot-request" }); } catch {}
     }
 
     function requestSnapshot() {
       if (disposed) return false;
       if (!port) {
         requestPort();
-        return false;
+        if (!port) return false;
       }
       try {
         port.postMessage({ type: "snapshot-request" });
         return true;
       } catch {
-        if (port && typeof port.close === "function") port.close();
-        port = null;
+        releasePort();
         return false;
       }
-    }
-
-    target.addEventListener("message", onPortTransfer, true);
-    requestPort();
-    if (!port && typeof target.setInterval === "function") {
-      retryTimer = target.setInterval(() => {
-        if (disposed || port || attempts >= 40) {
-          target.clearInterval(retryTimer);
-          retryTimer = null;
-          return;
-        }
-        attempts += 1;
-        requestPort();
-      }, 50);
     }
 
     const api = {
@@ -251,11 +242,19 @@
       dispose() {
         if (disposed) return;
         disposed = true;
-        if (retryTimer !== null) target.clearInterval(retryTimer);
-        retryTimer = null;
-        target.removeEventListener("message", onPortTransfer, true);
+        clearRetryTimer();
+        if (
+          runtimeMessageListener &&
+          runtimeExtension?.runtime?.onMessage?.removeListener
+        ) {
+          runtimeExtension.runtime.onMessage.removeListener(runtimeMessageListener);
+        }
+        runtimeMessageListener = null;
         if (port && typeof port.close === "function") port.close();
         port = null;
+        pendingFetches = [];
+        latestMessage = null;
+        desiredControl = null;
         subscribers.clear();
         if (globalThis[CLOSED_SHADOW_BRIDGE_KEY] === api) {
           delete globalThis[CLOSED_SHADOW_BRIDGE_KEY];
@@ -267,35 +266,28 @@
       configurable: true,
       value: api,
     });
-    return api;
-  }
 
-  function installManifestCandidateBridge(target, runtimeExtension) {
     if (
-      !target ||
-      typeof target.addEventListener !== "function" ||
-      typeof target.postMessage !== "function" ||
-      !runtimeExtension ||
-      !runtimeExtension.runtime ||
-      typeof runtimeExtension.runtime.sendMessage !== "function"
-    ) return false;
-
-    // Candidates and enable/disable travel only over the transferred
-    // port (see installClosedShadowVideoBridge): window messages are
-    // forgeable by any same-window page script and are ignored here.
-    if (runtimeExtension.runtime.onMessage) {
-      runtimeExtension.runtime.onMessage.addListener((message) => {
-        const api = globalThis[CLOSED_SHADOW_BRIDGE_KEY];
+      runtimeExtension &&
+      runtimeExtension.runtime &&
+      runtimeExtension.runtime.onMessage &&
+      typeof runtimeExtension.runtime.onMessage.addListener === "function"
+    ) {
+      runtimeMessageListener = (message) => {
         if (message && message.type === "grab-disable-video-sniffer") {
-          api?.setControl?.("disable");
+          api.setControl("disable");
         } else if (message && message.type === "grab-enable-video-sniffer") {
-          api?.setControl?.("enable");
+          api.setControl("enable");
         } else if (message && message.type === "grab-fetch-track-list") {
-          api?.requestTrackListFetch?.(message.requestId, message.url);
+          api.requestTrackListFetch(message.requestId, message.url);
         }
-      });
+      };
+      runtimeExtension.runtime.onMessage.addListener(runtimeMessageListener);
     }
-    return true;
+
+    requestPort();
+    scheduleRetry();
+    return api;
   }
 
   if (!page && typeof module !== "undefined" && module.exports) {
@@ -303,7 +295,6 @@
   }
   if (page && extension) {
     installClosedShadowVideoBridge(page, extension);
-    installManifestCandidateBridge(page, extension);
   }
 })(typeof window !== "undefined" ? window : null,
    typeof chrome !== "undefined" ? chrome : null);

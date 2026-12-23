@@ -372,9 +372,7 @@
     // authentication token; capture-phase interception only limits exposure
     // to page listeners that run after this hook is installed.
     const nativeReflectApply = Reflect.apply;
-    const nativeWindowPostMessage = target.postMessage;
     const nativeFetch = target.fetch;
-    const NativeMessageChannel = target.MessageChannel;
     let nativeShadowRootModeGetter = null;
     try {
       const shadowRootPrototype = target.ShadowRoot && target.ShadowRoot.prototype;
@@ -392,7 +390,6 @@
     const nativeSetTimeout = target.setTimeout;
     const nativeClearTimeout = target.clearTimeout;
     if (
-      typeof nativeWindowPostMessage !== "function" ||
       typeof nativePortAddEventListener !== "function" ||
       typeof nativePortPostMessage !== "function"
     ) return false;
@@ -657,8 +654,12 @@
         pendingLifecycleSource = null;
         pendingLifecycleAt = null;
       } catch {
-        closePort(closedShadowPort);
+        const failedPort = closedShadowPort;
+        closePort(failedPort);
         closedShadowPort = null;
+        // Leave the response sniffer queuing candidates for the next port
+        // instead of posting them into the dead one.
+        if (snifferChannel.port === failedPort) snifferChannel.port = null;
       }
     }
 
@@ -938,28 +939,33 @@
       }
     }
 
-    function canConnectClosedShadowPort(requestId, secret) {
+    function canConnectClosedShadowPort(requestId) {
       return Boolean(
         active &&
         !closedShadowPort &&
-        !pendingClosedShadowPort &&
-        typeof NativeMessageChannel === "function" &&
         typeof nativeSetTimeout === "function" &&
         typeof nativeClearTimeout === "function" &&
         typeof requestId === "string" &&
-        /^[0-9a-f]{32}$/.test(requestId) &&
-        typeof secret === "string" &&
-        /^[0-9a-f]{32}$/.test(secret)
+        /^[0-9a-f]{32}$/.test(requestId)
       );
     }
 
-    function connectClosedShadowPort(requestId, secret) {
-      if (!canConnectClosedShadowPort(requestId, secret)) return;
-      let channel = null;
-      let port = null;
+    // The isolated world creates the channel and transfers one endpoint in
+    // the connect request, so the port is claimed here directly. No secret
+    // travels through the page: the endpoint itself is the capability.
+    function connectClosedShadowPort(requestId, port) {
+      if (!canConnectClosedShadowPort(requestId) || !port) return;
+      // A newer request supersedes a pending handoff whose counterpart never
+      // acknowledged (a retry, or a page-supplied port that went quiet).
+      if (pendingClosedShadowPort) {
+        if (pendingClosedShadowPortTimer !== null) {
+          nativeReflectApply(nativeClearTimeout, target, [pendingClosedShadowPortTimer]);
+        }
+        pendingClosedShadowPortTimer = null;
+        closePort(pendingClosedShadowPort);
+        pendingClosedShadowPort = null;
+      }
       try {
-        channel = new NativeMessageChannel();
-        port = channel.port1;
         nativeReflectApply(nativePortAddEventListener, port, ["message", (event) => {
           const message = event && event.data;
           if (
@@ -1009,12 +1015,6 @@
           pendingClosedShadowPortTimer = null;
           closePort(port);
         }, 2000]);
-        nativeReflectApply(nativeWindowPostMessage, target, [{
-          channel: CHANNEL,
-          type: "closed-shadow-port",
-          requestId,
-          secret,
-        }, "*", [channel.port2]]);
       } catch {
         if (pendingClosedShadowPortTimer !== null) {
           nativeReflectApply(nativeClearTimeout, target, [pendingClosedShadowPortTimer]);
@@ -1022,7 +1022,6 @@
         pendingClosedShadowPortTimer = null;
         pendingClosedShadowPort = null;
         closePort(port);
-        if (channel) closePort(channel.port2);
       }
     }
 
@@ -1031,15 +1030,16 @@
         event.source !== target ||
         !event.data ||
         event.data.channel !== CHANNEL ||
-        event.data.type !== "closed-shadow-connect-request" ||
-        !canConnectClosedShadowPort(event.data.requestId, event.data.secret)
+        event.data.type !== "closed-shadow-connect-request"
       ) return;
-      // Only suppress a valid handoff request when it can create the private
-      // channel; unrelated page messages must retain their normal listeners.
+      const port = event.ports && event.ports[0];
+      if (!port || !canConnectClosedShadowPort(event.data.requestId)) return;
+      // Only suppress a valid handoff request that this observer can claim;
+      // unrelated page messages must retain their normal listeners.
       if (typeof event.stopImmediatePropagation === "function") {
         event.stopImmediatePropagation();
       }
-      connectClosedShadowPort(event.data.requestId, event.data.secret);
+      connectClosedShadowPort(event.data.requestId, port);
     }
 
     target.addEventListener("message", onClosedShadowConnectRequest, true);

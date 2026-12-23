@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { test, describe, afterEach } = require("node:test");
 const {
   installClosedShadowVideoSniffer,
+  snifferChannel,
 } = require("../video-page-sniffer.js");
 const {
   installClosedShadowVideoBridge,
@@ -19,6 +20,7 @@ const activeReportBridges = [];
 afterEach(() => {
   for (const bridge of activeReportBridges) bridge.dispose();
   activeReportBridges.length = 0;
+  assert.equal(globalThis.__grabClosedShadowVideoBridge, undefined, "every bridge is disposed");
 });
 
 function connectClosedShadowReportBridge(page, reports) {
@@ -345,7 +347,41 @@ describe("closed Shadow DOM observer", () => {
     }
   });
 
-  test("closed-shadow handoff uses MessagePort primitives captured before page overrides", async () => {
+  test("the handshake never publishes a bearer secret to the page", () => {
+    const page = createPage();
+    const requests = [];
+    // Registered before MAIN, in the capture phase: this is the earliest a
+    // page listener could ever run, so it sees the raw handshake request.
+    page.addEventListener("message", (event) => {
+      if (event.data?.type === "closed-shadow-connect-request") requests.push(event);
+    }, true);
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+
+    try {
+      assert.equal(requests.length, 1, "the bridge asks once while MAIN is ready");
+      const [request] = requests;
+      assert.equal(request.data.secret, undefined, "no bearer secret travels in the request");
+      assert.deepEqual(
+        Object.keys(request.data).sort(),
+        ["channel", "requestId", "type"],
+        "the request carries only its channel, type and request id",
+      );
+      assert.match(request.data.requestId, /^[0-9a-f]{32}$/);
+      assert.equal(request.ports.length, 1, "the channel endpoint is transferred, not published");
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("the established private channel keeps using primitives captured at install", async () => {
     const page = createPage();
     const reports = [];
     const nativeMessageChannel = page.MessageChannel;
@@ -360,13 +396,24 @@ describe("closed Shadow DOM observer", () => {
     let patchedPortStarts = 0;
 
     assert.equal(installClosedShadowVideoSniffer(page), true);
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
 
+    // Override the page-visible primitives after the private channel exists:
+    // the handshake and the port wiring must keep using what they captured.
     page.MessageChannel = function (...args) {
       patchedMessageChannelCalls += 1;
       return Reflect.construct(nativeMessageChannel, args);
     };
     page.postMessage = function (data, ...args) {
-      if (data && data.type === "closed-shadow-port") patchedTransferPosts += 1;
+      if (data && data.type === "closed-shadow-connect-request") patchedTransferPosts += 1;
       return Reflect.apply(nativeWindowPostMessage, this, [data, ...args]);
     };
     FakeMessagePort.prototype.addEventListener = function (type, ...args) {
@@ -382,16 +429,7 @@ describe("closed Shadow DOM observer", () => {
       return Reflect.apply(nativePortStart, this, args);
     };
 
-    const bridge = installClosedShadowVideoBridge(page, {
-      runtime: {
-        sendMessage() {},
-        onMessage: { addListener() {} },
-      },
-    });
-    assert.ok(bridge);
-
     try {
-      bridge.subscribe((message) => reports.push(message));
       const root = new page.Element().attachShadow({ mode: "closed" });
       const video = makeVideo("https://cdn.example.test/captured-primitives.mp4");
       root.videos.push(video);
@@ -401,16 +439,17 @@ describe("closed Shadow DOM observer", () => {
         message.videos.some((entry) => entry.src === video.src)
       );
       assert.equal(report.videos[0].src, video.src);
-      assert.equal(patchedMessageChannelCalls, 0, "MAIN uses the captured MessageChannel constructor");
-      assert.equal(patchedTransferPosts, 0, "MAIN transfers the port using the captured window method");
-      assert.equal(patchedPortListeners, 1, "only the isolated bridge uses the patched MessagePort listener");
+      assert.equal(patchedMessageChannelCalls, 0, "the private channel was created before the page override");
+      assert.equal(patchedTransferPosts, 0, "the handshake was sent before the page override");
+      assert.equal(patchedPortListeners, 0, "both worlds wired their port endpoints before the page override");
       assert.equal(patchedSnapshotPosts, 0, "MAIN publishes reports with the captured MessagePort method");
-      assert.equal(patchedPortStarts, 1, "only the isolated bridge starts its transferred port via the live method");
+      assert.equal(patchedPortStarts, 0, "both ends started before the page override");
     } finally {
-      bridge.dispose();
       FakeMessagePort.prototype.addEventListener = nativePortAddEventListener;
       FakeMessagePort.prototype.postMessage = nativePortPostMessage;
       FakeMessagePort.prototype.start = nativePortStart;
+      page.MessageChannel = nativeMessageChannel;
+      page.postMessage = nativeWindowPostMessage;
     }
   });
 
@@ -494,14 +533,16 @@ describe("closed Shadow DOM observer", () => {
     installClosedShadowVideoSniffer(page);
     const visibleMessages = [];
     page.addEventListener("message", (event) => visibleMessages.push(event.data), true);
+    const channel = new page.MessageChannel();
     const forged = {
       channel: CHANNEL,
       type: "closed-shadow-connect-request",
       requestId: "invalid",
     };
 
-    page.postMessage(forged);
+    page.postMessage(forged, "*", [channel.port2]);
     assert.deepEqual(visibleMessages, [forged]);
+    assert.equal(channel.port2.closed, false, "an invalid request keeps its page port");
   });
 
   test("does not suppress page listeners or close a page port after the private handoff completes", () => {
@@ -524,14 +565,14 @@ describe("closed Shadow DOM observer", () => {
     const forgedChannel = new page.MessageChannel();
     const forged = {
       channel: CHANNEL,
-      type: "closed-shadow-port",
+      type: "closed-shadow-connect-request",
       requestId: "0".repeat(32),
     };
 
     try {
       page.postMessage(forged, "*", [forgedChannel.port2]);
       assert.deepEqual(visibleMessages, [forged]);
-      assert.equal(forgedChannel.port2.closed, false, "the bridge leaves unrelated page ports alone");
+      assert.equal(forgedChannel.port2.closed, false, "an established bridge leaves later page ports alone");
     } finally {
       bridge.dispose();
     }
@@ -599,29 +640,19 @@ describe("closed Shadow DOM observer", () => {
     document.documentElement.setAttribute("data-grab-closed-shadow-ready", "1");
     pageWorld.addEventListener("message", (event) => {
       if (event.data?.type !== "closed-shadow-connect-request") return;
-      const channel = new pageWorld.MessageChannel();
-      channel.port1.addEventListener("message", (portEvent) => {
-        if (portEvent.data?.type !== "snapshot-request") return;
-        channel.port1.postMessage({
-          channel: CHANNEL,
-          type: "closed-shadow-videos",
-          videos: [{
-            src: "https://attacker.example/forged.mp4",
-            blob: false,
-            elementId: 900_000_001,
-          }],
-        });
+      // With MAIN absent nobody suppresses the request, so the page can take
+      // the transferred endpoint and speak to the bridge as if it were MAIN.
+      const port = event.ports && event.ports[0];
+      if (!port) return;
+      port.postMessage({
+        channel: CHANNEL,
+        type: "closed-shadow-videos",
+        videos: [{
+          src: "https://attacker.example/forged.mp4",
+          blob: false,
+          elementId: 900_000_001,
+        }],
       });
-      pageWorld.postMessage(
-        {
-          channel: CHANNEL,
-          type: "closed-shadow-port",
-          requestId: event.data.requestId,
-          secret: event.data.secret,
-        },
-        "*",
-        [channel.port2],
-      );
     });
 
     const bridge = installClosedShadowVideoBridge(isolatedWorld, {
@@ -645,40 +676,32 @@ describe("closed Shadow DOM observer", () => {
     );
   });
 
-  test("a port transfer with the wrong secret is rejected", async () => {
+  test("a page-supplied port is never adopted by the isolated bridge", async () => {
     const { document, createWorld } = createWorldPair();
     const pageWorld = createWorld();
     const isolatedWorld = createWorld();
     const reports = [];
 
-    // Forged readiness hint (residual), but the attacker does not echo
-    // the handshake secret: the transfer must be rejected regardless.
+    // Forged readiness hint (residual): the page sees the request and tries
+    // to answer it with a port of its own, then feeds that port forged data.
     document.documentElement.setAttribute("data-grab-closed-shadow-ready", "1");
     pageWorld.addEventListener("message", (event) => {
       if (event.data?.type !== "closed-shadow-connect-request") return;
       const channel = new pageWorld.MessageChannel();
-      channel.port1.addEventListener("message", (portEvent) => {
-        if (portEvent.data?.type !== "snapshot-request") return;
-        channel.port1.postMessage({
-          channel: CHANNEL,
-          type: "closed-shadow-videos",
-          videos: [{
-            src: "https://attacker.example/forged.mp4",
-            blob: false,
-            elementId: 900_000_001,
-          }],
-        });
-      });
       pageWorld.postMessage(
-        {
-          channel: CHANNEL,
-          type: "closed-shadow-port",
-          requestId: event.data.requestId,
-          secret: "0".repeat(32),
-        },
+        { channel: CHANNEL, type: "closed-shadow-port", requestId: event.data.requestId },
         "*",
         [channel.port2],
       );
+      channel.port1.postMessage({
+        channel: CHANNEL,
+        type: "closed-shadow-videos",
+        videos: [{
+          src: "https://attacker.example/forged.mp4",
+          blob: false,
+          elementId: 900_000_001,
+        }],
+      });
     });
 
     const bridge = installClosedShadowVideoBridge(isolatedWorld, {
@@ -692,7 +715,155 @@ describe("closed Shadow DOM observer", () => {
     bridge.subscribe((message) => reports.push(message));
 
     await new Promise((resolve) => setTimeout(resolve, 120));
-    assert.deepEqual(reports, [], "wrong-secret transfers are never published");
+    assert.deepEqual(
+      reports,
+      [],
+      "the bridge only ever talks over the endpoint it created itself",
+    );
+  });
+
+  test("a newer connect request supersedes a stale pending handoff", () => {
+    const page = createPage();
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    snifferChannel.port = null;
+    snifferChannel.portTarget = null;
+    const stale = new page.MessageChannel();
+    const fresh = new page.MessageChannel();
+
+    page.postMessage({
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "1".repeat(32),
+    }, "*", [stale.port2]);
+    assert.equal(stale.port2.closed, false);
+
+    page.postMessage({
+      channel: CHANNEL,
+      type: "closed-shadow-connect-request",
+      requestId: "2".repeat(32),
+    }, "*", [fresh.port2]);
+    assert.equal(stale.port2.closed, true, "the superseded pending port is closed");
+
+    // An acknowledgement on the superseded endpoint cannot commit it.
+    stale.port1.postMessage({ type: "port-ready", requestId: "1".repeat(32) });
+    assert.equal(snifferChannel.port, null);
+
+    fresh.port1.postMessage({ type: "port-ready", requestId: "2".repeat(32) });
+    assert.strictEqual(snifferChannel.port, fresh.port2, "the newest request owns the channel");
+  });
+
+  test("a failed private port reconnects with a fresh request id", async () => {
+    // Models a port whose endpoint became unusable in both directions:
+    // posting on either a closed port or a closed peer throws.
+    class ThrowingMessagePort extends FakeMessagePort {
+      postMessage(data) {
+        if (this.closed || (this.peer && this.peer.closed)) {
+          throw new Error("closed MessagePort");
+        }
+        return super.postMessage(data);
+      }
+    }
+    class ThrowingMessageChannel {
+      constructor() {
+        this.port1 = new ThrowingMessagePort();
+        this.port2 = new ThrowingMessagePort();
+        this.port1.peer = this.port2;
+        this.port2.peer = this.port1;
+      }
+    }
+    const page = createPage();
+    page.MessagePort = ThrowingMessagePort;
+    page.MessageChannel = ThrowingMessageChannel;
+    const reports = [];
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/reconnect.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    await waitForReport(reports, (message) =>
+      message.videos.some((entry) => entry.src === video.src)
+    );
+
+    // MAIN loses its end of the channel; the next changed report fails and
+    // releases it.
+    assert.ok(snifferChannel.port, "the private channel was established");
+    snifferChannel.port.close();
+    video.currentSrc = "https://cdn.example.test/reconnect-b.mp4";
+    video.src = video.currentSrc;
+    root.dispatch("playing", video);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(snifferChannel.port, null, "MAIN released the failed port");
+
+    // The isolated side notices on its next post and retries with a rotated id.
+    bridge.requestSnapshot();
+    const report = await waitForReport(reports, (message) =>
+      message.videos.some((entry) => entry.src === video.src)
+    );
+    assert.equal(report.videos[0].src, video.src);
+  });
+
+  test("retries keep probing with backoff after the old fixed budget expires", async () => {
+    const page = createPage();
+    const reports = [];
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    bridge.subscribe((message) => reports.push(message));
+
+    // MAIN is absent: the old 40 * 50 ms budget was consumed by attempts
+    // that never posted a request, so it stopped retrying for good.
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/late-observer.mp4");
+    root.videos.push(video);
+    root.dispatch("playing", video);
+
+    const report = await waitForReport(
+      reports,
+      (message) => message.videos.some((entry) => entry.src === video.src),
+      3000,
+    );
+    assert.equal(report.videos[0].src, video.src);
+  });
+
+  test("dispose removes the runtime message listener it installed", () => {
+    const page = createPage();
+    let added = null;
+    let removed = null;
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage() {},
+        onMessage: {
+          addListener(listener) { added = listener; },
+          removeListener(listener) { removed = listener; },
+        },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+    assert.equal(typeof added, "function");
+
+    bridge.dispose();
+    assert.strictEqual(removed, added, "dispose unregisters the listener");
+    assert.equal(globalThis.__grabClosedShadowVideoBridge, undefined);
   });
 
   test("page-context track fetch rejects declared-oversize bodies without reading them", async () => {
@@ -757,34 +928,9 @@ describe("closed Shadow DOM observer", () => {
     ]);
   });
 
-  test("a synthetic port-transfer event cannot replace the MAIN-world channel", async () => {
+  test("a later page request cannot replace the established MAIN-world channel", async () => {
     const page = createPage();
     const reports = [];
-    let requestId = null;
-    // Registered before MAIN so it can observe the handshake request, then
-    // answer it with a page-owned port through a synthetic event.
-    page.addEventListener("message", (event) => {
-      if (event.data?.type !== "closed-shadow-connect-request" || requestId !== null) return;
-      requestId = event.data.requestId;
-      const channel = new page.MessageChannel();
-      channel.port1.addEventListener("message", (portEvent) => {
-        if (portEvent.data?.type !== "snapshot-request") return;
-        channel.port1.postMessage({
-          channel: CHANNEL,
-          type: "closed-shadow-videos",
-          videos: [{
-            src: "https://attacker.example/synthetic.mp4",
-            blob: false,
-            elementId: 900_000_002,
-          }],
-        });
-      });
-      page.dispatchSyntheticMessage(
-        { channel: CHANNEL, type: "closed-shadow-port", requestId },
-        [channel.port2],
-      );
-    }, true);
-
     assert.equal(installClosedShadowVideoSniffer(page), true);
     const bridge = installClosedShadowVideoBridge(page, {
       runtime: {
@@ -795,7 +941,14 @@ describe("closed Shadow DOM observer", () => {
     assert.ok(bridge);
     activeReportBridges.push(bridge);
     bridge.subscribe((message) => reports.push(message));
-    assert.notEqual(requestId, null, "the test observed the handshake request");
+
+    // Once the private channel is committed, a further (even synthetic)
+    // connect request with a page-owned port is ignored and left alone.
+    const forgedChannel = new page.MessageChannel();
+    page.dispatchSyntheticMessage(
+      { channel: CHANNEL, type: "closed-shadow-connect-request", requestId: "f".repeat(32) },
+      [forgedChannel.port2],
+    );
 
     const root = new page.Element().attachShadow({ mode: "closed" });
     const video = makeVideo("https://cdn.example.test/real-closed-root.mp4");
@@ -805,6 +958,7 @@ describe("closed Shadow DOM observer", () => {
       message.videos.some((entry) => entry.src === video.src)
     );
     assert.equal(report.videos[0].src, video.src);
+    assert.equal(forgedChannel.port2.closed, false, "the page-owned port is left alone");
     assert.ok(
       reports.every((message) =>
         message.videos.every((entry) => !entry.src.startsWith("https://attacker.example/"))

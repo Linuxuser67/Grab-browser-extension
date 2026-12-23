@@ -684,13 +684,36 @@ describe("isolated response-sniffer bridge", () => {
         return arr;
       },
     };
+    page.MessageChannel = class {
+      constructor() {
+        const makePort = () => ({
+          listeners: [],
+          peer: null,
+          addEventListener(type, listener) {
+            if (type === "message") this.listeners.push(listener);
+          },
+          postMessage(message) {
+            for (const listener of this.peer.listeners) listener({ data: message });
+          },
+          start() {},
+          close() {},
+        });
+        this.port1 = makePort();
+        this.port2 = makePort();
+        this.port1.peer = this.port2;
+        this.port2.peer = this.port1;
+      }
+    };
     const sent = [];
     let runtimeListener = null;
     let connectRequest = null;
+    let bridgePort = null;
+    const bridgeReceived = [];
     page.addEventListener("message", (event) => {
-      if (event.data?.type === "closed-shadow-connect-request" && !connectRequest) {
-        connectRequest = event.data;
-      }
+      if (event.data?.type !== "closed-shadow-connect-request" || connectRequest) return;
+      connectRequest = event.data;
+      bridgePort = event.ports[0];
+      bridgePort.addEventListener("message", (portEvent) => bridgeReceived.push(portEvent.data));
     });
     const extension = {
       runtime: {
@@ -702,70 +725,55 @@ describe("isolated response-sniffer bridge", () => {
       },
     };
     new Function("window", "chrome", BRIDGE_SOURCE)(page, extension);
-    assert.ok(connectRequest, "bridge broadcasts its handshake on install");
+    try {
+      assert.ok(connectRequest, "bridge broadcasts its handshake on install");
+      assert.equal(connectRequest.secret, undefined, "the handshake carries no bearer secret");
+      assert.ok(bridgePort, "the handshake transfers the bridge endpoint");
 
-    // Complete the handshake with a fake sniffer port, then deliver
-    // candidates over the port (window candidates are ignored).
-    const fakePort = {
-      listeners: [],
-      sentByBridge: [],
-      addEventListener(type, listener) { this.listeners.push(listener); },
-      postMessage(message) { this.sentByBridge.push(message); },
-      start() {},
-      close() {},
-    };
-    page.postMessage(
-      {
-        channel: CHANNEL,
-        type: "closed-shadow-port",
-        requestId: connectRequest.requestId,
-        secret: connectRequest.secret,
-      },
-      "*",
-      [fakePort],
-    );
-    const deliver = (data) => {
-      for (const listener of fakePort.listeners) listener({ data });
-    };
-    deliver({
-      type: "candidate",
-      url: "https://cdn.example.com/api/opaque?token=abc",
-      kind: "dash",
-    });
-    deliver({
-      type: "candidate",
-      url: "https://user:pass@cdn.example.com/opaque",
-      kind: "hls",
-    });
-    deliver({
-      type: "candidate",
-      url: "https://cdn.example.com/opaque",
-      kind: "video",
-    });
-    deliver({
-      type: "candidate",
-      url: "https://cdn.example.com/opaque",
-      kind: "auto",
-    });
+      // Deliver candidates over the transferred port (window messages are ignored).
+      const deliver = (data) => bridgePort.postMessage(data);
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/api/opaque?token=abc",
+        kind: "dash",
+      });
+      deliver({
+        type: "candidate",
+        url: "https://user:pass@cdn.example.com/opaque",
+        kind: "hls",
+      });
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/opaque",
+        kind: "video",
+      });
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/opaque",
+        kind: "auto",
+      });
 
-    assert.equal(sent.length, 1);
-    assert.deepEqual(sent[0], {
-      type: "grab-manifest-body-detected",
-      url: "https://cdn.example.com/api/opaque?token=abc",
-      kind: "dash",
-    });
+      assert.equal(sent.length, 1);
+      assert.deepEqual(sent[0], {
+        type: "grab-manifest-body-detected",
+        url: "https://cdn.example.com/api/opaque?token=abc",
+        kind: "dash",
+      });
 
-    assert.equal(typeof runtimeListener, "function");
-    runtimeListener({ type: "grab-disable-video-sniffer" });
-    runtimeListener({ type: "grab-enable-video-sniffer" });
-    assert.ok(
-      fakePort.sentByBridge.some((m) => m.type === "disable"),
-      "disable is forwarded over the port",
-    );
-    assert.ok(
-      fakePort.sentByBridge.some((m) => m.type === "enable"),
-      "enable is forwarded over the port",
-    );
-    assert.equal(sent.length, 1, "enable/disable is handled locally and never forwarded to the worker");
+      assert.equal(typeof runtimeListener, "function");
+      runtimeListener({ type: "grab-disable-video-sniffer" });
+      runtimeListener({ type: "grab-enable-video-sniffer" });
+      assert.ok(
+        bridgeReceived.some((m) => m.type === "disable"),
+        "disable is forwarded over the port",
+      );
+      assert.ok(
+        bridgeReceived.some((m) => m.type === "enable"),
+        "enable is forwarded over the port",
+      );
+      assert.equal(sent.length, 1, "enable/disable is handled locally and never forwarded to the worker");
+    } finally {
+      globalThis.__grabClosedShadowVideoBridge?.dispose();
+    }
   });
 });
