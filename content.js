@@ -131,14 +131,15 @@ function normalizeClosedShadowVideoReport(rawVideos) {
   for (const raw of rawVideos.slice(0, MAX_CLOSED_SHADOW_VIDEO_ITEMS)) {
     if (!raw || typeof raw !== "object") continue;
     let src = null;
-    if (typeof raw.src === "string" && raw.src.length > 0 && raw.src.length <= 8192) {
+    if (typeof raw.src === "string" && raw.src.length > 0 && fitsReportUrl(raw.src)) {
       try {
         const parsed = new URL(raw.src);
         if (
           (parsed.protocol === "http:" || parsed.protocol === "https:") &&
           parsed.hostname &&
           !parsed.username &&
-          !parsed.password
+          !parsed.password &&
+          fitsReportUrl(parsed.href)
         ) src = parsed.href;
       } catch {
         // Page-originated source URLs are untrusted.
@@ -147,10 +148,10 @@ function normalizeClosedShadowVideoReport(rawVideos) {
 
     let blobUrl = null;
     if (raw.blob === true && typeof raw.blobUrl === "string" &&
-        raw.blobUrl.length > 5 && raw.blobUrl.length <= 8192) {
+        raw.blobUrl.length > 5 && fitsReportUrl(raw.blobUrl)) {
       try {
         const parsed = new URL(raw.blobUrl);
-        if (parsed.protocol === "blob:") blobUrl = parsed.href;
+        if (parsed.protocol === "blob:" && fitsReportUrl(parsed.href)) blobUrl = parsed.href;
       } catch {
         // Invalid blob identities are discarded.
       }
@@ -234,13 +235,14 @@ function normalizeClosedShadowVideoLifecycle(message) {
   }
   if (typeof message.lifecycleSource !== "string" ||
       message.lifecycleSource.length === 0 ||
-      message.lifecycleSource.length > 8192) return null;
+      !fitsReportUrl(message.lifecycleSource)) return null;
 
   try {
     const source = new URL(message.lifecycleSource);
     const validHttp = (source.protocol === "http:" || source.protocol === "https:") &&
       source.hostname && !source.username && !source.password;
     if (!validHttp && source.protocol !== "blob:") return null;
+    if (!fitsReportUrl(source.href)) return null;
     return { lifecycle: message.lifecycle, source: source.href, at };
   } catch {
     return null;
@@ -292,6 +294,13 @@ function isActiveVideo(v) {
   return !!v && !v.paused && !v.ended;
 }
 
+// A page controls how deep and wide it nests shadow roots, so the walk stops
+// at fixed budgets: one report scan cannot exhaust the stack or memory, and
+// the worker keeps at most MAX_VIDEO_ITEMS per frame anyway.
+const MAX_SHADOW_WALK_DEPTH = 64;
+const MAX_SHADOW_WALK_ROOTS = 128;
+const MAX_SHADOW_WALK_VIDEOS = 50; // mirror MAX_VIDEO_ITEMS (video-state.js)
+
 /// All <video> elements under `root`, piercing open shadow roots (custom
 /// players). Closed roots are unreachable by design, and their media events
 /// never reach the document listener. `onShadowRoot`, when given, sees each
@@ -299,11 +308,33 @@ function isActiveVideo(v) {
 function allVideos(root, onShadowRoot) {
   const out = [];
   if (!root || !root.querySelectorAll) return out;
-  for (const v of root.querySelectorAll("video")) out.push(v);
-  for (const el of root.querySelectorAll("*")) {
-    if (el.shadowRoot) {
+  const stack = [{ root, depth: 0 }];
+  let rootsWalked = 0;
+  while (stack.length > 0 && out.length < MAX_SHADOW_WALK_VIDEOS) {
+    const { root: current, depth } = stack.pop();
+    rootsWalked += 1;
+    let videos = [];
+    try {
+      videos = current.querySelectorAll("video");
+    } catch {
+      // A page-controlled root may throw; the remaining roots stay valid.
+    }
+    for (const video of videos) {
+      out.push(video);
+      if (out.length >= MAX_SHADOW_WALK_VIDEOS) break;
+    }
+    if (depth >= MAX_SHADOW_WALK_DEPTH || rootsWalked >= MAX_SHADOW_WALK_ROOTS) continue;
+    let elements = [];
+    try {
+      elements = current.querySelectorAll("*");
+    } catch {
+      continue;
+    }
+    for (const el of elements) {
+      if (!el.shadowRoot) continue;
+      if (rootsWalked + stack.length >= MAX_SHADOW_WALK_ROOTS) break;
       if (onShadowRoot) onShadowRoot(el.shadowRoot);
-      out.push(...allVideos(el.shadowRoot, onShadowRoot));
+      stack.push({ root: el.shadowRoot, depth: depth + 1 });
     }
   }
   return out;
