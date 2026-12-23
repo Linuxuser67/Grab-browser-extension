@@ -10042,6 +10042,114 @@ describe("caption sniffing", () => {
   });
 });
 
+describe("native track captions", () => {
+  const pageUrl = "https://media.example.com/watch";
+
+  function reportTracks(chrome, tabId, tracks, options = {}) {
+    const frameId = options.frameId ?? 0;
+    const senderUrl = options.senderUrl ?? pageUrl;
+    return chrome._listeners["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [], captions: tracks },
+      {
+        tab: { id: tabId, url: senderUrl },
+        url: senderUrl,
+        origin: new URL(senderUrl).origin,
+        frameId,
+      },
+    );
+  }
+
+  test("a same-origin native track becomes a trusted caption candidate with its language", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 500;
+    const originalNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      await reportTracks(chrome, tabId, [{
+        url: "https://media.example.com/subs/en.vtt",
+        srclang: "en",
+        label: "English",
+        kind: "subtitles",
+      }]);
+    } finally {
+      Date.now = originalNow;
+    }
+    assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), [{
+      url: "https://media.example.com/subs/en.vtt",
+      contentType: "text/vtt",
+      observedAt: 1_700_000_000_000,
+      language: "en",
+      frameSniffed: true,
+    }]);
+  });
+
+  test("cross-origin tracks stay untrusted and keep the existing origin policy", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 501;
+    await reportTracks(chrome, tabId, [
+      { url: "https://cdn.example.net/subs/spanish.srt", label: "Spanish", kind: "captions" },
+      { url: "https://cdn.example.net/subs/captions.de.vtt" },
+    ]);
+    const candidates = bg.captionCandidatesForFrame(tabId, 0);
+    assert.deepEqual(candidates.map((candidate) => candidate.url), [
+      "https://cdn.example.net/subs/spanish.srt",
+      "https://cdn.example.net/subs/captions.de.vtt",
+    ]);
+    assert.deepEqual(candidates.map((candidate) => candidate.frameSniffed), [false, false],
+      "only same-origin tracks earn sniffed trust; the handoff origin filter still decides");
+    assert.deepEqual(candidates.map((candidate) => candidate.language), ["es", "de"],
+      "the label then the URL filename supply the language");
+    assert.equal(candidates[0].contentType, "application/x-subrip",
+      "an explicit .srt name is honored");
+    assert.equal(candidates[1].contentType, "text/vtt", "everything else defaults to VTT");
+
+    // A plaintext-http page is never trusted even for a same-host track.
+    const httpTab = 502;
+    await reportTracks(chrome, httpTab, [{
+      url: "http://media.example.com/subs/en.vtt", srclang: "en",
+    }], { senderUrl: "http://media.example.com/watch" });
+    assert.equal(bg.captionCandidatesForFrame(httpTab, 0)[0].frameSniffed, false);
+  });
+
+  test("duplicate track URLs collapse to one candidate", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 503;
+    await reportTracks(chrome, tabId, [
+      { url: "https://media.example.com/subs/en.vtt", srclang: "en" },
+      { url: "https://media.example.com/subs/en.vtt", srclang: "fr" },
+    ]);
+    const candidates = bg.captionCandidatesForFrame(tabId, 0);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].language, "fr", "the newest observation wins like sniffed captions");
+  });
+
+  test("metadata kinds, non-http URLs and credentialed URLs are not noted", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 504;
+    await reportTracks(chrome, tabId, [
+      { url: "https://media.example.com/chapters.vtt", kind: "metadata" },
+      { url: "https://media.example.com/descriptions.vtt", kind: "descriptions" },
+      { url: "javascript:alert(1)" },
+      { url: "https://user:pass@media.example.com/secret.vtt" },
+      { srclang: "en" },
+    ]);
+    assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0), []);
+  });
+
+  test("track captions are dropped when video detection is off", async () => {
+    const chrome = makeChrome({ syncSettings: { detectVideos: false } });
+    const bg = loadBackground(chrome);
+    await reportTracks(chrome, 505, [{
+      url: "https://media.example.com/subs/en.vtt", srclang: "en",
+    }]);
+    assert.equal(bg._videoFinds.has(505), false);
+  });
+});
+
 
 test("adaptive query observation parses each prior playlist once", () => {
   const bg = loadBackground(makeChrome());

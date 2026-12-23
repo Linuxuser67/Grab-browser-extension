@@ -424,4 +424,122 @@ describe("shadow-root video detection (jsdom)", () => {
       cleanup();
     }
   });
+
+  test("native track captions ride with the frame report", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/watch" });
+    const { messages, document, window, cleanup } = loadContent(dom);
+    try {
+      messages.length = 0;
+      const video = makeVideo(document, { muted: false });
+      const track = document.createElement("track");
+      track.setAttribute("src", "/subs/en.vtt");
+      track.setAttribute("srclang", "en");
+      track.setAttribute("label", "English");
+      track.setAttribute("kind", "subtitles");
+      video.appendChild(track);
+      document.body.appendChild(video);
+      video.dispatchEvent(new window.Event("play", { bubbles: false }));
+
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected" && m.captions));
+      const report = messages.filter((m) => m.type === "grab-videos-detected").at(-1);
+      assert.deepEqual(report.captions, [{
+        url: "https://example.com/subs/en.vtt",
+        srclang: "en",
+        label: "English",
+        kind: "subtitles",
+      }], "the relative src is absolute and its language metadata travels along");
+      assert.equal(report.videos.length, 1, "the playing video report carries the captions");
+      await new Promise((r) => setTimeout(r, 500));
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("caption tracks are deduplicated by URL, bounded, and limited to caption kinds", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/watch" });
+    const { messages, document, window, cleanup } = loadContent(dom);
+    try {
+      messages.length = 0;
+      const video = makeVideo(document, { muted: false });
+      const add = (attributes) => {
+        const track = document.createElement("track");
+        for (const [name, value] of Object.entries(attributes)) track.setAttribute(name, value);
+        video.appendChild(track);
+      };
+      add({ src: "https://example.com/subs/en.vtt", srclang: "en" });
+      add({ src: "https://example.com/subs/en.vtt", srclang: "fr" });
+      add({ src: "https://cdn.example.net/subs/es.vtt", srclang: "es", kind: "captions" });
+      add({ src: "https://example.com/chapters.vtt", kind: "metadata" });
+      add({ src: "https://example.com/descriptions.vtt", kind: "descriptions" });
+      add({ srclang: "de" });
+      for (let index = 0; index < 40; index += 1) {
+        add({ src: `https://example.com/subs/extra-${index}.vtt` });
+      }
+      document.body.appendChild(video);
+      video.dispatchEvent(new window.Event("play", { bubbles: false }));
+
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected" && m.captions));
+      const report = messages.filter((m) => m.type === "grab-videos-detected").at(-1);
+      assert.deepEqual(
+        report.captions.map((caption) => caption.url),
+        [
+          "https://example.com/subs/en.vtt",
+          "https://cdn.example.net/subs/es.vtt",
+          ...Array.from({ length: 30 }, (_, index) => `https://example.com/subs/extra-${index}.vtt`),
+        ],
+        "duplicates collapse, non-caption kinds and empty srcs are skipped, and the list stops at 32",
+      );
+      await new Promise((r) => setTimeout(r, 500));
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("a track added after the first report triggers a new report", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/watch" });
+    const { messages, document, window, cleanup } = loadContent(dom);
+    try {
+      const video = makeVideo(document, { muted: false });
+      document.body.appendChild(video);
+      video.dispatchEvent(new window.Event("play", { bubbles: false }));
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected"));
+      messages.length = 0;
+
+      const track = document.createElement("track");
+      track.setAttribute("src", "https://example.com/subs/late.en.vtt");
+      track.setAttribute("srclang", "en");
+      video.appendChild(track);
+
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected" && m.captions));
+      const report = messages.filter((m) => m.type === "grab-videos-detected").at(-1);
+      assert.equal(report.captions[0].url, "https://example.com/subs/late.en.vtt");
+      await new Promise((r) => setTimeout(r, 500));
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("captions are reported even when their video is not active", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/watch" });
+    const { messages, document, messageListener, cleanup } = loadContent(dom);
+    try {
+      messages.length = 0;
+      const video = makeVideo(document, { muted: true });
+      Object.defineProperty(video, "paused", { value: true, configurable: true });
+      const track = document.createElement("track");
+      track.setAttribute("src", "https://example.com/subs/off.vtt");
+      track.setAttribute("srclang", "en");
+      video.appendChild(track);
+      document.body.appendChild(video);
+
+      messageListener({ type: "grab-rescan" });
+      await waitFor(() => messages.some((m) => m.type === "grab-videos-detected" && m.captions));
+      const report = messages.filter((m) => m.type === "grab-videos-detected").at(-1);
+      assert.deepEqual(report.videos, [], "the paused video is not offered");
+      assert.equal(report.captions.length, 1, "its caption track is still a handoff candidate");
+      await new Promise((r) => setTimeout(r, 500));
+    } finally {
+      cleanup();
+    }
+  });
 });
