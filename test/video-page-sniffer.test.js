@@ -152,6 +152,52 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("fetch prefix sniffing keeps using intrinsics captured at install", async () => {
+    const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    });
+    const page = createPage(() => Promise.resolve(response));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const originals = {
+      TextDecoder: globalThis.TextDecoder,
+      URL: globalThis.URL,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    };
+    try {
+      globalThis.TextDecoder = class {
+        constructor() { throw new Error("patched TextDecoder"); }
+      };
+      globalThis.URL = class {
+        constructor() { throw new Error("patched URL"); }
+      };
+      globalThis.setTimeout = (fn, ms, ...rest) => {
+        // Only the prefix-read deadline is under test; the harness's own
+        // timers (flushTasks) keep working.
+        if (ms === 1200) throw new Error("patched setTimeout");
+        return originals.setTimeout(fn, ms, ...rest);
+      };
+      globalThis.clearTimeout = () => { throw new Error("patched clearTimeout"); };
+      await page.fetch("https://cdn.example.com/api/opaque?token=abc");
+      await flushTasks();
+    } finally {
+      Object.assign(globalThis, originals);
+    }
+
+    assert.equal(candidates.length, 1, "the prefix is read and normalized with captured intrinsics");
+    assert.equal(candidates[0].kind, "hls");
+  });
+
   test("sniffs a named text playlist by body when the URL ends in playlist.txt", async () => {
     const url = "https://cdn.example.com/hls/playlist.txt?token=abc";
     // URL-only candidacy (the shared fixture contract) still rejects named
