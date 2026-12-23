@@ -70,6 +70,28 @@ function captionLanguageCodeFromLabel(label) {
   return "";
 }
 
+/// Language for a native <track> element: srclang is the declared language,
+/// then the label ("English"), then the URL filename (the same fallbacks the
+/// JSON track parser uses).
+function captionLanguageForTrack(url, srclang, label) {
+  return normalizedCaptionLanguage(srclang) ||
+    captionLanguageNameFromLabel(label) ||
+    captionLanguageCodeFromLabel(label) ||
+    captionLanguageFor(url);
+}
+
+/// Native <track> resources are WebVTT by spec; an explicit .srt name is the
+/// only extension worth honoring, everything else defaults to VTT.
+function captionContentTypeForTrack(url) {
+  let path = "";
+  try {
+    path = new URL(url).pathname.toLowerCase();
+  } catch {
+    // noteCaption rejects unparseable URLs; keep the native default here.
+  }
+  return path.endsWith(".srt") ? "application/x-subrip" : "text/vtt";
+}
+
 /// Extract caption tracks from a parsed player config value: a bare track
 /// array, or an object carrying one under a well-known key. Items qualify
 /// Items qualify only with a real caption format (.vtt/.srt by path or

@@ -2202,6 +2202,54 @@ function updateVideoReportTitle(finds, frameId, msg) {
   return true;
 }
 
+/// Native <track> captions reported by a content script. Page-supplied like a
+/// track-list config: a track on the reporting frame's own HTTPS origin earns
+/// sniffed trust; cross-origin names stay untrusted for the handoff origin
+/// filter. Non-caption kinds and unusable URLs are dropped here too, so a
+/// forged report cannot note metadata as a caption.
+function noteReportedCaptionTracks(tabId, frameId, tracks, sender) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return false;
+  const senderOrigin = hlsRequesterOriginFromSender(sender);
+  const observedAt = Date.now();
+  let changed = false;
+  for (const track of tracks.slice(0, MAX_CAPTIONS_PER_FRAME)) {
+    if (!track || typeof track.url !== "string" || !fitsGrabUrl(track.url)) continue;
+    let parsed;
+    try {
+      parsed = new URL(track.url);
+    } catch {
+      continue;
+    }
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password
+    ) continue;
+    const kind = typeof track.kind === "string" ? track.kind.toLowerCase() : "";
+    if (kind && kind !== "subtitles" && kind !== "captions") continue;
+    const trusted = Boolean(
+      senderOrigin &&
+      senderOrigin.startsWith("https://") &&
+      parsed.origin === senderOrigin,
+    );
+    changed = noteCaption(
+      tabId,
+      frameId,
+      parsed.href,
+      captionContentTypeForTrack(parsed.href),
+      observedAt,
+      captionLanguageForTrack(
+        parsed.href,
+        typeof track.srclang === "string" ? track.srclang : "",
+        typeof track.label === "string" ? track.label.slice(0, 128) : "",
+      ),
+      trusted,
+    ) || changed;
+  }
+  return changed;
+}
+
 async function onManifestBodyDetection(msg, sender) {
   await videoSettingsReady;
   if (!videoUi.detectVideosOn) return;
@@ -2275,6 +2323,7 @@ async function onVideoReport(msg, sender) {
   const classified = classifyVideoReport(msg, finds, frameId);
   if (applyVideoReportState(finds, frameId, msg, classified)) changed = true;
   if (updateVideoReportTitle(finds, frameId, msg)) changed = true;
+  const captionsChanged = noteReportedCaptionTracks(tabId, frameId, msg.captions, sender);
 
   // Skip the menu rebuild when nothing changed: a page with many iframes
   // would otherwise rebuild the menu once per frame on every load.
@@ -2282,6 +2331,9 @@ async function onVideoReport(msg, sender) {
     await persistVideoFinds(tabId);
     onVideoEvent(tabId);
     drainPendingTrackLists(tabId);
+  } else if (captionsChanged) {
+    // Captions are handoff metadata, not menu rows (same as sniffed captions).
+    await persistVideoFinds(tabId);
   }
 }
 

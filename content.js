@@ -18,6 +18,11 @@ const MIN_VIDEO_PX = 120; // ignore tiny players (ads, trackers)
 // strings are bounded before they cross the content -> worker message boundary.
 const MAX_VIDEO_TITLE_LENGTH = 512;
 const MAX_GRAB_URL_BYTES = 2048;
+// Mirror MAX_CAPTIONS_PER_FRAME (video-state.js): native <track> elements
+// reported per frame, deduplicated by URL.
+const MAX_CAPTION_TRACKS = 32;
+const MAX_CAPTION_TRACK_LANGUAGE_LENGTH = 35;
+const MAX_CAPTION_TRACK_LABEL_LENGTH = 128;
 let reportUrlEncoder = null;
 function fitsReportUrl(value) {
   // UTF-8 is never shorter than UTF-16, so the cheap length check rejects
@@ -44,6 +49,63 @@ function usableVideoSrc(video) {
 function isBlobVideo(video) {
   const s = video.currentSrc || video.src || "";
   return typeof s === "string" && s.startsWith("blob:");
+}
+
+/// Native <track> caption elements in this frame's document, bounded,
+/// deduplicated by resolved URL and filtered to caption/subtitle kinds
+/// (metadata, chapters and descriptions are never captions). srclang/label
+/// travel along so the worker derives the language under its caption policy.
+function collectCaptionTracks(doc) {
+  const tracks = [];
+  if (!doc || typeof doc.querySelectorAll !== "function") return tracks;
+  let elements;
+  try {
+    elements = doc.querySelectorAll("track");
+  } catch {
+    return tracks;
+  }
+  const seen = new Set();
+  for (const element of elements) {
+    if (tracks.length >= MAX_CAPTION_TRACKS) break;
+    if (!element || typeof element.getAttribute !== "function") continue;
+    const read = (name) => {
+      try {
+        const value = element.getAttribute(name);
+        return typeof value === "string" ? value : "";
+      } catch {
+        return "";
+      }
+    };
+    const kind = read("kind").trim().toLowerCase();
+    if (kind && kind !== "subtitles" && kind !== "captions") continue;
+    const rawSrc = read("src").trim();
+    if (!rawSrc) continue;
+    let url;
+    try {
+      url = new URL(
+        rawSrc,
+        doc.baseURI || (doc.location && doc.location.href) || undefined,
+      );
+    } catch {
+      continue;
+    }
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      !url.hostname ||
+      url.username ||
+      url.password ||
+      !fitsReportUrl(url.href) ||
+      seen.has(url.href)
+    ) continue;
+    seen.add(url.href);
+    tracks.push({
+      url: url.href,
+      srclang: read("srclang").trim().slice(0, MAX_CAPTION_TRACK_LANGUAGE_LENGTH),
+      label: read("label").trim().slice(0, MAX_CAPTION_TRACK_LABEL_LENGTH),
+      kind,
+    });
+  }
+  return tracks;
 }
 
 const MAX_CLOSED_SHADOW_VIDEO_ITEMS = 50;
@@ -434,6 +496,7 @@ if (
       deep ? null : knownShadowRoots(),
     );
     const videosWithClosedRoots = mergeClosedShadowVideoSnapshot(videos, closedShadowVideos);
+    const captions = collectCaptionTracks(document);
     const title = pageVideoTitle(document);
     const mergedLifecycle = mergeFrameLifecycle(
       {
@@ -465,7 +528,7 @@ if (
     const replaceFrame = reportLifecycle !== null && reportLifecycle !== undefined;
     // The title is part of the snapshot: an SPA can change it with no new
     // video, and the menu labels must follow.
-    const snapshot = JSON.stringify([videosWithClosedRoots, title]);
+    const snapshot = JSON.stringify([videosWithClosedRoots, title, captions]);
     if (snapshot === lastSent && !replaceFrame) return;
     lastSent = snapshot;
     const message = {
@@ -474,6 +537,9 @@ if (
       title,
       replaceFrame,
     };
+    // Caption metadata rides with the frame report it was read from; the
+    // worker pairs it with streams by frame and timestamp as before.
+    if (captions.length > 0) message.captions = captions;
     if (reportLifecycle) message.lifecycle = reportLifecycle;
     if (typeof reportLifecycleSource === "string") {
       message.lifecycleSource = reportLifecycleSource;
@@ -701,6 +767,12 @@ if (
 
   function queueShadowSubtree(node) {
     if (!node || (node.nodeType !== 1 && node.nodeType !== 11)) return;
+    // A track appended to an existing player is caption metadata even though
+    // it has no shadow root: rescan so it reaches the next report.
+    if (node.nodeType === 1 && node.tagName === "TRACK") {
+      scheduleReport();
+      return;
+    }
     if (node.childElementCount === 0 && !(node.nodeType === 1 && node.shadowRoot)) {
       return;
     }
