@@ -1703,8 +1703,7 @@ function clearVideoUi(tabId) {
   lastMenuSignatureTabId = null;
   if (tabId === videoUi.activeTabId) {
     refreshVideoMenu(tabId); // rebuild sees no finds: drops the menu
-    const badged = chrome.action.setBadgeText({ tabId, text: "" });
-    ignoreRejection(badged);
+    clearUnwarnedVideoMenuBadge(tabId);
   }
 }
 

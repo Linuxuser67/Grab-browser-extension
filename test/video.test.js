@@ -10762,3 +10762,48 @@ describe("video item normalization bounds", () => {
     );
   });
 });
+
+describe("warned badge survives navigation", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+
+  test("navigation does not erase a warned tab's warning badge", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 21;
+    await L["tabs.onActivated"]({ tabId });
+    await tick();
+    bg._warnedTabs.add(tabId);
+    chrome._calls.length = 0;
+
+    await L["tabs.onUpdated"](tabId, { status: "loading" });
+    await tick();
+
+    assert.deepEqual(
+      chrome._calls.filter(([name, arg]) => name === "action.setBadgeText" && arg.tabId === tabId),
+      [],
+      "a warned tab keeps its \"!\" badge across navigation",
+    );
+    assert.equal(bg._warnedTabs.has(tabId), true, "the warning itself is still pending");
+  });
+
+  test("navigation still clears an unwarned tab's badge", async () => {
+    const chrome = makeChrome();
+    loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 22;
+    await L["tabs.onActivated"]({ tabId });
+    await tick();
+    chrome._calls.length = 0;
+
+    await L["tabs.onUpdated"](tabId, { status: "loading" });
+    await tick();
+
+    assert.ok(
+      chrome._calls.some(
+        ([name, arg]) => name === "action.setBadgeText" && arg.tabId === tabId && arg.text === "",
+      ),
+      "an unwarned tab's stale badge is still cleared on navigation",
+    );
+  });
+});
