@@ -1355,14 +1355,16 @@ describe("closed Shadow DOM observer", () => {
       "ordinary canvas drawing is not sufficient evidence of WebCodecs playback",
     );
 
-    const nonVideoFrame = { codedWidth: 640, codedHeight: 360, timestamp: 1 };
-    decoder.output(nonVideoFrame);
-    context.drawImage(nonVideoFrame, 0, 0);
+    for (let index = 0; index < 3; index += 1) {
+      const nonVideoFrame = { codedWidth: 640, codedHeight: 360, timestamp: index };
+      decoder.output(nonVideoFrame);
+      context.drawImage(nonVideoFrame, 0, 0);
+    }
     await new Promise((resolve) => setTimeout(resolve, 75));
     assert.equal(
       reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
       false,
-      "decoder output without coded video dimensions is ignored",
+      "frame-shaped objects that are not native VideoFrames are ignored",
     );
 
     const repeatedFrame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
