@@ -1788,9 +1788,9 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     assert.deepEqual(found, ["https://player.example/api/opaque-image.jpg"]);
   });
 
-  test("does not inspect image MIME responses as manifests", async () => {
+  test("does not inspect image MIME responses as manifests without video activity", async () => {
     const dash = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
-    for (const contentType of ["image/jpeg", "image/png"]) {
+    for (const contentType of ["image/jpeg", "image/png", "image/svg+xml"]) {
       assert.deepEqual(await candidatesFor(HLS, contentType), []);
       assert.deepEqual(await candidatesFor(dash, contentType), []);
     }
@@ -2032,7 +2032,7 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
 
-    for (const contentType of ["image/jpeg", "image/png"]) {
+    for (const contentType of ["image/jpeg", "image/png", "image/svg+xml"]) {
       const xhr = new page.XMLHttpRequest(
         "https://player.example/api/image/" + contentType.slice(6),
         contentType,
