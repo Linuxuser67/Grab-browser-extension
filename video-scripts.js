@@ -4,6 +4,20 @@
 // independently from player discovery and menu rendering.
 
 const VIDEO_SCRIPT_ID = "grab-video-detector";
+
+/// Chrome added this registration option in 119 and Firefox in 128.
+/// Keep older supported Chrome versions working by omitting the unknown field.
+function matchOriginAsFallbackSupported(userAgent = globalThis.navigator?.userAgent || "") {
+  if (typeof userAgent !== "string") return false;
+  const firefox = /Firefox\/(\d+)/.exec(userAgent);
+  if (firefox) return Number(firefox[1]) >= 128;
+  const chromium = /(?:Chrome|Chromium|Edg|EdgA|EdgiOS|OPR)\/(\d+)/.exec(userAgent);
+  return Boolean(chromium && Number(chromium[1]) >= 119);
+}
+
+const VIDEO_SCRIPT_MATCH_ORIGIN_FALLBACK = matchOriginAsFallbackSupported()
+  ? { matchOriginAsFallback: true }
+  : {};
 const VIDEO_SNIFFER_BRIDGE_SCRIPT_ID = "grab-video-sniffer-bridge";
 const VIDEO_PAGE_SNIFFER_SCRIPT_ID = "grab-video-page-sniffer";
 const VIDEO_SCRIPT_DEFINITION = Object.freeze({
@@ -13,6 +27,7 @@ const VIDEO_SCRIPT_DEFINITION = Object.freeze({
   allFrames: true,
   runAt: "document_idle",
   persistAcrossSessions: true,
+  ...VIDEO_SCRIPT_MATCH_ORIGIN_FALLBACK,
 });
 const VIDEO_SNIFFER_BRIDGE_SCRIPT_DEFINITION = Object.freeze({
   id: VIDEO_SNIFFER_BRIDGE_SCRIPT_ID,
@@ -30,6 +45,7 @@ const VIDEO_PAGE_SNIFFER_SCRIPT_DEFINITION = Object.freeze({
   runAt: "document_start",
   persistAcrossSessions: true,
   world: "MAIN",
+  ...VIDEO_SCRIPT_MATCH_ORIGIN_FALLBACK,
 });
 // The bridge handshake is only safe while the MAIN-world observer is
 // installed to suppress it from page listeners, so it registers last.
@@ -62,7 +78,7 @@ function videoScriptDefinitionMatches(script, definition = VIDEO_SCRIPT_DEFINITI
     (script.persistAcrossSessions ?? true) === definition.persistAcrossSessions &&
     (script.world ?? "ISOLATED") === (definition.world ?? "ISOLATED") &&
     (!script.excludeMatches || script.excludeMatches.length === 0) &&
-    script.matchOriginAsFallback !== true &&
+    (script.matchOriginAsFallback === true) === (definition.matchOriginAsFallback === true) &&
     (!script.css || script.css.length === 0)
   );
 }
