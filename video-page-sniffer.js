@@ -736,6 +736,7 @@
     const nativeVideoDecoderDescriptor =
       nativeObjectGetOwnPropertyDescriptor(target, "VideoDecoder");
     const nativeVideoDecoder = target.VideoDecoder;
+    const nativeVideoFrame = target.VideoFrame;
     let wrappedVideoDecoder = null;
     let webCodecsDecoderSeen = false;
     let webCodecsExpiryTimer = null;
@@ -837,9 +838,12 @@
               if (typeof output === "function") {
                 const wrappedOutput = function (frame, ...callbackArgs) {
                   try {
-                    if (frame && typeof frame === "object") webCodecsFrames.add(frame);
+                    if (
+                      typeof nativeVideoFrame === "function" &&
+                      frame instanceof nativeVideoFrame
+                    ) webCodecsFrames.add(frame);
                   } catch {
-                    // A non-object output is not a VideoFrame candidate.
+                    // Cross-realm and page-controlled frame values are ignored.
                   }
                   return nativeReflectApply(output, this, [frame, ...callbackArgs]);
                 };
