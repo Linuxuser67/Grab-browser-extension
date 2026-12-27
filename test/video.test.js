@@ -747,6 +747,33 @@ describe("classifyStream", () => {
     );
   });
 
+  test("manifest MIME aliases and explicit format hints on generic responses classify as manifests", () => {
+    for (const contentType of [
+      "video/mpegurl",
+      "video/x-mpegurl",
+      "video/vnd.mpeg.dash.mpd",
+    ]) {
+      assert.equal(
+        bg.classifyStream("https://cdn.example.com/s/opaque", contentType),
+        "manifest",
+        contentType,
+      );
+    }
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/get?format=m3u8", "application/octet-stream"),
+      "manifest",
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/get?type=mpd", "text/plain"),
+      "manifest",
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/get?type=hls", "text/html"),
+      null,
+      "a format hint must not override a non-generic MIME type",
+    );
+  });
+
   test("audio-typed HLS responses and non-video thumbnails are ignored", () => {
     // Caption .vtt responses are now classified separately (see caption tests).
     assert.equal(
