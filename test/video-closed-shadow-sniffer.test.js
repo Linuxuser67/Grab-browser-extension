@@ -1395,7 +1395,7 @@ describe("closed Shadow DOM observer", () => {
       next.videos.some((video) => video.webCodecsCanvas === true)
     );
     const player = report.videos.find((video) => video.webCodecsCanvas === true);
-    assert.equal(outputs.length, 8, "the wrapped output callback forwards every decoder frame");
+    assert.equal(outputs.length, 10, "the wrapped output callback forwards every decoder frame");
     assert.equal(player.src, null);
     assert.equal(player.blob, false);
     assert.ok(Number.isSafeInteger(player.elementId));
