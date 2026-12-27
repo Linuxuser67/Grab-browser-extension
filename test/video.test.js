@@ -791,6 +791,13 @@ describe("classifyStream", () => {
       bg.classifyStream("https://cdn.example.com/video/captions.vtt?format=m3u8", "application/octet-stream"),
       "caption",
     );
+    for (const path of ["poster.svg", "player.js", "segment.m2ts", "captions.ttml"]) {
+      assert.notEqual(
+        bg.classifyStream("https://cdn.example.com/video/" + path + "?format=m3u8", "application/octet-stream"),
+        "manifest",
+        path,
+      );
+    }
   });
 
   test("audio-typed HLS responses and non-video thumbnails are ignored", () => {

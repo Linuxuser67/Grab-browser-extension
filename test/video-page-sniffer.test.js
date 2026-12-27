@@ -1669,6 +1669,14 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     );
   });
 
+  test("does not use loose fallback for a recognised field with a conflicting manifest suffix", async () => {
+    const mismatched = "https://cdn.example.com/v/not-dash.m3u8";
+    assert.deepEqual(
+      await candidatesFor(JSON.stringify({ dash_url: mismatched }), "application/json"),
+      [],
+    );
+  });
+
   test("reads a JSON playback config larger than the signature prefix", async () => {
     const body = JSON.stringify({
       pad: "a".repeat(100 * 1024),
