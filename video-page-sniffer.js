@@ -313,6 +313,12 @@
       if (normalized) postCandidate(normalized.url, normalized.kind, true);
     }
 
+    // Permit manifest suffixes for response inspection only. inspectText()
+    // still requires a matching HLS/DASH body signature before forwarding.
+    function normalizeObservedResponseUrl(rawUrl) {
+      return normalizeHttpUrl(rawUrl, target, true, true);
+    }
+
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
@@ -465,7 +471,7 @@
               ? response.headers.get("content-type")
               : "";
             if (!inspectableContentType(contentType)) return;
-            const url = normalizeHttpUrl(response.url || requestUrl(args[0]), target, true);
+            const url = normalizeObservedResponseUrl(response.url || requestUrl(args[0]));
             if (!url || activeBodyReads >= MAX_CONCURRENT_BODY_READS) return;
             activeBodyReads += 1;
             readPrefix(response)
@@ -532,7 +538,7 @@
                 const contentType = this.getResponseHeader("content-type") || "";
                 if (!inspectableContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
-                const url = normalizeHttpUrl(this.responseURL || currentUrl, target, true);
+                const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
                 const responseText = this.responseText;
                 if (typeof responseText !== "string") return;
