@@ -1089,6 +1089,77 @@ describe("per-video menu candidates", () => {
     retiredFrames: new Map(),
   });
 
+  test("a source-less MediaStream player resolves its observed HLS manifest", async () => {
+    const manifest = "https://cdn.example.com/media-stream/master.m3u8";
+    const findings = makeFinds(
+      [{ src: null, blob: false, mediaStream: true, elementId: 901, loadStartedAt: 2000 }],
+      [manifest],
+      new Map([[pathKey(manifest), 1900]]),
+    );
+
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
+  });
+
+  test("a source-less MediaSource player resolves its observed DASH manifest", async () => {
+    const manifest = "https://cdn.example.com/media-source/manifest.mpd";
+    const findings = makeFinds(
+      [{ src: null, blob: false, mediaSource: true, elementId: 902, loadStartedAt: 2000 }],
+      [manifest],
+      new Map([[pathKey(manifest), 1900]]),
+    );
+
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
+  });
+
+  test("a WebCodecs canvas player resolves its observed manifest", async () => {
+    const manifest = "https://cdn.example.com/webcodecs/master.m3u8";
+    const findings = makeFinds(
+      [{ src: null, blob: false, webCodecsCanvas: true, elementId: 903, loadStartedAt: 2000 }],
+      [manifest],
+      new Map([[pathKey(manifest), 1900]]),
+    );
+
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
+  });
+
+  test("opaque players use load timing to select the manifest nearest their own startup", async () => {
+    const manifest = "https://cdn.example.com/webcodecs/manifest.mpd";
+    const findings = makeFinds(
+      [
+        { src: null, blob: false, mediaStream: true, elementId: 904, loadStartedAt: 1000 },
+        { src: null, blob: false, webCodecsCanvas: true, elementId: 905, loadStartedAt: 3000 },
+      ],
+      [manifest],
+      new Map([[pathKey(manifest), 2950]]),
+    );
+
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
+  });
+
+  test("opaque players resolve only verified whole-file media observations without a manifest", async () => {
+    const media = "https://cdn.example.com/downloads/opaque-player.mp4";
+    const findings = makeFinds(
+      [{ src: null, blob: false, mediaStream: true, elementId: 906, loadStartedAt: 2000 }],
+      [],
+      new Map([[pathKey(media), 1900]]),
+      [media],
+    );
+    findings.wholeMediaByFrame = new Map([[0, [media]]]);
+    findings.mediaSizesByFrame = new Map([[0, new Map([[pathKey(media), 8 * 1024 * 1024]])]]);
+
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [media]);
+  });
+
+  test("opaque player diagnostics do not become menu URLs without a downloadable candidate", async () => {
+    const findings = makeFinds([
+      { src: null, blob: false, mediaStream: true, elementId: 907, loadStartedAt: 2000 },
+      { src: null, blob: false, mediaSource: true, elementId: 908, loadStartedAt: 2100 },
+      { src: null, blob: false, webCodecsCanvas: true, elementId: 909, loadStartedAt: 2200 },
+    ]);
+
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), []);
+  });
+
   test("a direct video uses its DOM source and ignores sniffed MP4s and unrelated manifests", async () => {
     const direct = "https://cdn.example.com/watch/main.mp4";
     const findings = makeFinds(

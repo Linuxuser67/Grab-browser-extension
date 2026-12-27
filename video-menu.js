@@ -879,16 +879,15 @@ async function resolvedBlobVideoUrlForFrame(tabId, frameId, targetVideo = null) 
   const manifests = sniffedManifestsForFrame(finds, frameId);
   const sniffTimes = sniffTimesForFrame(finds, frameId);
   const firstSeenTimes = sniffFirstSeenTimesForFrame(finds, frameId);
-  return resolveBlobVideoUrl(
+  return resolveOpaqueVideoUrl(
     tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
   );
 }
 
-/// Shared core of blob resolution: the attributed manifest winner, else a
-/// unique attributed whole-media URL. Used by the shipped per-frame loop
-/// and by the single-element right-click seam above, so the tests that
-/// exercise the seam prove the shipped path too.
-async function resolveBlobVideoUrl(
+/// Resolve any opaque player identity (blob, MediaStream, MediaSource or
+/// WebCodecs canvas) to its attributed manifest, else a unique verified
+/// whole-media URL. The blob-specific right-click seam uses this same core.
+async function resolveOpaqueVideoUrl(
   tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
 ) {
   const attributed = attributedManifestUrlsForVideo(
@@ -1004,10 +1003,9 @@ function dedupeVideoUrlsByPath(candidates, finds, { crossFrame = false } = {}) {
 }
 
 
-/// Build one candidate per active DOM video. Direct sources are authoritative;
-/// sniffed MP4 requests are never added as sibling entries. Blob players receive
-/// only manifests attributed to their element. With no DOM video, preserve the
-/// existing conservative manifest-only fallback for embedded/custom players.
+/// Direct HTTP(S) sources remain authoritative. Blob and source-less markers
+/// are player identities, never download URLs; resolve them only through
+/// same-frame manifests or verified whole-file media, with timing attribution.
 async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
   pruneExpiredAdaptiveQueryMarkers(finds, frameId);
   if (finds.retiredFrames instanceof Map && finds.retiredFrames.has(frameId)) return [];
@@ -1048,8 +1046,13 @@ async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
       urls.push(video.src);
       continue;
     }
-    if (!video || video.blob !== true) continue;
-    const resolved = await resolveBlobVideoUrl(
+    if (!video || (
+      video.blob !== true &&
+      video.mediaStream !== true &&
+      video.mediaSource !== true &&
+      video.webCodecsCanvas !== true
+    )) continue;
+    const resolved = await resolveOpaqueVideoUrl(
       tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
     );
     if (resolved) urls.push(resolved);

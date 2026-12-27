@@ -1399,6 +1399,7 @@ describe("closed Shadow DOM observer", () => {
     assert.equal(player.src, null);
     assert.equal(player.blob, false);
     assert.ok(Number.isSafeInteger(player.elementId));
+    assert.ok(Number.isSafeInteger(player.loadStartedAt));
     assert.equal(player.height, 360);
   });
 
