@@ -438,6 +438,67 @@ function allVideos(root, onShadowRoot) {
   return out;
 }
 
+/// Select one active, visible <video> that exposes a capturable video stream.
+function selectCapturableVideo(doc, preferredSource = null) {
+  const videos = allVideos(doc);
+  let selected = null;
+  let selectedArea = -1;
+
+  for (const video of videos) {
+    try {
+      if (!video || video.tagName !== "VIDEO" || !isActiveVideo(video) || !isBigEnough(video)) {
+        continue;
+      }
+
+      let hasVideoTrack = false;
+      const source = video.srcObject;
+      if (source && typeof source.getVideoTracks === "function") {
+        const tracks = source.getVideoTracks();
+        if (tracks && typeof tracks.length === "number" && tracks.length <= 64) {
+          for (let index = 0; index < tracks.length; index += 1) {
+            if (tracks[index] && tracks[index].kind === "video" &&
+                tracks[index].readyState !== "ended") {
+              hasVideoTrack = true;
+              break;
+            }
+          }
+        }
+      }
+      if (
+        !hasVideoTrack &&
+        typeof video.captureStream !== "function" &&
+        typeof video.mozCaptureStream !== "function"
+      ) continue;
+
+      if (
+        typeof preferredSource === "string" &&
+        preferredSource.length > 0 &&
+        (video.currentSrc === preferredSource || video.src === preferredSource)
+      ) return video;
+
+      let width = Number(video.videoWidth) || 0;
+      let height = Number(video.videoHeight) || 0;
+      try {
+        const rect = video.getBoundingClientRect?.();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          width = rect.width;
+          height = rect.height;
+        }
+      } catch {
+        // Intrinsic video dimensions remain a valid fallback.
+      }
+      const area = width * height;
+      if (area > selectedArea) {
+        selected = video;
+        selectedArea = area;
+      }
+    } catch {
+      // One page-controlled media element must not prevent selecting another.
+    }
+  }
+  return selected;
+}
+
 function videoElementTitle(video) {
   if (!video || typeof video.getAttribute !== "function") return "";
   const clean = (value) => {
@@ -1018,6 +1079,7 @@ if (
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     collectVideos,
+    selectCapturableVideo,
     usableVideoSrc,
     MIN_VIDEO_PX,
     pageVideoTitle,
