@@ -31,16 +31,29 @@
   // Port + hooks shared by the two MAIN-world installs in this file.
   // Closure-scoped on purpose: window properties would be readable and
   // callable by any page script (the port is a capability).
-  const snifferChannel = { port: null, portTarget: null, onPortReady: null, onControl: null };
+  const snifferChannel = {
+    port: null,
+    portTarget: null,
+    onPortReady: null,
+    onControl: null,
+    onVideoActivity: null,
+  };
   const MAX_SEEN_CANDIDATES = 128;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
+  const MAX_BINARY_BODY_READS = 1;
+  const BINARY_READ_MIN_INTERVAL_MS = 250;
+  const VIDEO_ACTIVITY_WINDOW_MS = 30_000;
+  const MAX_MULTIPART_PARTS = 8;
+  const MAX_MULTIPART_BOUNDARY_LENGTH = 200;
   const MAX_JSON_BYTES = 512 * 1024;
   const DISGUISE_CONTENT_TYPES = new Set([
     "text/html",
     "text/javascript",
     "application/javascript",
     "application/x-javascript",
+    "application/ecmascript",
+    "text/ecmascript",
   ]);
   const nativeAtob = typeof globalThis.atob === "function"
     ? globalThis.atob.bind(globalThis)
@@ -108,11 +121,101 @@
     return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
   }
 
-  function inspectableContentType(value) {
-    return genericContentType(value) ||
-      jsonContentType(value) ||
-      streamingManifestContentType(value) ||
-      DISGUISE_CONTENT_TYPES.has(normalizedContentType(value));
+  function isTextualContentType(value) {
+    const contentType = normalizedContentType(value);
+    return contentType.startsWith("text/") ||
+      contentType === "application/xml" ||
+      contentType === "application/xhtml+xml" ||
+      contentType === "application/javascript" ||
+      contentType === "application/x-javascript" ||
+      contentType === "application/ecmascript" ||
+      contentType.endsWith("+xml") ||
+      contentType === "image/svg+xml" ||
+      DISGUISE_CONTENT_TYPES.has(contentType);
+  }
+
+  function isBinaryContentType(value) {
+    const contentType = normalizedContentType(value);
+    if (contentType === "image/svg+xml" || genericContentType(contentType) ||
+        jsonContentType(contentType) || streamingManifestContentType(contentType)) return false;
+    return contentType.startsWith("image/") ||
+      contentType.startsWith("audio/") ||
+      contentType.startsWith("video/") ||
+      contentType.startsWith("font/") ||
+      contentType === "application/pdf" ||
+      contentType === "application/zip" ||
+      contentType === "application/x-zip-compressed" ||
+      contentType === "application/x-protobuf" ||
+      contentType === "application/protobuf" ||
+      contentType === "application/wasm" ||
+      contentType === "application/octet-stream;binary";
+  }
+
+  function isManifestLikeUrl(value, target) {
+    try {
+      const path = new nativeUrl(value, target && target.location && target.location.href)
+        .pathname.toLowerCase();
+      if ([".m3u8", ".m3u", ".mpd"].some((suffix) => path.endsWith(suffix))) return true;
+      const tokens = path.split("/").flatMap((segment) =>
+        segment.split(".").flatMap((part) => part.split("_").flatMap((piece) => piece.split("-")))
+      );
+      return ["manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash"]
+        .some((token) => tokens.includes(token));
+    } catch {
+      return false;
+    }
+  }
+
+  function isLikelyMediaSegmentUrl(value, target) {
+    try {
+      const path = new nativeUrl(value, target && target.location && target.location.href)
+        .pathname.toLowerCase();
+      return [
+        ".ts", ".m4s", ".mp4", ".m4a", ".aac", ".mp3", ".webm", ".mkv",
+        ".mpg", ".mpeg", ".ogg", ".oga", ".opus", ".wav", ".wma", ".flac",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+      ].some((suffix) => path.endsWith(suffix));
+    } catch {
+      return true;
+    }
+  }
+
+  function isLikelyStaticImageUrl(value, target) {
+    try {
+      const segments = new nativeUrl(value, target && target.location && target.location.href)
+        .pathname.toLowerCase().split("/");
+      const staticNames = ["image", "images", "poster", "posters", "thumbnail",
+        "thumbnails", "avatar", "avatars", "logo", "logos", "cover", "covers",
+        "sprite", "sprites"];
+      return segments.some((segment) =>
+        staticNames.includes(segment) ||
+        staticNames.some((name) => segment.startsWith(name + "-") || segment.startsWith(name + "_"))
+      );
+    } catch {
+      return true;
+    }
+  }
+
+  function responseInspectionClass(contentType, url, videoActive, target) {
+    if (jsonContentType(contentType)) return "json";
+    if (
+      genericContentType(contentType) ||
+      streamingManifestContentType(contentType) ||
+      isTextualContentType(contentType) ||
+      normalizedContentType(contentType).startsWith("multipart/")
+    ) return "manifest";
+    if (isBinaryContentType(contentType)) {
+      // Known segment types are high-volume playback traffic even when their
+      // paths contain words such as "stream" or "chunklist".
+      if (isLikelyMediaSegmentUrl(url, target)) return null;
+      if (isManifestLikeUrl(url, target)) return "binary";
+      if (videoActive && !isLikelyStaticImageUrl(url, target)) return "binary";
+      return null;
+    }
+    // Unknown MIME labels are not evidence that a response is binary, but
+    // still avoid known high-volume segment URLs.
+    if (isLikelyMediaSegmentUrl(url, target)) return null;
+    return "manifest";
   }
 
   const MAX_JSON_MANIFEST_DEPTH = 8;
@@ -336,9 +439,66 @@
     let activeDisguisedBodyReads = 0;
     let activeXhrBlobReads = 0;
     let activeXhrDisguisedBlobReads = 0;
+    let activeBinaryBodyReads = 0;
+    let lastBinaryReadAt = 0;
+    let lastVideoActivityAt = 0;
+    let videoActivityListeners = [];
+    let removeVideoActivityListeners = () => {};
     const activeReaders = new Set();
     const pending = [];
     const seen = new Map();
+
+    function noteVideoActivity(event) {
+      try {
+        const video = event && event.target;
+        const tagName = video && (video.tagName || video.nodeName);
+        if (tagName && nativeString(tagName).toUpperCase() === "VIDEO") {
+          lastVideoActivityAt = Date.now();
+        }
+      } catch {
+        // Page-owned event targets are optional evidence only.
+      }
+    }
+
+    function installVideoActivityListeners() {
+      const document = target.document;
+      if (
+        videoActivityListeners.length > 0 ||
+        !document ||
+        typeof document.addEventListener !== "function"
+      ) return;
+      const events = ["loadstart", "play", "playing", "loadedmetadata"];
+      for (const type of events) {
+        const listener = noteVideoActivity;
+        try {
+          document.addEventListener(type, listener, true);
+          videoActivityListeners.push([type, listener]);
+        } catch {
+          // Activity evidence is optional; detection must remain available without it.
+        }
+      }
+      removeVideoActivityListeners = () => {
+        for (const [type, listener] of videoActivityListeners) {
+          try { document.removeEventListener(type, listener, true); } catch {}
+        }
+        videoActivityListeners.length = 0;
+      };
+    }
+
+    function reserveBinaryRead() {
+      const now = Date.now();
+      if (
+        activeBinaryBodyReads >= MAX_BINARY_BODY_READS ||
+        now - lastBinaryReadAt < BINARY_READ_MIN_INTERVAL_MS
+      ) return false;
+      activeBinaryBodyReads += 1;
+      lastBinaryReadAt = now;
+      return true;
+    }
+
+    function releaseBinaryRead() {
+      activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
+    }
 
     function postCandidate(rawUrl, kind, allowManifestPath = false) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
@@ -378,9 +538,16 @@
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
+    snifferChannel.onVideoActivity = () => {
+      if (active) lastVideoActivityAt = Date.now();
+    };
+    installVideoActivityListeners();
+
     snifferChannel.onControl = (type) => {
       if (type === "disable") {
         active = false;
+        removeVideoActivityListeners();
+        snifferChannel.onVideoActivity = null;
         for (const reader of activeReaders) {
           const cancelled = reader.cancel();
           if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -394,6 +561,10 @@
       if (type !== "enable") return;
       if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
       active = true;
+      snifferChannel.onVideoActivity = () => {
+        if (active) lastVideoActivityAt = Date.now();
+      };
+      installVideoActivityListeners();
       if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
       if (wrappedOpen && prototype.open === originalOpen) prototype.open = wrappedOpen;
       if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
@@ -414,13 +585,158 @@
       snifferChannel.onPortReady(snifferChannel.port);
     }
 
+    function hasRecentVideoActivity() {
+      return Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
+    }
+
+    function findManifestKindInText(value) {
+      const text = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
+      const direct = detectManifestKind(text);
+      if (direct) {
+        const next = direct === "hls" ? text[7] : "";
+        // Do not accept malformed prefixes such as #EXTM3Ugarbage, but
+        // tolerate any non-token delimiter used by otherwise valid bodies.
+        if (direct !== "hls" || !next || !/[A-Za-z0-9]/.test(next)) return direct;
+      }
+
+      const documentPrefix = text.slice(0, 4096).trimStart().toLowerCase();
+      if (documentPrefix.startsWith("<!doctype html") ||
+          documentPrefix.startsWith("<html") ||
+          documentPrefix.startsWith("<script")) return null;
+
+      const hlsIndex = text.indexOf("#EXTM3U");
+      if (hlsIndex > 0) {
+        const next = text[hlsIndex + 7];
+        if (next === undefined || next === "\n" || next === "\r" ||
+            next === " " || next === "\t") return "hls";
+      }
+
+      let cursor = text.indexOf("<");
+      while (cursor >= 0) {
+        if (text[cursor + 1] !== "/") {
+          let end = cursor + 1;
+          while (end < text.length) {
+            const code = text.charCodeAt(end);
+            const valid = (code >= 65 && code <= 90) ||
+              (code >= 97 && code <= 122) ||
+              (code >= 48 && code <= 57) ||
+              code === 45 || code === 46 || code === 58 || code === 95;
+            if (!valid) break;
+            end += 1;
+          }
+          const name = text.slice(cursor + 1, end).split(":").pop();
+          if (name && name.toUpperCase() === "MPD" &&
+              (text[end] === ">" || text[end] === " " ||
+               text[end] === "\n" || text[end] === "\r" || text[end] === "\t")) {
+            return "dash";
+          }
+        }
+        cursor = text.indexOf("<", cursor + 1);
+      }
+      return null;
+    }
+
+    function decodeBase64ManifestPrefix(value) {
+      if (!nativeAtob) return null;
+      const source = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
+      let encoded = "";
+      for (let index = 0; index < source.length; index += 1) {
+        const code = source.charCodeAt(index);
+        if (code === 9 || code === 10 || code === 13 || code === 32) continue;
+        const valid = (code >= 65 && code <= 90) ||
+          (code >= 97 && code <= 122) ||
+          (code >= 48 && code <= 57) ||
+          code === 43 || code === 47 || code === 45 || code === 95 || code === 61;
+        if (!valid) return null;
+        encoded += source[index];
+      }
+      if (encoded.length < 8) return null;
+      encoded = encoded.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+      if (encoded.length % 4 === 1) encoded = encoded.slice(0, -1);
+      if (encoded.length < 8) return null;
+      const padded = encoded + "=".repeat((4 - encoded.length % 4) % 4);
+      try {
+        const binary = nativeAtob(padded);
+        const bytes = new nativeUint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) {
+          bytes[index] = binary.charCodeAt(index);
+        }
+        return nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"), [bytes]);
+      } catch {
+        return null;
+      }
+    }
+
+    function multipartParts(value, contentType) {
+      const parameters = nativeString(contentType || "").split(";");
+      let boundary = null;
+      for (const parameter of parameters.slice(1)) {
+        const trimmed = parameter.trim();
+        if (trimmed.slice(0, 9).toLowerCase() === "boundary=") {
+          boundary = trimmed.slice(9).trim();
+          if (boundary.startsWith('"') && boundary.endsWith('"')) {
+            boundary = boundary.slice(1, -1);
+          }
+          break;
+        }
+      }
+      if (!boundary || boundary.length > MAX_MULTIPART_BOUNDARY_LENGTH) return [];
+      const marker = "--" + boundary;
+      const text = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
+      const parts = [];
+      let cursor = text.indexOf(marker);
+      while (cursor >= 0 && parts.length < MAX_MULTIPART_PARTS) {
+        cursor += marker.length;
+        if (text.startsWith("--", cursor)) break;
+        if (text.startsWith("\r\n", cursor)) cursor += 2;
+        else if (text.startsWith("\n", cursor)) cursor += 1;
+        let separator = text.indexOf("\r\n\r\n", cursor);
+        let separatorLength = 4;
+        const lfSeparator = text.indexOf("\n\n", cursor);
+        if (separator < 0 || (lfSeparator >= 0 && lfSeparator < separator)) {
+          separator = lfSeparator;
+          separatorLength = 2;
+        }
+        if (separator < 0) break;
+        const bodyStart = separator + separatorLength;
+        const nextBoundary = text.indexOf(marker, bodyStart);
+        if (nextBoundary < 0) {
+          parts.push(text.slice(bodyStart).replace(/[\r\n]+$/, ""));
+          break;
+        }
+        let bodyEnd = nextBoundary;
+        while (bodyEnd > bodyStart &&
+            (text[bodyEnd - 1] === "\r" || text[bodyEnd - 1] === "\n")) bodyEnd -= 1;
+        parts.push(text.slice(bodyStart, bodyEnd));
+        cursor = nextBoundary;
+      }
+      return parts;
+    }
+
     function inspectText(url, contentType, value, complete = false) {
-      if (!inspectableContentType(contentType)) return;
-      const kind = detectManifestKind(value);
+      const kind = findManifestKindInText(value);
       if (kind) {
         // The verified body signature makes the manifest suffix trustworthy.
         postCandidate(url, kind, true);
         return;
+      }
+      const decoded = decodeBase64ManifestPrefix(value);
+      if (decoded) {
+        const decodedKind = findManifestKindInText(decoded);
+        if (decodedKind) {
+          postCandidate(url, decodedKind, true);
+          return;
+        }
+      }
+      if (normalizedContentType(contentType).startsWith("multipart/")) {
+        for (const part of multipartParts(value, contentType)) {
+          const partKind = findManifestKindInText(part) ||
+            findManifestKindInText(decodeBase64ManifestPrefix(part) || "");
+          if (partKind) {
+            postCandidate(url, partKind, true);
+            return;
+          }
+        }
       }
       if (!complete || !jsonContentType(contentType)) return;
       for (const candidate of manifestUrlsFromJson(value, url)) {
@@ -448,8 +764,38 @@
          bytes[offset] === 0x0d || bytes[offset] === 0x20)
       ) offset += 1;
       const firstByte = bytes[offset];
-      return firstByte === 0x23 || firstByte === 0x3c ||
-        (jsonContentType(contentType) && (firstByte === 0x7b || firstByte === 0x5b));
+      if (firstByte === 0x23 || firstByte === 0x3c ||
+          (jsonContentType(contentType) && (firstByte === 0x7b || firstByte === 0x5b))) return true;
+      if (bytes.length >= 2 && bytes[0] === 0x2d && bytes[1] === 0x2d) return true;
+
+      const hls = [0x23, 0x45, 0x58, 0x54, 0x4d, 0x33, 0x55];
+      const dash = [0x3c, 0x4d, 0x50, 0x44];
+      for (let index = 0; index < bytes.length; index += 1) {
+        if (
+          (index + hls.length <= bytes.length &&
+            hls.every((byte, offset) => bytes[index + offset] === byte)) ||
+          (index + dash.length <= bytes.length &&
+            dash.every((byte, offset) => bytes[index + offset] === byte))
+        ) return true;
+      }
+
+      // A strict Base64 alphabet check keeps this cheap and avoids decoding
+      // arbitrary binary XHR responses just to test them.
+      let base64Characters = 0;
+      for (const byte of bytes) {
+        if (byte === 9 || byte === 10 || byte === 13 || byte === 32) continue;
+        if (
+          (byte >= 65 && byte <= 90) ||
+          (byte >= 97 && byte <= 122) ||
+          (byte >= 48 && byte <= 57) ||
+          byte === 43 || byte === 47 || byte === 45 || byte === 95 || byte === 61
+        ) {
+          base64Characters += 1;
+          continue;
+        }
+        return false;
+      }
+      return base64Characters >= 16;
     }
 
     async function readPrefix(response, limit = MAX_PREFIX_BYTES) {
@@ -572,13 +918,21 @@
             const contentType = response.headers && response.headers.get
               ? response.headers.get("content-type")
               : "";
-            if (!inspectableContentType(contentType)) return;
             const url = normalizeObservedResponseUrl(response.url || requestUrl(args[0]));
-            const isJsonResponse = jsonContentType(contentType);
+            if (!url) return;
+            const inspectionClass = responseInspectionClass(
+              contentType, url, hasRecentVideoActivity(), target,
+            );
+            if (!inspectionClass) return;
+            const isJsonResponse = inspectionClass === "json";
+            const isBinaryResponse = inspectionClass === "binary";
             const isDisguisedResponse = DISGUISE_CONTENT_TYPES.has(normalizedContentType(contentType));
             const activeReads = isJsonResponse ? activeJsonBodyReads
               : isDisguisedResponse ? activeDisguisedBodyReads : activeManifestBodyReads;
-            if (!url || activeReads >= MAX_CONCURRENT_BODY_READS) return;
+            if (
+              activeReads >= MAX_CONCURRENT_BODY_READS ||
+              (isBinaryResponse && !reserveBinaryRead())
+            ) return;
             if (isJsonResponse) activeJsonBodyReads += 1;
             else if (isDisguisedResponse) activeDisguisedBodyReads += 1;
             else activeManifestBodyReads += 1;
@@ -589,6 +943,7 @@
                 if (isJsonResponse) activeJsonBodyReads -= 1;
                 else if (isDisguisedResponse) activeDisguisedBodyReads -= 1;
                 else activeManifestBodyReads -= 1;
+                if (isBinaryResponse) releaseBinaryRead();
               });
           }).catch(() => {});
           return originalPromise;
@@ -652,15 +1007,19 @@
                   event.loaded > MAX_XHR_INSPECTION_BYTES
                 ) return;
                 const contentType = this.getResponseHeader("content-type") || "";
-                if (!inspectableContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
+                const inspectionClass = responseInspectionClass(
+                  contentType, url, hasRecentVideoActivity(), target,
+                );
+                if (!inspectionClass) return;
+                const isBinaryResponse = inspectionClass === "binary";
                 if (this.responseType === "json") {
                   inspectJson(url, this.response);
                   return;
                 }
-                const limit = jsonContentType(contentType) ? MAX_JSON_BYTES : MAX_PREFIX_BYTES;
+                const limit = inspectionClass === "json" ? MAX_JSON_BYTES : MAX_PREFIX_BYTES;
                 if (this.responseType === "blob") {
                   const blob = this.response;
                   const blobSize = blob && blob.size;
@@ -674,11 +1033,21 @@
                     !nativeNumberIsFinite(blobSize) ||
                     blobSize < 0 ||
                     blobSize > MAX_XHR_INSPECTION_BYTES ||
-                    activeBlobReads >= MAX_CONCURRENT_BODY_READS
+                    activeBlobReads >= MAX_CONCURRENT_BODY_READS ||
+                    (isBinaryResponse && !reserveBinaryRead())
                   ) return;
-                  const prefixBlob = blob.slice(0, limit);
-                  if (!prefixBlob || typeof prefixBlob.text !== "function") return;
-                  const textPromise = Promise.resolve(prefixBlob.text());
+                  let textPromise;
+                  try {
+                    const prefixBlob = blob.slice(0, limit);
+                    if (!prefixBlob || typeof prefixBlob.text !== "function") {
+                      if (isBinaryResponse) releaseBinaryRead();
+                      return;
+                    }
+                    textPromise = Promise.resolve(prefixBlob.text());
+                  } catch {
+                    if (isBinaryResponse) releaseBinaryRead();
+                    return;
+                  }
                   if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
                   else activeXhrBlobReads += 1;
                   textPromise
@@ -691,40 +1060,44 @@
                     .finally(() => {
                       if (isDisguisedResponse) activeXhrDisguisedBlobReads -= 1;
                       else activeXhrBlobReads -= 1;
+                      if (isBinaryResponse) releaseBinaryRead();
                     });
                   return;
                 }
-                let responseText;
-                let complete;
-                if (this.responseType === "arraybuffer") {
-                  const response = this.response;
-                  const byteLength = response && response.byteLength;
-                  if (
-                    !nativeNumberIsFinite(byteLength) ||
-                    byteLength < 0 ||
-                    byteLength > MAX_XHR_INSPECTION_BYTES
-                  ) return;
-                  const prefixBytes = new nativeUint8Array(
-                    response,
-                    0,
-                    nativeMathMin(byteLength, limit),
-                  );
-                  // HLS/DASH manifests are text. Reject obvious media/image
-                  // payloads before allocating a decoder for every segment.
-                  if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
-                  responseText = nativeReflectApply(
-                    nativeTextDecode,
-                    new nativeTextDecoder(),
-                    [prefixBytes],
-                  );
-                  complete = byteLength <= limit;
-                } else {
-                  responseText = this.responseText;
-                  if (typeof responseText !== "string") return;
-                  complete = responseText.length <= limit;
-                  responseText = responseText.slice(0, limit);
+                if (isBinaryResponse && !reserveBinaryRead()) return;
+                try {
+                  let responseText;
+                  let complete;
+                  if (this.responseType === "arraybuffer") {
+                    const response = this.response;
+                    const byteLength = response && response.byteLength;
+                    if (
+                      !nativeNumberIsFinite(byteLength) ||
+                      byteLength < 0 ||
+                      byteLength > MAX_XHR_INSPECTION_BYTES
+                    ) return;
+                    const prefixBytes = new nativeUint8Array(
+                      response,
+                      0,
+                      nativeMathMin(byteLength, limit),
+                    );
+                    if (!mayContainManifestPrefix(prefixBytes, contentType) && !isBinaryResponse) return;
+                    responseText = nativeReflectApply(
+                      nativeTextDecode,
+                      new nativeTextDecoder(),
+                      [prefixBytes],
+                    );
+                    complete = byteLength <= limit;
+                  } else {
+                    responseText = this.responseText;
+                    if (typeof responseText !== "string") return;
+                    complete = responseText.length <= limit;
+                    responseText = responseText.slice(0, limit);
+                  }
+                  inspectText(url, contentType, responseText, complete);
+                } finally {
+                  if (isBinaryResponse) releaseBinaryRead();
                 }
-                inspectText(url, contentType, responseText, complete);
               } catch {
                 // Response access or decoding can fail in hardened page environments.
               }
@@ -1463,6 +1836,9 @@
       record.onMediaEvent = (event) => {
         const video = event && event.target;
         if (!active || !video || video.tagName !== "VIDEO") return;
+        if (typeof snifferChannel.onVideoActivity === "function") {
+          snifferChannel.onVideoActivity();
+        }
         record.hasVideo = true;
         const now = Date.now();
         if (event.type === "loadstart" || !Number.isFinite(loadStartedAt.get(video))) {
