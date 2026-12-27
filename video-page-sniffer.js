@@ -781,6 +781,7 @@
             elementId,
             drawCount: 0,
             lastDrawAt: now,
+            loadStartedAt: now,
             height: Math.floor(canvas.height),
           };
         }
@@ -1195,6 +1196,7 @@
           blob: false,
           webCodecsCanvas: true,
           elementId: record.elementId,
+          loadStartedAt: record.loadStartedAt,
           height: record.height,
         });
       }
