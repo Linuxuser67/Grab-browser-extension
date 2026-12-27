@@ -8414,6 +8414,28 @@ describe("opt-in video access", () => {
     assert.equal(state.registered.length, 0, "page access revoked: stays unregistered");
   });
 
+  test("registers origin-fallback matching on supported Chromium and Firefox versions", async () => {
+    const chrome = makeChrome({});
+    const state = withPermissionApis(chrome, true);
+    const bg = loadBackground(chrome);
+
+    assert.equal(bg.matchOriginAsFallbackSupported("Mozilla/5.0 Chrome/118.0.0.0 Safari/537.36"), false);
+    assert.equal(bg.matchOriginAsFallbackSupported("Mozilla/5.0 Chrome/119.0.0.0 Safari/537.36"), true);
+    assert.equal(bg.matchOriginAsFallbackSupported("Mozilla/5.0 Firefox/127.0"), false);
+    assert.equal(bg.matchOriginAsFallbackSupported("Mozilla/5.0 Firefox/128.0"), true);
+
+    await bg.syncVideoScript();
+    const supported = bg.matchOriginAsFallbackSupported(globalThis.navigator?.userAgent || "");
+    assert.equal(state.registered.length, 3);
+    for (const script of state.registered) {
+      assert.equal(
+        script.matchOriginAsFallback === true,
+        supported,
+        `${script.id} must match browser support for opaque-origin frame injection`,
+      );
+    }
+  });
+
   test("sync does not register when scripting is revoked but webRequest remains", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, true);
