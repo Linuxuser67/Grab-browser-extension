@@ -10,6 +10,8 @@ const {
 const {
   normalizeClosedShadowVideoReport,
   mergeClosedShadowVideoSnapshot,
+  normalizeMediaSourceUrls,
+  markMediaSourceVideos,
   emptyVideoSnapshotRetirement,
   normalizeClosedShadowVideoLifecycle,
 } = require("../content.js");
@@ -1245,6 +1247,35 @@ describe("closed Shadow DOM observer", () => {
       2,
       "open roots remain owned by the isolated DOM detector",
     );
+  });
+
+  test("bounds and validates MediaSource object URL identities before marking blob players", () => {
+    const validUrls = Array.from(
+      { length: 51 },
+      (_, index) => `blob:https://player.example/media-source-${index}`,
+    );
+    const urls = normalizeMediaSourceUrls([
+      "https://player.example/not-a-blob.m3u8",
+      "blob:invalid",
+      ...validUrls,
+    ]);
+
+    assert.equal(urls.size, 50);
+    assert.equal(urls.has(validUrls[0]), true);
+    assert.equal(urls.has(validUrls[49]), true);
+    assert.equal(urls.has(validUrls[50]), false);
+    assert.equal(urls.has("https://player.example/not-a-blob.m3u8"), false);
+
+    const blobPlayers = [
+      { src: null, blob: true, blobUrl: validUrls[0] },
+      { src: null, blob: true, blobUrl: "blob:https://player.example/ordinary" },
+      { src: "https://cdn.example/video.mp4", blob: false },
+    ];
+    const marked = markMediaSourceVideos(blobPlayers, urls);
+    assert.equal(marked[0].mediaSource, true);
+    assert.equal(marked[1].mediaSource, undefined);
+    assert.equal(marked[2].mediaSource, undefined);
+    assert.equal(marked[1], blobPlayers[1], "unmatched players are left unchanged");
   });
 
   test("retires a source-less MediaSource identity without treating it as a URL", () => {
