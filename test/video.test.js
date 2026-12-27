@@ -6138,7 +6138,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.deepEqual(sent(chrome), [], "the diagnostic never initiates a download handoff");
   });
 
-  test("shows an MSE diagnostic when a MediaSource blob has no downloadable manifest", async () => {
+  test("does not show a MediaSource player without a downloadable URL", async () => {
     const blobUrl = "blob:https://player.example/media-source";
     const { chrome, items } = await build({
       manifestUrl: null,
@@ -6153,11 +6153,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     });
     const rows = rowsOf(items);
 
-    assert.deepEqual(rows.map((row) => row.title), [
-      "MediaSource video detected — no downloadable URL",
-    ]);
-    assert.equal(rows[0].enabled, false);
-    assert.deepEqual(sent(chrome), [], "the diagnostic never hands off the blob URL");
+    assert.deepEqual(rows, [], "an unresolved MediaSource player adds no menu item");
+    assert.deepEqual(sent(chrome), [], "the blob URL is never handed off");
   });
 
   test("shows a disabled diagnostic row for a MediaStream without a download URL", async () => {
