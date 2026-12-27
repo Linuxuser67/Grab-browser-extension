@@ -367,11 +367,16 @@ describe("shadow-root video detection (jsdom)", () => {
       const video = makeVideo(document, { muted: false, src: blobUrl });
       document.body.appendChild(video);
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
-      assert.equal(
-        messages.filter((message) => message.type === "grab-videos-detected").at(-1).videos[0].mediaSource,
-        undefined,
-      );
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.videos.some((item) => item.blobUrl === blobUrl)
+      ));
+      const initialBlobVideo = messages
+        .filter((message) => message.type === "grab-videos-detected")
+        .flatMap((message) => message.videos)
+        .find((item) => item.blobUrl === blobUrl);
+      assert.ok(initialBlobVideo, "the ordinary blob player is reported before bridge metadata");
+      assert.equal(initialBlobVideo.mediaSource, undefined);
 
       publishSnapshot({
         type: "closed-shadow-videos",
