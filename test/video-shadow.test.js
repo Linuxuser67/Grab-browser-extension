@@ -314,6 +314,30 @@ describe("shadow-root video detection (jsdom)", () => {
     }
   });
 
+  test("reports MediaStream-backed video separately from stale source URLs", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
+    const { messages, document, window, cleanup } = loadContent(dom);
+    try {
+      messages.length = 0;
+      const video = makeVideo(document, { muted: false, src: "https://example.com/old.mp4" });
+      Object.defineProperty(video, "srcObject", {
+        configurable: true,
+        value: { getVideoTracks: () => [{ kind: "video" }] },
+      });
+      document.body.appendChild(video);
+      video.dispatchEvent(new window.Event("play", { bubbles: false }));
+      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
+
+      const report = messages.filter((message) => message.type === "grab-videos-detected").at(-1);
+      assert.equal(report.videos.length, 1);
+      assert.equal(report.videos[0].mediaStream, true);
+      assert.equal(report.videos[0].src, null, "a stale src attribute is not offered as the stream URL");
+      assert.equal(report.videos[0].blob, false);
+    } finally {
+      cleanup();
+    }
+  });
+
   test("light-DOM video still reports (control)", async () => {
     const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
     const { messages, document, window, cleanup } = loadContent(dom);
