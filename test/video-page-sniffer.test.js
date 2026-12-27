@@ -983,3 +983,62 @@ describe("isolated response-sniffer bridge", () => {
     }
   });
 });
+
+
+describe("JSON API manifest URL discovery", () => {
+  test("extracts explicit HLS and DASH URLs but ignores unrelated media URLs", async () => {
+    const body = JSON.stringify({
+      playback: {
+        hls_url: "/playback/live/master",
+        dash_manifest_url: "https://cdn.example.com/playback/stream?format=mpd&sig=opaque",
+      },
+      poster: { url: "https://cdn.example.com/poster.jpg" },
+      unrelated: { url: "https://cdn.example.com/clip.mp4" },
+    });
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    const response = await page.fetch("https://player.example/api/playback");
+    assert.equal(await response.text(), body, "the original response remains readable");
+    await flushTasks();
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://player.example/playback/live/master", kind: "hls" },
+        { url: "https://cdn.example.com/playback/stream?format=mpd&sig=opaque", kind: "dash" },
+      ],
+    );
+  });
+
+  test("does not parse an incomplete JSON response prefix as a manifest list", async () => {
+    const body = JSON.stringify({
+      hls_url: "https://cdn.example.com/live/master",
+    }) + " ".repeat(20 * 1024);
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    await page.fetch("https://player.example/api/playback");
+    await flushTasks();
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
+  });
+});
