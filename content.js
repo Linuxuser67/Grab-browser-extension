@@ -63,7 +63,12 @@ function isVideoMediaStream(video) {
   if (!source || typeof source.getVideoTracks !== "function") return false;
   try {
     const tracks = source.getVideoTracks();
-    return Array.isArray(tracks) && tracks.some((track) => track && track.kind === "video");
+    if (!Array.isArray(tracks) || tracks.length > 64) return false;
+    for (let index = 0; index < tracks.length; index += 1) {
+      const track = tracks[index];
+      if (track && track.kind === "video") return true;
+    }
+    return false;
   } catch {
     return false;
   }
