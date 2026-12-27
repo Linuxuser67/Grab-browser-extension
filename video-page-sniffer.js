@@ -170,9 +170,8 @@
     }
   }
 
-  // Parse only a complete, small JSON response. Walk a bounded number of nodes
-  // and accept URLs only from known manifest fields or URL fields paired with
-  // explicit HLS/DASH protocol metadata.
+  // Parse only a complete, small JSON response. Keep parsing separate from
+  // the bounded walker so XHR responseType="json" can use its native object.
   function manifestUrlsFromJson(value, baseUrl) {
     let parsed;
     try {
@@ -180,13 +179,28 @@
     } catch {
       return [];
     }
+    return manifestUrlsFromParsedJson(parsed, baseUrl);
+  }
 
+  function hasNonManifestInheritedUrlExtension(value, baseUrl) {
+    try {
+      const pathname = new nativeUrl(value, baseUrl).pathname;
+      return /\.(?:apng|avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp|ass|dfxp|scc|smi|srt|ssa|sub|ttml|ttxt|vtt|cjs|css|js|mjs|scss|ts)$/i.test(pathname);
+    } catch {
+      return true;
+    }
+  }
+
+  function manifestUrlsFromParsedJson(parsed, baseUrl) {
     const candidates = [];
     const seen = new Set();
     let visited = 0;
 
-    function addCandidate(rawUrl, expectedKind) {
-      if (candidates.length >= MAX_JSON_MANIFEST_CANDIDATES) return;
+    function addCandidate(rawUrl, expectedKind, inheritedKind) {
+      if (
+        candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
+        (inheritedKind && hasNonManifestInheritedUrlExtension(rawUrl, baseUrl))
+      ) return;
       const candidate = normalizeManifestUrl(rawUrl, baseUrl, expectedKind);
       if (!candidate) return;
       const key = candidate.kind + "\\u0000" + candidate.url;
@@ -225,7 +239,7 @@
           typeof child === "string" &&
           (keyKind || GENERIC_JSON_URL_KEYS.has(normalizedKey))
         ) {
-          addCandidate(child, keyKind || objectKind);
+          addCandidate(child, keyKind || objectKind, !keyKind && objectKind !== null);
         } else if (child && typeof child === "object") {
           walk(child, depth + 1, keyKind || objectKind);
         }
@@ -279,7 +293,8 @@
     let active = true;
     let bridgeReady = false;
     let snifferPort = null;
-    let activeBodyReads = 0;
+    let activeManifestBodyReads = 0;
+    let activeJsonBodyReads = 0;
     const activeReaders = new Set();
     const pending = [];
     const seen = new Map();
@@ -368,6 +383,12 @@
       }
       if (!complete || !jsonContentType(contentType)) return;
       for (const candidate of manifestUrlsFromJson(value, url)) {
+        postManifestCandidate(candidate.url, candidate.kind, url);
+      }
+    }
+
+    function inspectJson(url, value) {
+      for (const candidate of manifestUrlsFromParsedJson(value, url)) {
         postManifestCandidate(candidate.url, candidate.kind, url);
       }
     }
@@ -490,12 +511,18 @@
               : "";
             if (!inspectableContentType(contentType)) return;
             const url = normalizeObservedResponseUrl(response.url || requestUrl(args[0]));
-            if (!url || activeBodyReads >= MAX_CONCURRENT_BODY_READS) return;
-            activeBodyReads += 1;
+            const isJsonResponse = jsonContentType(contentType);
+            const activeReads = isJsonResponse ? activeJsonBodyReads : activeManifestBodyReads;
+            if (!url || activeReads >= MAX_CONCURRENT_BODY_READS) return;
+            if (isJsonResponse) activeJsonBodyReads += 1;
+            else activeManifestBodyReads += 1;
             readPrefix(response)
               .then(({ text, complete }) => inspectText(url, contentType, text, complete))
               .catch(() => {})
-              .finally(() => { activeBodyReads -= 1; });
+              .finally(() => {
+                if (isJsonResponse) activeJsonBodyReads -= 1;
+                else activeManifestBodyReads -= 1;
+              });
           }).catch(() => {});
           return originalPromise;
         };
@@ -545,7 +572,8 @@
                   this.status !== 200 ||
                   (this.responseType !== "" &&
                    this.responseType !== "text" &&
-                   this.responseType !== "arraybuffer")
+                   this.responseType !== "arraybuffer" &&
+                   this.responseType !== "json")
                 ) return;
                 // Content-Length is not exposed to cross-origin XHR unless the
                 // server opts in. ProgressEvent.loaded is available regardless
@@ -560,6 +588,10 @@
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
+                if (this.responseType === "json") {
+                  inspectJson(url, this.response);
+                  return;
+                }
                 let responseText;
                 let complete;
                 if (this.responseType === "arraybuffer") {
@@ -912,13 +944,10 @@
                   }
                   return nativeReflectApply(output, this, [frame, ...callbackArgs]);
                 };
-                const wrappedInit = new Proxy(init, {
-                  get(dictionary, property, receiver) {
-                    return property === "output"
-                      ? wrappedOutput
-                      : nativeReflectGet(dictionary, property, receiver);
-                  },
-                });
+                const wrappedInit = {
+                  output: wrappedOutput,
+                  error: nativeReflectGet(init, "error", init),
+                };
                 forwardedArgs = args.slice();
                 forwardedArgs[0] = wrappedInit;
                 wrapsOutput = true;
@@ -1247,13 +1276,13 @@
 
       for (const [canvas, record] of webCodecsCanvases) {
         if (
-          record.drawCount < 3 ||
           canvas.isConnected !== true ||
           Date.now() - record.lastDrawAt > WEBCODECS_CANVAS_IDLE_MS
         ) {
           webCodecsCanvases.delete(canvas);
           continue;
         }
+        if (record.drawCount < 3) continue;
         if (videos.length >= CLOSED_SHADOW_MAX_VIDEOS) break;
         videos.push({
           src: null,
