@@ -1519,10 +1519,15 @@ function normalizeVideoItem(video, seen) {
     (video.blob === true && blobUrl !== null) ||
     (video.blob !== true && elementId !== null)
   );
-  if (!src && video.blob !== true && !mediaStream && !mediaSource) return null;
-  const identity = src || blobUrl || (mediaStream && elementId !== null
-    ? `media-stream:${elementId}`
-    : (mediaSource && elementId !== null ? `media-source:${elementId}` : null));
+  const webCodecsCanvas = video.webCodecsCanvas === true && !src &&
+    video.blob !== true && elementId !== null;
+  if (!src && video.blob !== true && !mediaStream && !mediaSource && !webCodecsCanvas) return null;
+  let identity = src || blobUrl;
+  if (!identity && elementId !== null) {
+    if (mediaStream) identity = `media-stream:${elementId}`;
+    else if (mediaSource) identity = `media-source:${elementId}`;
+    else if (webCodecsCanvas) identity = `webcodecs-canvas:${elementId}`;
+  }
   if (identity) {
     if (seen.has(identity)) return null;
     seen.add(identity);
@@ -1530,6 +1535,7 @@ function normalizeVideoItem(video, seen) {
   const item = { src, blob: video.blob === true };
   if (mediaStream) item.mediaStream = true;
   if (mediaSource) item.mediaSource = true;
+  if (webCodecsCanvas) item.webCodecsCanvas = true;
   const title = boundedVideoTitle(video.title);
   if (title) item.title = title;
   if (blobUrl) item.blobUrl = blobUrl;
