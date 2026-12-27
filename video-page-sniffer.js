@@ -129,7 +129,7 @@
       contentType === "application/javascript" ||
       contentType === "application/x-javascript" ||
       contentType === "application/ecmascript" ||
-      contentType.endsWith("+xml") ||
+      (contentType.startsWith("application/") && contentType.endsWith("+xml")) ||
       DISGUISE_CONTENT_TYPES.has(contentType);
   }
 
