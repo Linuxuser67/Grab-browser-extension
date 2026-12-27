@@ -6268,7 +6268,6 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     const secret = "1a".repeat(32);
     const manifestUrl = "https://video.twimg.com/clip/master.m3u8?tag=29&v=cfc";
     const chrome = makeChrome({ localSettings: { pairingCode: secret } });
-  chrome.runtime.id = "grab-test-extension";
     loadBackground(chrome);
     const originalFetch = globalThis.fetch;
     const directGets = [];
@@ -11447,6 +11446,7 @@ async function captureTestHmac(secret, context, message) {
 test("capture port assembles ordered chunks and posts one paired, hash-signed recording", async () => {
   const secret = "4a".repeat(32);
   const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+  chrome.runtime.id = "grab-test-extension";
   const payload = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x77, 0x65, 0x62, 0x6d]);
   const captureRequests = [];
   const originalFetch = globalThis.fetch;
