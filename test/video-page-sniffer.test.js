@@ -1700,6 +1700,94 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     );
   });
 
+  for (const contentType of [
+    "text/css",
+    "text/csv",
+    "text/vtt",
+    "application/xhtml+xml",
+    "application/ecmascript",
+    "image/svg+xml",
+    "foo/bar",
+  ]) {
+    test("finds a body-verified HLS manifest served as " + contentType, async () => {
+      assert.deepEqual(
+        await candidatesFor(HLS, contentType),
+        ["https://player.example/api/opaque"],
+      );
+    });
+  }
+
+  test("finds an HLS signature after a bounded binary prefix", async () => {
+    const body = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(HLS),
+    ]);
+    assert.deepEqual(
+      await candidatesFor(body, "application/octet-stream"),
+      ["https://player.example/api/opaque"],
+    );
+  });
+
+  test("finds a whole Base64-encoded HLS manifest body", async () => {
+    const body = Buffer.from(HLS, "utf8").toString("base64");
+    assert.deepEqual(
+      await candidatesFor(body, "text/plain"),
+      ["https://player.example/api/opaque"],
+    );
+  });
+
+  test("finds an HLS manifest inside a multipart response", async () => {
+    const body = [
+      "--grab-boundary",
+      "Content-Type: image/png",
+      "",
+      "ordinary part",
+      "--grab-boundary",
+      "Content-Type: application/octet-stream",
+      "",
+      HLS,
+      "--grab-boundary--",
+      "",
+    ].join("\\r\\n");
+    assert.deepEqual(
+      await candidatesFor(body, "multipart/mixed; boundary=grab-boundary"),
+      ["https://player.example/api/opaque"],
+    );
+  });
+
+  test("conditionally inspects an opaque image-labelled response during video playback", async () => {
+    const documentListeners = new Map();
+    const page = createPage(async () => new Response(HLS, {
+      status: 200,
+      headers: { "content-type": "image/jpeg" },
+    }));
+    page.document = {
+      addEventListener(type, listener) {
+        const entries = documentListeners.get(type) || [];
+        entries.push(listener);
+        documentListeners.set(type, entries);
+      },
+      removeEventListener(type, listener) {
+        documentListeners.set(
+          type,
+          (documentListeners.get(type) || []).filter((entry) => entry !== listener),
+        );
+      },
+    };
+    const found = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    for (const listener of documentListeners.get("loadstart") || []) {
+      listener({ target: { tagName: "VIDEO" } });
+    }
+    await page.fetch("https://player.example/api/opaque-image.jpg");
+    await flushTasks();
+    assert.deepEqual(found, ["https://player.example/api/opaque-image.jpg"]);
+  });
+
   test("does not inspect image MIME responses as manifests", async () => {
     const dash = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
     for (const contentType of ["image/jpeg", "image/png"]) {
