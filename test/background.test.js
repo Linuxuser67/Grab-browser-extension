@@ -1402,8 +1402,13 @@ describe("context menu toggle", () => {
     await onChanged({ showContextMenu: { newValue: true } }, "sync");
     const creates = chrome._calls.filter(([n]) => n === "menus.create");
     const removeAlls = chrome._calls.filter(([n]) => n === "menus.removeAll");
-    assert.equal(creates.length, 2);
+    assert.equal(creates.length, 4, "each of the two visible menu entries is created once per enable");
     assert.equal(removeAlls.length, 3);
+    assert.deepEqual(
+      creates.map(([, id]) => id),
+      ["sendToGrab", "grabCaptureVideo", "sendToGrab", "grabCaptureVideo"],
+      "both context-menu entries are recreated together after each removeAll",
+    );
     // Every create is preceded by a removeAll.
     let ri = 0;
     for (const [i, [name]] of chrome._calls.entries()) {

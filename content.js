@@ -438,6 +438,67 @@ function allVideos(root, onShadowRoot) {
   return out;
 }
 
+/// Select one active, visible <video> that exposes a capturable video stream.
+function selectCapturableVideo(doc, preferredSource = null) {
+  const videos = allVideos(doc);
+  let selected = null;
+  let selectedArea = -1;
+
+  for (const video of videos) {
+    try {
+      if (!video || video.tagName !== "VIDEO" || !isActiveVideo(video) || !isBigEnough(video)) {
+        continue;
+      }
+
+      let hasVideoTrack = false;
+      const source = video.srcObject;
+      if (source && typeof source.getVideoTracks === "function") {
+        const tracks = source.getVideoTracks();
+        if (tracks && typeof tracks.length === "number" && tracks.length <= 64) {
+          for (let index = 0; index < tracks.length; index += 1) {
+            if (tracks[index] && tracks[index].kind === "video" &&
+                tracks[index].readyState !== "ended") {
+              hasVideoTrack = true;
+              break;
+            }
+          }
+        }
+      }
+      if (
+        !hasVideoTrack &&
+        typeof video.captureStream !== "function" &&
+        typeof video.mozCaptureStream !== "function"
+      ) continue;
+
+      if (
+        typeof preferredSource === "string" &&
+        preferredSource.length > 0 &&
+        (video.currentSrc === preferredSource || video.src === preferredSource)
+      ) return video;
+
+      let width = Number(video.videoWidth) || 0;
+      let height = Number(video.videoHeight) || 0;
+      try {
+        const rect = video.getBoundingClientRect?.();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          width = rect.width;
+          height = rect.height;
+        }
+      } catch {
+        // Intrinsic video dimensions remain a valid fallback.
+      }
+      const area = width * height;
+      if (area > selectedArea) {
+        selected = video;
+        selectedArea = area;
+      }
+    } catch {
+      // One page-controlled media element must not prevent selecting another.
+    }
+  }
+  return selected;
+}
+
 function videoElementTitle(video) {
   if (!video || typeof video.getAttribute !== "function") return "";
   const clean = (value) => {
@@ -999,9 +1060,253 @@ if (
   // are added by wireShadowRoot, so nested custom players are covered too.
   if (document.documentElement) observeShadowTree(document.documentElement);
 
+  const MAX_CAPTURE_BYTES = 128 * 1024 * 1024;
+  const CAPTURE_CHUNK_BYTES = 48 * 1024;
+  const CAPTURE_MAX_DURATION_MS = 10 * 60 * 1000;
+  const CAPTURE_MIME_TYPES = Object.freeze([
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+    "video/mp4",
+  ]);
+  let videoCaptureSession = null;
+
+  function captureMimeType(MediaRecorderConstructor) {
+    if (!MediaRecorderConstructor) return null;
+    if (typeof MediaRecorderConstructor.isTypeSupported !== "function") return "";
+    return CAPTURE_MIME_TYPES.find((mimeType) => {
+      try {
+        return MediaRecorderConstructor.isTypeSupported(mimeType);
+      } catch {
+        return false;
+      }
+    }) || null;
+  }
+
+  function closeVideoCaptureSession(session) {
+    if (!session || session.closed) return;
+    session.closed = true;
+    if (session.durationTimer !== null) clearTimeout(session.durationTimer);
+    session.durationTimer = null;
+    if (videoCaptureSession === session) videoCaptureSession = null;
+    if (session.ownsStream && session.stream &&
+        typeof session.stream.getTracks === "function") {
+      try {
+        for (const track of session.stream.getTracks()) track.stop();
+      } catch {
+        // The owned capture stream is released best-effort.
+      }
+    }
+    try {
+      session.port.disconnect();
+    } catch {
+      // The worker may already have dropped the recording port.
+    }
+  }
+
+  function abortVideoCaptureSession(session, reason) {
+    if (!session || session.closed || session.failed) return;
+    session.failed = true;
+    try {
+      session.port.postMessage({ type: "error", reason });
+    } catch {
+      // onDisconnect still releases the content-side resources.
+    }
+    try {
+      if (session.recorder.state !== "inactive") session.recorder.stop();
+      else closeVideoCaptureSession(session);
+    } catch {
+      closeVideoCaptureSession(session);
+    }
+  }
+
+  function captureStreamForVideo(video) {
+    try {
+      const existing = video.srcObject;
+      if (isVideoMediaStream(video)) return { stream: existing, ownsStream: false };
+      const capture = typeof video.captureStream === "function"
+        ? video.captureStream
+        : video.mozCaptureStream;
+      if (typeof capture !== "function") return null;
+      const stream = capture.call(video);
+      if (!stream || typeof stream.getVideoTracks !== "function") return null;
+      const tracks = stream.getVideoTracks();
+      if (!tracks || typeof tracks.length !== "number" || tracks.length > 64 ||
+          !Array.from({ length: tracks.length }, (_, index) => tracks[index])
+            .some((track) => track && track.kind === "video" && track.readyState !== "ended")) {
+        if (typeof stream.getTracks === "function") {
+          for (const track of stream.getTracks()) track.stop();
+        }
+        return null;
+      }
+      return { stream, ownsStream: true };
+    } catch {
+      return null;
+    }
+  }
+
+  function encodeCaptureChunk(bytes) {
+    let binary = "";
+    for (let index = 0; index < bytes.length; index += 1) {
+      binary += String.fromCharCode(bytes[index]);
+    }
+    return btoa(binary);
+  }
+
+  function startVideoCapture(preferredSource) {
+    if (videoCaptureSession) return;
+    const video = selectCapturableVideo(document, preferredSource);
+    if (!video) return;
+    const MediaRecorderConstructor = document.defaultView?.MediaRecorder ||
+      globalThis.MediaRecorder;
+    if (typeof MediaRecorderConstructor !== "function") return;
+    const captured = captureStreamForVideo(video);
+    if (!captured) return;
+
+    let recorder;
+    let mimeType;
+    try {
+      const supportedMime = captureMimeType(MediaRecorderConstructor);
+      if (supportedMime === null) {
+        if (captured.ownsStream) {
+          for (const track of captured.stream.getTracks()) track.stop();
+        }
+        return;
+      }
+      recorder = supportedMime
+        ? new MediaRecorderConstructor(captured.stream, { mimeType: supportedMime })
+        : new MediaRecorderConstructor(captured.stream);
+      mimeType = String(recorder.mimeType || supportedMime || "").trim();
+      const mediaType = mimeType.split(";")[0].trim().toLowerCase();
+      if (mediaType !== "video/webm" && mediaType !== "video/mp4") {
+        if (captured.ownsStream) {
+          for (const track of captured.stream.getTracks()) track.stop();
+        }
+        return;
+      }
+    } catch {
+      if (captured.ownsStream) {
+        for (const track of captured.stream.getTracks()) track.stop();
+      }
+      return;
+    }
+
+    let port;
+    try {
+      port = chrome.runtime.connect({ name: "grab-video-capture" });
+    } catch {
+      if (captured.ownsStream) {
+        for (const track of captured.stream.getTracks()) track.stop();
+      }
+      return;
+    }
+    const session = {
+      port,
+      recorder,
+      stream: captured.stream,
+      ownsStream: captured.ownsStream,
+      mimeType,
+      totalBytes: 0,
+      chunkIndex: 0,
+      sendChain: Promise.resolve(),
+      durationTimer: null,
+      started: false,
+      failed: false,
+      closed: false,
+    };
+    videoCaptureSession = session;
+
+    port.onMessage.addListener((message) => {
+      if (!message || session.closed) return;
+      if (message.type === "ready" && !session.started) {
+        session.started = true;
+        try {
+          recorder.start(1000);
+          session.durationTimer = setTimeout(() => {
+            try {
+              if (recorder.state !== "inactive") recorder.stop();
+            } catch {
+              abortVideoCaptureSession(session, "recorder_stop_failed");
+            }
+          }, CAPTURE_MAX_DURATION_MS);
+        } catch {
+          abortVideoCaptureSession(session, "recorder_start_failed");
+        }
+      } else if (message.type === "stop") {
+        try {
+          if (recorder.state !== "inactive") recorder.stop();
+        } catch {
+          abortVideoCaptureSession(session, "recorder_stop_failed");
+        }
+      } else if (message.type === "upload-result" || message.type === "error") {
+        closeVideoCaptureSession(session);
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      try {
+        if (recorder.state !== "inactive") recorder.stop();
+      } catch {
+        // The port is already gone; release our local capture resources below.
+      }
+      closeVideoCaptureSession(session);
+    });
+
+    recorder.ondataavailable = (event) => {
+      const part = event && event.data;
+      if (!part || part.size <= 0 || session.failed || session.closed) return;
+      if (part.size > MAX_CAPTURE_BYTES - session.totalBytes) {
+        abortVideoCaptureSession(session, "recording_too_large");
+        return;
+      }
+      session.totalBytes += part.size;
+      session.sendChain = session.sendChain.then(async () => {
+        const bytes = new Uint8Array(await part.arrayBuffer());
+        for (let offset = 0; offset < bytes.length; offset += CAPTURE_CHUNK_BYTES) {
+          if (session.failed || session.closed) return;
+          const chunk = bytes.subarray(offset, Math.min(offset + CAPTURE_CHUNK_BYTES, bytes.length));
+          session.port.postMessage({
+            type: "chunk",
+            index: session.chunkIndex,
+            data: encodeCaptureChunk(chunk),
+          });
+          session.chunkIndex += 1;
+        }
+      });
+      session.sendChain.catch(() => abortVideoCaptureSession(session, "recording_transfer_failed"));
+    };
+    recorder.onerror = () => abortVideoCaptureSession(session, "recorder_failed");
+    recorder.onstop = () => {
+      if (session.durationTimer !== null) clearTimeout(session.durationTimer);
+      session.durationTimer = null;
+      session.sendChain.then(() => {
+        if (session.failed || session.closed) {
+          closeVideoCaptureSession(session);
+          return;
+        }
+        session.port.postMessage({
+          type: "complete",
+          mimeType: session.mimeType,
+          totalBytes: session.totalBytes,
+          chunkCount: session.chunkIndex,
+        });
+      }).catch(() => closeVideoCaptureSession(session));
+    };
+    try {
+      port.postMessage({ type: "start", mimeType });
+    } catch {
+      closeVideoCaptureSession(session);
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg) => {
     // The worker is ephemeral; its in-memory finds die with it, so it asks
     // tabs to report again after a restart or a tab switch.
+    if (msg && msg.type === "grab-start-video-capture") {
+      startVideoCapture(
+        typeof msg.preferredSource === "string" ? msg.preferredSource : null,
+      );
+      return;
+    }
     if (msg && msg.type === "grab-rescan") {
       lastSent = "";
       requestClosedShadowVideoSnapshot();
@@ -1018,6 +1323,7 @@ if (
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     collectVideos,
+    selectCapturableVideo,
     usableVideoSrc,
     MIN_VIDEO_PX,
     pageVideoTitle,

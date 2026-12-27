@@ -209,6 +209,7 @@ function makeChrome(shared) {
     runtime: {
       onInstalled: capture("runtime.onInstalled"),
       onMessage: capture("runtime.onMessage"),
+      onConnect: capture("runtime.onConnect"),
       onStartup: capture("runtime.onStartup"),
       openOptionsPage: async () => calls.push(["runtime.openOptionsPage"]),
     },
@@ -235,6 +236,9 @@ function loadBackground(chrome) {
   const testFetch = globalThis.fetch;
   globalThis.fetch = async (url, opts) => {
     if (opts && opts.method === "POST" && opts.body) {
+      if (new URL(String(url)).pathname === "/capture") {
+        return testFetch ? testFetch(url, opts) : { status: 404, ok: false };
+      }
       chrome._calls.push(["handoff", JSON.parse(opts.body).url]);
       return { status: 200, ok: true };
     }
@@ -11386,4 +11390,197 @@ describe("detected-video handoff referer", () => {
     );
     assert.equal(handoff.referer, "https://player.example/");
   });
+});
+
+
+function makeCaptureRuntimePort(sender) {
+  const posted = [];
+  const messageListeners = [];
+  const disconnectListeners = [];
+  let connected = true;
+  return {
+    name: "grab-video-capture",
+    sender,
+    posted,
+    onMessage: {
+      addListener(listener) { messageListeners.push(listener); },
+    },
+    onDisconnect: {
+      addListener(listener) { disconnectListeners.push(listener); },
+    },
+    postMessage(message) {
+      if (!connected) throw new Error("capture port disconnected");
+      posted.push(message);
+    },
+    deliver(message) {
+      if (!connected) return;
+      for (const listener of messageListeners) listener(message);
+    },
+    disconnect() {
+      if (!connected) return;
+      connected = false;
+      for (const listener of disconnectListeners) listener();
+    },
+    get connected() { return connected; },
+  };
+}
+
+async function captureTestHmac(secret, context, message) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new Uint8Array(secret.match(/.{2}/g).map((byte) => Number.parseInt(byte, 16))),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(context + message),
+  );
+  return Array.from(new Uint8Array(signature), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+}
+
+test("capture port assembles ordered chunks and posts one paired, hash-signed recording", async () => {
+  const secret = "4a".repeat(32);
+  const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+  chrome.runtime.id = "grab-test-extension";
+  const payload = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x77, 0x65, 0x62, 0x6d]);
+  const captureRequests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (value, options = {}) => {
+    const url = new URL(String(value));
+    if (url.pathname === "/hello") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => createStatelessVideoHello(
+          secret,
+          options.headers?.["X-Grab-Client-Nonce"],
+        ),
+      };
+    }
+    if (url.pathname === "/capture") {
+      captureRequests.push({ url, options });
+      return { ok: true, status: 200 };
+    }
+    throw new Error("unexpected capture test request: " + url);
+  };
+
+  try {
+    const bg = loadBackground(chrome);
+    assert.equal(typeof bg.uploadCapturedRecording, "function");
+    const port = makeCaptureRuntimePort({
+      id: chrome.runtime.id,
+      url: "https://player.example/watch",
+      tab: { id: 71, url: "https://player.example/watch" },
+      frameId: 2,
+    });
+    chrome._listeners["runtime.onConnect"](port);
+    port.deliver({ type: "start", mimeType: "video/webm;codecs=vp9,opus" });
+    assert.deepEqual(port.posted, [{ type: "ready" }]);
+
+    const base64 = Buffer.from(payload).toString("base64");
+    port.deliver({ type: "chunk", index: 0, data: base64 });
+    port.deliver({
+      type: "complete",
+      mimeType: "video/webm;codecs=vp9,opus",
+      totalBytes: payload.byteLength,
+      chunkCount: 1,
+    });
+
+    for (let index = 0; index < 50 && captureRequests.length === 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.equal(captureRequests.length, 1, "one completed recording reaches /capture");
+    const { options } = captureRequests[0];
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.headers["Content-Type"], "application/octet-stream");
+    assert.equal(options.headers["X-Grab-Capture-Type"], "video/webm;codecs=vp9,opus");
+    assert.match(options.headers["X-Grab-Capture-Nonce"], /^[0-9a-f]{32}$/);
+    const timestamp = options.headers["X-Grab-Capture-Timestamp"];
+    const digest = Buffer.from(await crypto.subtle.digest("SHA-256", payload)).toString("hex");
+    assert.equal(options.headers["X-Grab-Capture-Sha256"], digest);
+    const signedMessage = timestamp + "."
+      + options.headers["X-Grab-Capture-Nonce"] + ".video/webm." + digest;
+    assert.equal(
+      options.headers["X-Grab-Token"],
+      await captureTestHmac(secret, "grab-capture\0", signedMessage),
+      "the uploaded bytes and metadata are authenticated under the separate capture context",
+    );
+    assert.deepEqual(
+      [...new Uint8Array(await options.body.arrayBuffer())],
+      [...payload],
+    );
+    for (let index = 0; index < 50 &&
+      !port.posted.some((message) => message.type === "upload-result"); index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.deepEqual(
+      port.posted.find((message) => message.type === "upload-result"),
+      { type: "upload-result", ok: true, status: 200, reason: "" },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("capture port rejects out-of-order chunks without uploading", async () => {
+  const chrome = makeChrome({ localSettings: { pairingCode: "5b".repeat(32) } });
+  chrome.runtime.id = "grab-test-extension";
+  let capturePosts = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (value) => {
+    if (new URL(String(value)).pathname === "/capture") capturePosts += 1;
+    throw new Error("unexpected request");
+  };
+  try {
+    const bg = loadBackground(chrome);
+    const port = makeCaptureRuntimePort({
+      id: chrome.runtime.id,
+      url: "https://player.example/watch",
+      tab: { id: 72, url: "https://player.example/watch" },
+      frameId: 0,
+    });
+    chrome._listeners["runtime.onConnect"](port);
+    port.deliver({ type: "start", mimeType: "video/webm" });
+    port.deliver({
+      type: "chunk",
+      index: 1,
+      data: Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).toString("base64"),
+    });
+    assert.equal(port.posted.at(-1)?.type, "error");
+    assert.equal(port.connected, false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(capturePosts, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("capture upload refuses an unpaired extension", async () => {
+  const localSettings = { pairingCode: "" };
+  const chrome = makeChrome({ localSettings });
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("unpaired capture must not contact Grab");
+  };
+  try {
+    const bg = loadBackground(chrome);
+    const result = await bg.uploadCapturedRecording(
+      new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: "video/webm" }),
+      "video/webm",
+    );
+    assert.deepEqual(result, { ok: false, status: 0, reason: "pairing_required" });
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
