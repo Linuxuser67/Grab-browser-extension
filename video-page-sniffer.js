@@ -156,8 +156,11 @@
       const path = new nativeUrl(value, target && target.location && target.location.href)
         .pathname.toLowerCase();
       if ([".m3u8", ".m3u", ".mpd"].some((suffix) => path.endsWith(suffix))) return true;
+      const tokens = path.split("/").flatMap((segment) =>
+        segment.split(".").flatMap((part) => part.split("_").flatMap((piece) => piece.split("-")))
+      );
       return ["manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash"]
-        .some((token) => path.includes(token));
+        .some((token) => tokens.includes(token));
     } catch {
       return false;
     }
@@ -1085,15 +1088,6 @@
                 } finally {
                   if (isBinaryResponse) releaseBinaryRead();
                 }
-                  if (isBinaryResponse) releaseBinaryRead();
-                  return;
-                } else {
-                  responseText = this.responseText;
-                  if (typeof responseText !== "string") return;
-                  complete = responseText.length <= limit;
-                  responseText = responseText.slice(0, limit);
-                }
-                inspectText(url, contentType, responseText, complete);
               } catch {
                 // Response access or decoding can fail in hardened page environments.
               }
