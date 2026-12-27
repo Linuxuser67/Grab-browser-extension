@@ -1,5 +1,5 @@
 // Main-world response-prefix detector for opaque streaming manifests.
-// It observes only successful GET responses with generic text/binary MIME types.
+// It observes bounded fetch/XHR responses with inspectable MIME types.
 // The original fetch/XHR response is never consumed or replaced.
 (function installVideoPageSniffer(page) {
   "use strict";
@@ -43,6 +43,14 @@
     "application/x-octet-stream",
     "binary/octet-stream",
   ]);
+  const STREAMING_MANIFEST_CONTENT_TYPES = new Set([
+    "application/vnd.apple.mpegurl",
+    "application/x-mpegurl",
+    "application/mpegurl",
+    "audio/mpegurl",
+    "audio/x-mpegurl",
+    "application/dash+xml",
+  ]);
 
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -64,7 +72,22 @@
     return null;
   }
 
+  function normalizedContentType(value) {
+    return nativeString(value || "")
+      .toLowerCase()
+      .split(";")[0]
+      .trim();
+  }
+
   function genericContentType(value) {
+    return GENERIC_CONTENT_TYPES.has(normalizedContentType(value));
+  }
+
+  function jsonContentType(value) {
+    const contentType = normalizedContentType(value);
+    return contentType === "application/json" ||
+      contentType === "text/json" ||
+      /^application\/[a-z0-9!#  function genericContentType(value) {
     const contentType = nativeString(value || "")
       .toLowerCase()
       .split(";")[0]
@@ -84,6 +107,17 @@
 
   function inspectableContentType(value) {
     return genericContentType(value) || jsonContentType(value);
+  }^_.+-]+\+json$/.test(contentType);
+  }
+
+  function streamingManifestContentType(value) {
+    return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
+  }
+
+  function inspectableContentType(value) {
+    return genericContentType(value) ||
+      jsonContentType(value) ||
+      streamingManifestContentType(value);
   }
 
   const MAX_JSON_MANIFEST_DEPTH = 8;
