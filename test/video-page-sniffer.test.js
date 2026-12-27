@@ -1541,7 +1541,7 @@ describe("JSON API manifest URL discovery", () => {
         this.listeners.set(type, entries);
       }
       getResponseHeader(name) {
-        return name.toLowerCase() === "content-type" ? "application/json" : null;
+        return name.toLowerCase() === "content-type" ? "text/plain" : null;
       }
       get responseText() {
         throw new Error("responseText must not be read for responseType json");
