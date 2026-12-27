@@ -1403,6 +1403,158 @@ describe("closed Shadow DOM observer", () => {
     assert.equal(player.height, 360);
   });
 
+
+  test("preserves frozen VideoDecoder init dictionaries while wrapping output", () => {
+    const page = createPage();
+    const outputFrames = [];
+    class FakeVideoDecoder {
+      constructor(init) {
+        this.output = init.output;
+        this.error = init.error;
+      }
+    }
+    class FakeVideoFrame {
+      constructor({ codedWidth, codedHeight }) {
+        this.codedWidth = codedWidth;
+        this.codedHeight = codedHeight;
+      }
+      close() {}
+    }
+    page.VideoDecoder = FakeVideoDecoder;
+    page.VideoFrame = FakeVideoFrame;
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, []);
+
+    const init = Object.freeze({
+      output(frame) { outputFrames.push(frame); },
+      error() {},
+    });
+    const decoder = new page.VideoDecoder(init);
+    const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
+
+    assert.doesNotThrow(() => decoder.output(frame));
+    assert.deepEqual(outputFrames, [frame]);
+    assert.equal(typeof decoder.error, "function");
+  });
+
+  test("reads private-field VideoDecoder error getters with the original init receiver", () => {
+    const page = createPage();
+    const outputFrames = [];
+    const errorCallback = () => {};
+    class FakeVideoDecoder {
+      constructor(init) {
+        this.output = init.output;
+        this.error = init.error;
+      }
+    }
+    class PrivateInit {
+      #error;
+      constructor() {
+        this.output = (frame) => outputFrames.push(frame);
+        this.#error = errorCallback;
+      }
+      get error() { return this.#error; }
+    }
+    page.VideoDecoder = FakeVideoDecoder;
+    page.VideoFrame = class FakeVideoFrame {
+      constructor({ codedWidth, codedHeight }) {
+        this.codedWidth = codedWidth;
+        this.codedHeight = codedHeight;
+      }
+      close() {}
+    };
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, []);
+
+    const init = new PrivateInit();
+    const decoder = new page.VideoDecoder(init);
+    const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
+
+    assert.doesNotThrow(() => decoder.output(frame));
+    assert.deepEqual(outputFrames, [frame]);
+    assert.equal(decoder.error, errorCallback);
+  });
+
+  test("keeps a second WebCodecs canvas across snapshots until it reaches three distinct frames", async () => {
+    const page = createPage();
+    const reports = [];
+    class FakeVideoDecoder {
+      constructor(init) {
+        this.output = init.output;
+        this.error = init.error;
+      }
+    }
+    class FakeVideoFrame {
+      constructor({ codedWidth, codedHeight }) {
+        this.codedWidth = codedWidth;
+        this.codedHeight = codedHeight;
+      }
+      close() {}
+    }
+    class FakeCanvasRenderingContext2D {
+      constructor(canvas) {
+        this.canvas = canvas;
+      }
+      drawImage() {}
+    }
+    page.VideoDecoder = FakeVideoDecoder;
+    page.VideoFrame = FakeVideoFrame;
+    page.CanvasRenderingContext2D = FakeCanvasRenderingContext2D;
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, reports);
+
+    const primaryCanvas = {
+      width: 640,
+      height: 360,
+      isConnected: true,
+      getBoundingClientRect() { return { width: 640, height: 360 }; },
+    };
+    const secondaryCanvas = {
+      width: 640,
+      height: 360,
+      isConnected: true,
+      getBoundingClientRect() { return { width: 640, height: 360 }; },
+    };
+    const primaryContext = new page.CanvasRenderingContext2D(primaryCanvas);
+    const secondaryContext = new page.CanvasRenderingContext2D(secondaryCanvas);
+    const decoder = new page.VideoDecoder({ output() {}, error() {} });
+    const drawFrame = (context) => {
+      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
+      decoder.output(frame);
+      context.drawImage(frame, 0, 0);
+    };
+
+    drawFrame(secondaryContext);
+    drawFrame(primaryContext);
+    drawFrame(primaryContext);
+    drawFrame(primaryContext);
+    await waitForReport(reports, (report) =>
+      report.videos.some((video) => video.webCodecsCanvas === true)
+    );
+
+    drawFrame(secondaryContext);
+    drawFrame(primaryContext);
+    // Force a snapshot while the secondary canvas is still below the report threshold.
+    const intermediateSnapshot = waitForReport(reports);
+    await bridgeRequestSnapshot();
+    await intermediateSnapshot;
+
+    drawFrame(secondaryContext);
+    drawFrame(primaryContext);
+    const report = await waitForReport(reports, (next) =>
+      next.videos.filter((video) => video.webCodecsCanvas === true).length === 2
+    );
+
+    assert.equal(
+      report.videos.filter((video) => video.webCodecsCanvas === true).length,
+      2,
+      "snapshots from the active canvas must not reset the second canvas draw count",
+    );
+  });
+
   test("identifies MediaSource object URLs but leaves ordinary Blob URLs unclassified", async () => {
     const page = createPage();
     const reports = [];
