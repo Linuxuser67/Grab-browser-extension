@@ -207,7 +207,6 @@ function makeChrome(shared) {
       onClicked: capture("menus.onClicked"),
     },
     runtime: {
-      id: "grab-test-extension",
       onInstalled: capture("runtime.onInstalled"),
       onMessage: capture("runtime.onMessage"),
       onConnect: capture("runtime.onConnect"),
@@ -6269,6 +6268,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     const secret = "1a".repeat(32);
     const manifestUrl = "https://video.twimg.com/clip/master.m3u8?tag=29&v=cfc";
     const chrome = makeChrome({ localSettings: { pairingCode: secret } });
+  chrome.runtime.id = "grab-test-extension";
     loadBackground(chrome);
     const originalFetch = globalThis.fetch;
     const directGets = [];
@@ -11532,6 +11532,7 @@ test("capture port assembles ordered chunks and posts one paired, hash-signed re
 
 test("capture port rejects out-of-order chunks without uploading", async () => {
   const chrome = makeChrome({ localSettings: { pairingCode: "5b".repeat(32) } });
+  chrome.runtime.id = "grab-test-extension";
   let capturePosts = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (value) => {
