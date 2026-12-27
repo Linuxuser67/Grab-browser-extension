@@ -6046,6 +6046,21 @@ describe("context menu: one flat submenu, one click to Grab", () => {
   const sent = (chrome) =>
     chrome._calls.filter(([n]) => n === "handoff").map(([, url]) => url);
 
+  test("shows a disabled diagnostic row for a MediaStream without a download URL", async () => {
+    const { chrome, items } = await build({
+      manifestUrl: null,
+      videos: [{ src: null, blob: false, mediaStream: true, title: "Live player" }],
+      title: "Live player",
+    });
+    const rows = rowsOf(items);
+
+    assert.deepEqual(rows.map((row) => row.title), [
+      "MediaStream video detected — no downloadable URL",
+    ]);
+    assert.equal(rows[0].enabled, false);
+    assert.deepEqual(sent(chrome), [], "the status row never initiates a handoff");
+  });
+
   test("every row sits directly under the single submenu", async () => {
     const { items } = await build({
       manifestUrl: "https://cdn.example.com/hls/master.m3u8",
