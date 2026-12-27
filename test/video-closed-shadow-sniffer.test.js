@@ -1537,6 +1537,7 @@ describe("closed Shadow DOM observer", () => {
 
     drawFrame(secondaryContext);
     drawFrame(primaryContext);
+    // Force a snapshot while the secondary canvas is still below the report threshold.
     const intermediateSnapshot = waitForReport(reports);
     await bridgeRequestSnapshot();
     await intermediateSnapshot;
