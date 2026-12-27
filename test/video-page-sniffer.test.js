@@ -809,14 +809,12 @@ describe("page response observation", () => {
     );
   });
 
-  test("sniffs XHR GET manifests but ignores POST", async () => {
+  test("sniffs XHR GET and POST manifest responses", async () => {
     class FakeXhr {
       constructor() {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "";
-        this.responseText = "#EXTM3U\n#EXT-X-TARGETDURATION:6";
-        this.responseURL = "https://cdn.example.com/api/opaque";
       }
       addEventListener(type, listener) {
         const entries = this.listeners.get(type) || [];
@@ -824,11 +822,23 @@ describe("page response observation", () => {
         this.listeners.set(type, entries);
       }
       getResponseHeader(name) {
-        return name.toLowerCase() === "content-type" ? "application/xml" : null;
+        if (name.toLowerCase() === "content-type") {
+          return this.method === "POST" ? "application/json" : "application/xml";
+        }
+        return null;
       }
-      open(method, url) { this.method = method; this.url = url; }
+      open(method, url) {
+        this.method = method;
+        this.url = url;
+        this.responseURL = url;
+        this.responseText = method === "POST"
+          ? JSON.stringify({ dash_manifest_url: "https://cdn.example.com/post/stream?format=mpd" })
+          : "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
+      }
       send() {
-        for (const listener of this.listeners.get("load") || []) listener.call(this, { isTrusted: true });
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: this.responseText.length });
+        }
       }
     }
     const page = createPage();
@@ -846,13 +856,17 @@ describe("page response observation", () => {
     get.open("GET", "https://cdn.example.com/api/opaque");
     get.send();
     const post = new page.XMLHttpRequest();
-    post.open("POST", "https://cdn.example.com/api/submit");
+    post.open("POST", "https://player.example/graphql");
     post.send();
     await flushTasks();
 
-    assert.equal(candidates.length, 1);
-    assert.equal(candidates[0].kind, "hls");
-    assert.equal(candidates[0].url, "https://cdn.example.com/api/opaque");
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/api/opaque", kind: "hls" },
+        { url: "https://cdn.example.com/post/stream?format=mpd", kind: "dash" },
+      ],
+    );
   });
 });
 
@@ -1017,6 +1031,49 @@ describe("JSON API manifest URL discovery", () => {
         { url: "https://player.example/playback/live/master", kind: "hls" },
         { url: "https://cdn.example.com/playback/stream?format=mpd&sig=opaque", kind: "dash" },
       ],
+    );
+  });
+
+  test("discovers manifest URLs in POST Fetch responses without inspecting the request body", async () => {
+    const body = JSON.stringify({
+      playback: {
+        hls_manifest_url: "https://cdn.example.com/post/master",
+        dash_manifest_url: "https://cdn.example.com/post/stream?format=mpd",
+      },
+    });
+    const page = createPage(async (_url, options) => {
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, JSON.stringify({ operationName: "Playback", token: "request-only-secret" }));
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    const response = await page.fetch("https://player.example/graphql", {
+      method: "POST",
+      body: JSON.stringify({ operationName: "Playback", token: "request-only-secret" }),
+    });
+    assert.equal(await response.text(), body, "the original response remains readable");
+    await flushTasks();
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/post/master", kind: "hls" },
+        { url: "https://cdn.example.com/post/stream?format=mpd", kind: "dash" },
+      ],
+    );
+    assert.ok(
+      candidates.every((candidate) => !JSON.stringify(candidate).includes("request-only-secret")),
+      "request-body values are never inspected or forwarded",
     );
   });
 
