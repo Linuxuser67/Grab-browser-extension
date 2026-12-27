@@ -1521,6 +1521,16 @@ function hasMediaStreamVideo(finds) {
   }
   return false;
 }
+/// True when a player is backed by MediaSource but no manifest URL is known.
+function hasMediaSourceVideo(finds) {
+  if (!finds || !(finds.frames instanceof Map)) return false;
+  for (const videos of finds.frames.values()) {
+    if (Array.isArray(videos) && videos.some((video) => video && video.mediaSource === true)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 async function doRefreshVideoMenu(tabId) {
   await restoreVideoFinds(tabId);
@@ -1552,6 +1562,8 @@ async function doRefreshVideoMenu(tabId) {
   const finds = videoFinds.get(tabId);
   const mediaStreamDetected =
     tabId === videoUi.activeTabId && hasMediaStreamVideo(finds);
+  const mediaSourceDetected =
+    tabId === videoUi.activeTabId && hasMediaSourceVideo(finds);
   const heights = new Map(
     domVideosFor(tabId)
       .filter((v) => v && v.src && v.height > 0)
@@ -1610,7 +1622,7 @@ async function doRefreshVideoMenu(tabId) {
   const menuRows = entries.flatMap((entry) =>
     entry.rows.map((row) => ({ url: row.url, frameId: entry.frameId })),
   );
-  const menuTabId = entries.length > 0 || mediaStreamDetected ? tabId : null;
+  const menuTabId = entries.length > 0 || mediaStreamDetected || mediaSourceDetected ? tabId : null;
   const menuUrls = menuRows.map((row) => row.url);
   const menuFrames = menuRows.map((row) => row.frameId);
   // The context-menu opt-out scopes to the submenu only: detection and
@@ -1634,6 +1646,7 @@ async function doRefreshVideoMenu(tabId) {
     names,
     entries.map((entry) => entry.rows.map((row) => row.quality)),
     mediaStreamDetected,
+    mediaSourceDetected,
   ]);
   if (lastMenuSignatureTabId === tabId && lastMenuSignature === signature) {
     const currentUrls = videoUi.menuUrls;
@@ -1657,7 +1670,7 @@ async function doRefreshVideoMenu(tabId) {
   videoUi.menuTabId = menuTabId;
   videoUi.menuUrls = menuUrls;
   videoUi.menuFrames = menuFrames;
-  if (entries.length === 0 && !mediaStreamDetected) {
+  if (entries.length === 0 && !mediaStreamDetected && !mediaSourceDetected) {
     lastMenuSignatureTabId = tabId;
     lastMenuSignature = signature;
     persistMenuSnapshot(menuTabId, [], []);
@@ -1707,6 +1720,15 @@ async function doRefreshVideoMenu(tabId) {
       id: "grabVideoStatus:media-stream",
       parentId: VIDEO_PARENT_ID,
       title: "MediaStream video detected — no downloadable URL",
+      contexts,
+      enabled: false,
+    });
+  }
+  if (mediaSourceDetected && entries.length === 0) {
+    safeMenuCreate({
+      id: "grabVideoStatus:media-source",
+      parentId: VIDEO_PARENT_ID,
+      title: "MediaSource video detected — no downloadable URL",
       contexts,
       enabled: false,
     });

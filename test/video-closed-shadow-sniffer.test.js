@@ -10,6 +10,8 @@ const {
 const {
   normalizeClosedShadowVideoReport,
   mergeClosedShadowVideoSnapshot,
+  normalizeMediaSourceUrls,
+  markMediaSourceVideos,
   emptyVideoSnapshotRetirement,
   normalizeClosedShadowVideoLifecycle,
 } = require("../content.js");
@@ -1245,6 +1247,113 @@ describe("closed Shadow DOM observer", () => {
       2,
       "open roots remain owned by the isolated DOM detector",
     );
+  });
+
+  test("bounds and validates MediaSource object URL identities before marking blob players", () => {
+    const validUrls = Array.from(
+      { length: 51 },
+      (_, index) => `blob:https://player.example/media-source-${index}`,
+    );
+    const urls = normalizeMediaSourceUrls(validUrls);
+    const invalidUrls = normalizeMediaSourceUrls([
+      "https://player.example/not-a-blob.m3u8",
+      "not-a-url",
+    ]);
+
+    assert.equal(urls.size, 50);
+    assert.equal(urls.has(validUrls[0]), true);
+    assert.equal(urls.has(validUrls[49]), true);
+    assert.equal(urls.has(validUrls[50]), false);
+    assert.equal(invalidUrls.size, 0);
+
+    const blobPlayers = [
+      { src: null, blob: true, blobUrl: validUrls[0] },
+      { src: null, blob: true, blobUrl: "blob:https://player.example/ordinary" },
+      { src: "https://cdn.example/video.mp4", blob: false },
+    ];
+    const marked = markMediaSourceVideos(blobPlayers, urls);
+    assert.equal(marked[0].mediaSource, true);
+    assert.equal(marked[1].mediaSource, undefined);
+    assert.equal(marked[2].mediaSource, undefined);
+    assert.equal(marked[1], blobPlayers[1], "unmatched players are left unchanged");
+  });
+
+  test("retires a source-less MediaSource identity without treating it as a URL", () => {
+    assert.deepEqual(
+      emptyVideoSnapshotRetirement(["media-source:42"], [], null),
+      { lifecycle: "reset", source: null },
+    );
+  });
+
+  test("identifies MediaSource object URLs but leaves ordinary Blob URLs unclassified", async () => {
+    const page = createPage();
+    const reports = [];
+    class FakeMediaSource {
+      addSourceBuffer() {}
+      endOfStream() {}
+    }
+    class FakeURL extends URL {
+      static createObjectURL(value) {
+        return value instanceof FakeMediaSource
+          ? "blob:https://player.example/media-source"
+          : "blob:https://player.example/ordinary-blob";
+      }
+      static revokeObjectURL() {}
+    }
+    page.URL = FakeURL;
+    page.MediaSource = FakeMediaSource;
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const mediaSourceUrl = page.URL.createObjectURL(new page.MediaSource());
+    const ordinaryBlobUrl = page.URL.createObjectURL({});
+    connectClosedShadowReportBridge(page, reports);
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const mediaSourceVideo = makeVideo(mediaSourceUrl);
+    const ordinaryBlobVideo = makeVideo(ordinaryBlobUrl);
+    root.videos.push(mediaSourceVideo, ordinaryBlobVideo);
+    root.dispatch("playing", mediaSourceVideo);
+    root.dispatch("playing", ordinaryBlobVideo);
+    const report = await waitForReport(reports, (next) => next.videos.length === 2);
+
+    const mediaSourceEntry = report.videos.find((video) => video.blobUrl === mediaSourceUrl);
+    const ordinaryBlobEntry = report.videos.find((video) => video.blobUrl === ordinaryBlobUrl);
+    assert.equal(mediaSourceEntry.mediaSource, true);
+    assert.equal(ordinaryBlobEntry.mediaSource, undefined);
+  });
+
+  test("reports and retires closed-root MediaSource srcObject players", async () => {
+    const page = createPage();
+    const reports = [];
+    class FakeMediaSource {
+      addSourceBuffer() {}
+      endOfStream() {}
+    }
+    page.MediaSource = FakeMediaSource;
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, reports);
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("", {
+      currentSrc: "",
+      src: "",
+      srcObject: new FakeMediaSource(),
+    });
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    const report = await waitForReport(reports, (next) => next.videos.length === 1);
+
+    assert.equal(report.videos[0].mediaSource, true);
+    assert.equal(report.videos[0].src, null);
+    assert.equal(report.videos[0].blob, false);
+
+    video.paused = true;
+    root.dispatch("pause", video);
+    const retired = await waitForReport(reports, (next) =>
+      next.videos.length === 0 && next.lifecycle === "reset"
+    );
+    assert.deepEqual(retired.videos, []);
+    assert.equal(retired.lifecycleSource, undefined, "synthetic MSE identities never cross as URLs");
   });
 
   test("reports closed-root MediaStream videos without inventing a media URL", async () => {

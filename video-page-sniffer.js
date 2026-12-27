@@ -585,6 +585,13 @@
       }
       return false;
     }
+    function isMediaSourceVideo(video) {
+      try {
+        return isMediaSourceObject(video && video.srcObject);
+      } catch {
+        return false;
+      }
+    }
     let nativeShadowRootModeGetter = null;
     try {
       const shadowRootPrototype = target.ShadowRoot && target.ShadowRoot.prototype;
@@ -646,6 +653,73 @@
     let active = true;
     let nextId = CLOSED_SHADOW_ID_MIN;
     let reportTimer = null;
+    const MAX_MEDIA_SOURCE_URLS = 50;
+    const mediaSourceObjectUrls = new Set();
+    const mediaSourceUrlConstructor = target.URL || nativeUrl;
+    const nativeCreateObjectURL =
+      mediaSourceUrlConstructor && mediaSourceUrlConstructor.createObjectURL;
+    let wrappedCreateObjectURL = null;
+
+    function isMediaSourceObject(value) {
+      try {
+        // Use the MediaSource API shape instead of instanceof so objects
+        // created in another frame/realm are recognized as well.
+        return Boolean(
+          value &&
+          typeof value.addSourceBuffer === "function" &&
+          typeof value.endOfStream === "function"
+        );
+      } catch {
+        return false;
+      }
+    }
+
+    function installMediaSourceUrlHook() {
+      if (
+        wrappedCreateObjectURL ||
+        typeof nativeCreateObjectURL !== "function" ||
+        mediaSourceUrlConstructor.createObjectURL !== nativeCreateObjectURL
+      ) return;
+      try {
+        const wrapper = function (object, ...args) {
+          const url = nativeReflectApply(nativeCreateObjectURL, this, [object, ...args]);
+          if (
+            active &&
+            isMediaSourceObject(object) &&
+            typeof url === "string" &&
+            url.startsWith("blob:") &&
+            fitsReportUrl(url)
+          ) {
+            mediaSourceObjectUrls.add(url);
+            while (mediaSourceObjectUrls.size > MAX_MEDIA_SOURCE_URLS) {
+              mediaSourceObjectUrls.delete(mediaSourceObjectUrls.values().next().value);
+            }
+            scheduleReport();
+          }
+          return url;
+        };
+        mediaSourceUrlConstructor.createObjectURL = wrapper;
+        if (mediaSourceUrlConstructor.createObjectURL === wrapper) {
+          wrappedCreateObjectURL = wrapper;
+        }
+      } catch {
+        // MediaSource identity is supplemental; do not break object URL creation.
+      }
+    }
+
+    function restoreMediaSourceUrlHook() {
+      if (
+        wrappedCreateObjectURL &&
+        mediaSourceUrlConstructor.createObjectURL === wrappedCreateObjectURL
+      ) {
+        try {
+          mediaSourceUrlConstructor.createObjectURL = nativeCreateObjectURL;
+        } catch {
+          // Do not overwrite a page-owned replacement.
+        }
+      }
+      wrappedCreateObjectURL = null;
+    }
     let documentObserver = null;
     let closedShadowPort = null;
     // A promoted port proves itself alive by carrying one message. Until
@@ -673,6 +747,7 @@
 
     function sourceFor(video) {
       if (isMediaStreamVideo(video)) return { src: null, blobUrl: null, mediaStream: true };
+      if (isMediaSourceVideo(video)) return { src: null, blobUrl: null, mediaSource: true };
       const candidates = [];
       if (typeof video.currentSrc === "string" && video.currentSrc) candidates.push(video.currentSrc);
       if (typeof video.src === "string" && video.src) candidates.push(video.src);
@@ -708,7 +783,8 @@
         value.startsWith("blob:") &&
         fitsReportUrl(value)
       ) || null;
-      return { src, blobUrl, mediaStream: false };
+      const mediaSource = Boolean(blobUrl && mediaSourceObjectUrls.has(blobUrl));
+      return { src, blobUrl, mediaStream: false, mediaSource };
     }
 
     function hasVisibleSize(video) {
@@ -829,8 +905,8 @@
           if (!video || video.tagName !== "VIDEO" || video.paused || video.ended) continue;
           if (!hasVisibleSize(video)) continue;
 
-          const { src, blobUrl, mediaStream } = sourceFor(video);
-          if (!src && !blobUrl && !mediaStream) continue;
+          const { src, blobUrl, mediaStream, mediaSource } = sourceFor(video);
+          if (!src && !blobUrl && !mediaStream && !mediaSource) continue;
           if (src || blobUrl) lastSources.set(video, src || blobUrl);
 
           let elementId = elementIds.get(video);
@@ -849,6 +925,7 @@
             loadStartedAt: loadStartedAt.get(video),
           };
           if (mediaStream) entry.mediaStream = true;
+          if (mediaSource) entry.mediaSource = true;
           if (blobUrl) entry.blobUrl = blobUrl;
           if (Number.isFinite(video.videoHeight) && video.videoHeight > 0) {
             entry.height = video.videoHeight;
@@ -860,28 +937,38 @@
       }
 
       const currentSources = new nativeSet(
-        videos.map((video) => video.src || video.blobUrl)
-          .filter((source) => typeof source === "string" && source.length > 0),
+        videos.map((video) => {
+          const source = video.src || video.blobUrl;
+          if (typeof source === "string" && source.length > 0) return source;
+          if (!Number.isSafeInteger(video.elementId)) return null;
+          if (video.mediaStream === true) return `media-stream:${video.elementId}`;
+          if (video.mediaSource === true) return `media-source:${video.elementId}`;
+          return null;
+        }).filter((source) => typeof source === "string" && source.length > 0),
       );
       if (pendingLifecycle === null) {
         const removedSources = [...lastReportedSources]
           .filter((source) => !currentSources.has(source));
         if (removedSources.length > 0) {
-          noteLifecycle(
-            "reset",
-            removedSources.length === 1 ? removedSources[0] : null,
-            Date.now(),
-          );
+          const soleRemovedSource = removedSources.length === 1 ? removedSources[0] : null;
+          const lifecycleSource = soleRemovedSource &&
+            !soleRemovedSource.startsWith("media-stream:") &&
+            !soleRemovedSource.startsWith("media-source:")
+            ? soleRemovedSource
+            : null;
+          noteLifecycle("reset", lifecycleSource, Date.now());
         }
       }
 
       if (!closedShadowPort) return;
-      const snapshot = nativeJsonStringify(videos);
+      const mediaSourceUrls = [...mediaSourceObjectUrls];
+      const snapshot = nativeJsonStringify([videos, mediaSourceUrls]);
       if (!force && snapshot === lastSnapshot && pendingLifecycle === null) return;
       const message = {
         channel: CHANNEL,
         type: "closed-shadow-videos",
         videos,
+        mediaSourceUrls,
       };
       if (pendingLifecycle) {
         message.lifecycle = pendingLifecycle;
@@ -1105,11 +1192,13 @@
       documentObserver = null;
       for (const [root, record] of roots) disconnectRoot(root, record);
       restoreHook();
+      restoreMediaSourceUrlHook();
     }
 
     function start() {
       setClosedShadowReady(true);
       installHook();
+      installMediaSourceUrlHook();
       if (roots.size > 0) observeDocument();
       for (const [root, record] of roots) connectRoot(root, record);
       reportSnapshot(true);
