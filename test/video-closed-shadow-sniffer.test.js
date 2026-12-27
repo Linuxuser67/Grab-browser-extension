@@ -1298,6 +1298,13 @@ describe("closed Shadow DOM observer", () => {
         this.output = init.output;
       }
     }
+    class FakeVideoFrame {
+      constructor({ codedWidth, codedHeight }) {
+        this.codedWidth = codedWidth;
+        this.codedHeight = codedHeight;
+      }
+      close() {}
+    }
     class FakeCanvasRenderingContext2D {
       constructor(canvas) {
         this.canvas = canvas;
@@ -1305,6 +1312,7 @@ describe("closed Shadow DOM observer", () => {
       drawImage() {}
     }
     page.VideoDecoder = FakeVideoDecoder;
+    page.VideoFrame = FakeVideoFrame;
     page.CanvasRenderingContext2D = FakeCanvasRenderingContext2D;
 
     assert.equal(installClosedShadowVideoSniffer(page), true);
@@ -1321,7 +1329,7 @@ describe("closed Shadow DOM observer", () => {
       output(frame) { outputs.push(frame); },
     });
     for (let index = 0; index < 3; index += 1) {
-      const frame = { codedWidth: 640, codedHeight: 360, close() {} };
+      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
       decoder.output(frame);
       smallVisibleContext.drawImage(frame, 0, 0);
     }
@@ -1347,7 +1355,7 @@ describe("closed Shadow DOM observer", () => {
       "ordinary canvas drawing is not sufficient evidence of WebCodecs playback",
     );
 
-    const nonVideoFrame = { timestamp: 1 };
+    const nonVideoFrame = { codedWidth: 640, codedHeight: 360, timestamp: 1 };
     decoder.output(nonVideoFrame);
     context.drawImage(nonVideoFrame, 0, 0);
     await new Promise((resolve) => setTimeout(resolve, 75));
@@ -1357,7 +1365,7 @@ describe("closed Shadow DOM observer", () => {
       "decoder output without coded video dimensions is ignored",
     );
 
-    const repeatedFrame = { codedWidth: 640, codedHeight: 360, close() {} };
+    const repeatedFrame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
     decoder.output(repeatedFrame);
     for (let index = 0; index < 3; index += 1) context.drawImage(repeatedFrame, 0, 0);
     await new Promise((resolve) => setTimeout(resolve, 75));
@@ -1368,7 +1376,7 @@ describe("closed Shadow DOM observer", () => {
     );
 
     for (let index = 0; index < 3; index += 1) {
-      const frame = { codedWidth: 640, codedHeight: 360, close() {} };
+      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
       decoder.output(frame);
       context.drawImage(frame, 0, 0);
     }
