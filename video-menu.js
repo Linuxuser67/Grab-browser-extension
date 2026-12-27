@@ -1511,6 +1511,17 @@ async function declaredManifestHeight(url, identityKey, tabOrigin, inspect = ins
   return height;
 }
 
+/// True when the active tab has a player backed by MediaStream but no file URL.
+function hasMediaStreamVideo(finds) {
+  if (!finds || !(finds.frames instanceof Map)) return false;
+  for (const videos of finds.frames.values()) {
+    if (Array.isArray(videos) && videos.some((video) => video && video.mediaStream === true)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function doRefreshVideoMenu(tabId) {
   await restoreVideoFinds(tabId);
   // Re-read after the awaits above: a refresh queued before the user
@@ -1539,6 +1550,8 @@ async function doRefreshVideoMenu(tabId) {
   // One entry per video/stream; its rows go straight into the one submenu
   // (see "Menu rows").
   const finds = videoFinds.get(tabId);
+  const mediaStreamDetected =
+    tabId === videoUi.activeTabId && hasMediaStreamVideo(finds);
   const heights = new Map(
     domVideosFor(tabId)
       .filter((v) => v && v.src && v.height > 0)
@@ -1597,7 +1610,7 @@ async function doRefreshVideoMenu(tabId) {
   const menuRows = entries.flatMap((entry) =>
     entry.rows.map((row) => ({ url: row.url, frameId: entry.frameId })),
   );
-  const menuTabId = entries.length > 0 ? tabId : null;
+  const menuTabId = entries.length > 0 || mediaStreamDetected ? tabId : null;
   const menuUrls = menuRows.map((row) => row.url);
   const menuFrames = menuRows.map((row) => row.frameId);
   // The context-menu opt-out scopes to the submenu only: detection and
@@ -1620,6 +1633,7 @@ async function doRefreshVideoMenu(tabId) {
     tabId,
     names,
     entries.map((entry) => entry.rows.map((row) => row.quality)),
+    mediaStreamDetected,
   ]);
   if (lastMenuSignatureTabId === tabId && lastMenuSignature === signature) {
     const currentUrls = videoUi.menuUrls;
@@ -1643,7 +1657,7 @@ async function doRefreshVideoMenu(tabId) {
   videoUi.menuTabId = menuTabId;
   videoUi.menuUrls = menuUrls;
   videoUi.menuFrames = menuFrames;
-  if (entries.length === 0) {
+  if (entries.length === 0 && !mediaStreamDetected) {
     lastMenuSignatureTabId = tabId;
     lastMenuSignature = signature;
     persistMenuSnapshot(menuTabId, [], []);
@@ -1678,9 +1692,32 @@ async function doRefreshVideoMenu(tabId) {
       });
     }
   });
+  if (mediaStreamDetected) {
+    if (entries.length > 0) {
+      safeMenuCreate({
+        id: "grabVideoStatus:separator",
+        parentId: VIDEO_PARENT_ID,
+        type: "separator",
+        contexts,
+      });
+    }
+    // This is a diagnostic only: the status ID is outside VIDEO_ITEM_PREFIX,
+    // and the disabled item cannot be mistaken for a downloadable URL.
+    safeMenuCreate({
+      id: "grabVideoStatus:media-stream",
+      parentId: VIDEO_PARENT_ID,
+      title: "MediaStream video detected — no downloadable URL",
+      contexts,
+      enabled: false,
+    });
+  }
   // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
   // suspends the worker; a click after a restart must still resolve.
   persistMenuSnapshot(videoUi.menuTabId, videoUi.menuUrls, videoUi.menuFrames);
+  if (entries.length === 0) {
+    clearUnwarnedVideoMenuBadge(tabId);
+    return;
+  }
   // A warned tab keeps its "!" badge: the count must not overwrite it.
   const badged = isTabWarned(tabId)
     ? null
