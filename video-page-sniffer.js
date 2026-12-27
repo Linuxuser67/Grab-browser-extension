@@ -12,6 +12,7 @@
   const nativeString = String;
   const nativeNumberIsFinite = Number.isFinite;
   const nativeMathMin = Math.min;
+  const nativeMathMax = Math.max;
   const nativeUint8Array = Uint8Array;
   const nativeUrl = URL;
   const nativeTextDecoder = TextDecoder;
@@ -336,6 +337,7 @@
     let activeJsonBodyReads = 0;
     let activeDisguisedBodyReads = 0;
     let activeXhrBlobReads = 0;
+    let activeXhrDisguisedBlobReads = 0;
     const activeReaders = new Set();
     const pending = [];
     const seen = new Map();
@@ -462,7 +464,7 @@
         }
         reader = clone.body.getReader();
         activeReaders.add(reader);
-        const prefix = new nativeUint8Array(limit);
+        let prefix = new nativeUint8Array(nativeMathMin(limit, MAX_PREFIX_BYTES));
         let length = 0;
         let complete = false;
         let overflowed = false;
@@ -482,6 +484,16 @@
             break;
           }
           if (!result.value) break;
+          const requiredCapacity = length + result.value.byteLength;
+          if (requiredCapacity > prefix.byteLength) {
+            const capacity = nativeMathMin(
+              limit,
+              nativeMathMax(prefix.byteLength * 2, requiredCapacity),
+            );
+            const grownPrefix = new nativeUint8Array(capacity);
+            grownPrefix.set(prefix.subarray(0, length));
+            prefix = grownPrefix;
+          }
           const count = nativeMathMin(result.value.byteLength, limit - length);
           prefix.set(result.value.subarray(0, count), length);
           length += count;
@@ -654,16 +666,23 @@
                 if (this.responseType === "blob") {
                   const blob = this.response;
                   const blobSize = blob && blob.size;
+                  const isDisguisedResponse = DISGUISE_CONTENT_TYPES.has(
+                    normalizedContentType(contentType),
+                  );
+                  const activeBlobReads = isDisguisedResponse
+                    ? activeXhrDisguisedBlobReads
+                    : activeXhrBlobReads;
                   if (
                     !nativeNumberIsFinite(blobSize) ||
                     blobSize < 0 ||
                     blobSize > MAX_XHR_INSPECTION_BYTES ||
-                    activeXhrBlobReads >= MAX_CONCURRENT_BODY_READS
+                    activeBlobReads >= MAX_CONCURRENT_BODY_READS
                   ) return;
                   const prefixBlob = blob.slice(0, limit);
                   if (!prefixBlob || typeof prefixBlob.text !== "function") return;
                   const textPromise = Promise.resolve(prefixBlob.text());
-                  activeXhrBlobReads += 1;
+                  if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
+                  else activeXhrBlobReads += 1;
                   textPromise
                     .then((text) => {
                       if (typeof text === "string") {
@@ -671,7 +690,10 @@
                       }
                     })
                     .catch(() => {})
-                    .finally(() => { activeXhrBlobReads -= 1; });
+                    .finally(() => {
+                      if (isDisguisedResponse) activeXhrDisguisedBlobReads -= 1;
+                      else activeXhrBlobReads -= 1;
+                    });
                   return;
                 }
                 let responseText;
