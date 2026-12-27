@@ -262,21 +262,55 @@ describe("page response observation", () => {
         url: "https://cdn.example.com/video/master.m3u8",
         body: "#EXTM3U",
         kind: "hls",
+        transport: "xhr",
       },
       {
         url: "https://cdn.example.com/video/manifest.mpd",
         body: '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>',
         kind: "dash",
+        transport: "fetch",
       },
     ];
     const detected = [];
 
     for (const fixture of fixtures) {
-      const response = new Response(fixture.body, {
-        status: 200,
-        headers: { "content-type": "text/plain" },
-      });
-      const page = createPage(async () => response);
+      let page = createPage();
+      if (fixture.transport === "xhr") {
+        class FakeXhr {
+          constructor() {
+            this.listeners = new Map();
+            this.status = 200;
+            this.responseType = "";
+            this.responseText = fixture.body;
+            this.responseURL = fixture.url;
+          }
+          addEventListener(type, listener) {
+            const entries = this.listeners.get(type) || [];
+            entries.push(listener);
+            this.listeners.set(type, entries);
+          }
+          getResponseHeader(name) {
+            return name.toLowerCase() === "content-type" ? "text/plain" : null;
+          }
+          open(method, url) { this.method = method; this.url = url; }
+          send() {
+            for (const listener of this.listeners.get("load") || []) {
+              listener.call(this, {
+                loaded: this.responseText.length,
+                isTrusted: true,
+              });
+            }
+          }
+        }
+        page.XMLHttpRequest = FakeXhr;
+      } else {
+        const response = new Response(fixture.body, {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        });
+        page = createPage(async () => response);
+      }
+
       page.addEventListener("message", (event) => {
         if (event.source === page && event.data && event.data.type === "candidate") {
           detected.push({ url: event.data.url, kind: event.data.kind });
@@ -285,7 +319,13 @@ describe("page response observation", () => {
 
       installPageSniffer(page);
       page.postMessage({ channel: CHANNEL, type: "ready" });
-      await page.fetch(fixture.url);
+      if (fixture.transport === "xhr") {
+        const xhr = new page.XMLHttpRequest();
+        xhr.open("GET", fixture.url);
+        xhr.send();
+      } else {
+        await page.fetch(fixture.url);
+      }
       await flushTasks();
     }
 
@@ -295,6 +335,7 @@ describe("page response observation", () => {
       "a verified manifest response must remain a candidate even when its URL has a standard manifest suffix",
     );
   });
+
 
   test("fetch prefix sniffing keeps using intrinsics captured at install", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
