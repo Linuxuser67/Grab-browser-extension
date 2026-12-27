@@ -87,27 +87,7 @@
     const contentType = normalizedContentType(value);
     return contentType === "application/json" ||
       contentType === "text/json" ||
-      /^application\/[a-z0-9!#  function genericContentType(value) {
-    const contentType = nativeString(value || "")
-      .toLowerCase()
-      .split(";")[0]
-      .trim();
-    return GENERIC_CONTENT_TYPES.has(contentType);
-  }
-
-  function jsonContentType(value) {
-    const contentType = nativeString(value || "")
-      .toLowerCase()
-      .split(";")[0]
-      .trim();
-    return contentType === "application/json" ||
-      contentType === "text/json" ||
       /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(contentType);
-  }
-
-  function inspectableContentType(value) {
-    return genericContentType(value) || jsonContentType(value);
-  }^_.+-]+\+json$/.test(contentType);
   }
 
   function streamingManifestContentType(value) {
