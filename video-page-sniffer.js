@@ -205,16 +205,16 @@
       normalizedContentType(contentType).startsWith("multipart/")
     ) return "manifest";
     if (isBinaryContentType(contentType)) {
+      // Known segment types are high-volume playback traffic even when their
+      // paths contain words such as "stream" or "chunklist".
+      if (isLikelyMediaSegmentUrl(url, target)) return null;
       if (isManifestLikeUrl(url, target)) return "binary";
-      if (
-        videoActive &&
-        !isLikelyMediaSegmentUrl(url, target) &&
-        !isLikelyStaticImageUrl(url, target)
-      ) return "binary";
+      if (videoActive && !isLikelyStaticImageUrl(url, target)) return "binary";
       return null;
     }
-    // Unknown MIME labels are not evidence that a response is binary. Read
-    // only a small signature prefix and let the manifest parser decide.
+    // Unknown MIME labels are not evidence that a response is binary, but
+    // still avoid known high-volume segment URLs.
+    if (isLikelyMediaSegmentUrl(url, target)) return null;
     return "manifest";
   }
 
@@ -442,6 +442,7 @@
     let activeBinaryBodyReads = 0;
     let lastBinaryReadAt = 0;
     let lastVideoActivityAt = 0;
+    let videoActivityListeners = [];
     let removeVideoActivityListeners = () => {};
     const activeReaders = new Set();
     const pending = [];
@@ -461,23 +462,26 @@
 
     function installVideoActivityListeners() {
       const document = target.document;
-      if (!document || typeof document.addEventListener !== "function") return;
+      if (
+        videoActivityListeners.length > 0 ||
+        !document ||
+        typeof document.addEventListener !== "function"
+      ) return;
       const events = ["loadstart", "play", "playing", "loadedmetadata"];
-      const listeners = [];
       for (const type of events) {
         const listener = noteVideoActivity;
         try {
           document.addEventListener(type, listener, true);
-          listeners.push([type, listener]);
+          videoActivityListeners.push([type, listener]);
         } catch {
           // Activity evidence is optional; detection must remain available without it.
         }
       }
       removeVideoActivityListeners = () => {
-        for (const [type, listener] of listeners) {
+        for (const [type, listener] of videoActivityListeners) {
           try { document.removeEventListener(type, listener, true); } catch {}
         }
-        listeners.length = 0;
+        videoActivityListeners.length = 0;
       };
     }
 
@@ -1032,12 +1036,18 @@
                     activeBlobReads >= MAX_CONCURRENT_BODY_READS ||
                     (isBinaryResponse && !reserveBinaryRead())
                   ) return;
-                  const prefixBlob = blob.slice(0, limit);
-                  if (!prefixBlob || typeof prefixBlob.text !== "function") {
+                  let textPromise;
+                  try {
+                    const prefixBlob = blob.slice(0, limit);
+                    if (!prefixBlob || typeof prefixBlob.text !== "function") {
+                      if (isBinaryResponse) releaseBinaryRead();
+                      return;
+                    }
+                    textPromise = Promise.resolve(prefixBlob.text());
+                  } catch {
                     if (isBinaryResponse) releaseBinaryRead();
                     return;
                   }
-                  const textPromise = Promise.resolve(prefixBlob.text());
                   if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
                   else activeXhrBlobReads += 1;
                   textPromise
