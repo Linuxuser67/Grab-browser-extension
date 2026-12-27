@@ -235,10 +235,32 @@ describe("page response observation", () => {
   });
 
   test("requires a manifest body signature even when the response MIME is a manifest type", async () => {
-    const url = "https://cdn.example.com/api/not-a-manifest";
+    const url = "https://cdn.example.com/api/not-a-manifest.m3u8";
     const response = new Response("<html><body>not a playlist</body></html>", {
       status: 200,
       headers: { "content-type": "application/vnd.apple.mpegurl" },
+    });
+    const page = createPage(async () => response);
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch(url);
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
+  });
+
+  test("does not promote an MPEG-TS segment response to a manifest candidate", async () => {
+    const url = "https://cdn.example.com/video/hls-480p-segment.ts";
+    const response = new Response(String.fromCharCode(0x47, 0x40, 0x00, 0x10) + "fragment", {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
     });
     const page = createPage(async () => response);
     const candidates = [];
