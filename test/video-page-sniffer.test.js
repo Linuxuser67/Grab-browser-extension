@@ -163,7 +163,7 @@ describe("page response observation", () => {
           this.listeners = new Map();
           this.status = 200;
           this.responseType = "";
-          this.responseText = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n";
+          this.responseText = "#EXTM3U";
           this.responseURL = url;
         }
         addEventListener(type, listener) {
@@ -210,7 +210,7 @@ describe("page response observation", () => {
   test("sniffs DASH fetch responses with the standard manifest MIME type", async () => {
     const url = "https://cdn.example.com/api/dash?token=opaque";
     const response = new Response(
-      '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"></MPD>',
+      '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"></MPD>',
       {
         status: 200,
         headers: { "content-type": "application/dash+xml; charset=utf-8" },
@@ -538,7 +538,7 @@ describe("page response observation", () => {
   });
 
   test("disable restores original fetch and XHR methods", () => {
-    const response = new Response("#EXTM3U\n", {
+    const response = new Response("#EXTM3U\\n", {
       status: 200,
       headers: { "content-type": "text/plain" },
     });
@@ -570,7 +570,7 @@ describe("page response observation", () => {
   });
 
   test("sniffs fetch requests passed a URL object when response.url is unavailable", async () => {
-    const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+    const response = new Response("#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n", {
       status: 200,
       headers: { "content-type": "application/octet-stream" },
     });
@@ -601,7 +601,7 @@ describe("page response observation", () => {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "";
-        this.responseText = "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+        this.responseText = "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
         this.responseURL = "";
       }
       addEventListener(type, listener) {
@@ -937,7 +937,7 @@ describe("page response observation", () => {
         this.responseURL = url;
         this.responseText = method === "POST"
           ? JSON.stringify({ dash_manifest_url: "https://cdn.example.com/post/stream?format=mpd" })
-          : "#EXTM3U\n#EXT-X-TARGETDURATION:6";
+          : "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
       }
       send() {
         for (const listener of this.listeners.get("load") || []) {
