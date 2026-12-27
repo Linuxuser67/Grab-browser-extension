@@ -1620,8 +1620,6 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     "text/javascript",
     "application/javascript",
     "application/x-javascript",
-    "image/jpeg",
-    "image/png",
     "video/x-mpegurl",
   ]) {
     test("finds a body-verified HLS manifest served as " + contentType, async () => {
@@ -1702,12 +1700,12 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     );
   });
 
-  test("finds a DASH manifest body served with an image MIME type", async () => {
-    const body = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
-    assert.deepEqual(
-      await candidatesFor(body, "image/png"),
-      ["https://player.example/api/opaque"],
-    );
+  test("does not inspect image MIME responses as manifests", async () => {
+    const dash = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
+    for (const contentType of ["image/jpeg", "image/png"]) {
+      assert.deepEqual(await candidatesFor(HLS, contentType), []);
+      assert.deepEqual(await candidatesFor(dash, contentType), []);
+    }
   });
 
   test("inspects XHR responseType blob manifest bodies", async () => {
@@ -1815,9 +1813,9 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     assert.equal(found.length, 4);
   });
 
-  test("manifest Blob XHR reads are not starved by disguised image reads", async () => {
-    let activeImageReads = 0;
-    const releaseImageReads = [];
+  test("manifest Blob XHR reads are not starved by disguised HTML reads", async () => {
+    let activeHtmlReads = 0;
+    const releaseHtmlReads = [];
     class BlobXhr {
       constructor(url, contentType, body) {
         this.listeners = new Map();
@@ -1830,11 +1828,11 @@ describe("manifests hidden by response MIME and JSON shape", () => {
           slice() {
             return {
               text() {
-                if (contentType === "image/png") {
-                  activeImageReads += 1;
+                if (contentType === "text/html") {
+                  activeHtmlReads += 1;
                   return new Promise((resolve) => {
-                    releaseImageReads.push(() => {
-                      activeImageReads -= 1;
+                    releaseHtmlReads.push(() => {
+                      activeHtmlReads -= 1;
                       resolve(body);
                     });
                   });
@@ -1876,14 +1874,14 @@ describe("manifests hidden by response MIME and JSON shape", () => {
 
     for (let index = 0; index < 4; index += 1) {
       const xhr = new page.XMLHttpRequest(
-        "https://player.example/api/image/" + index,
-        "image/png",
-        "ordinary image response",
+        "https://player.example/api/html/" + index,
+        "text/html",
+        "ordinary HTML response",
       );
       xhr.open("GET", xhr.responseURL);
       xhr.send();
     }
-    assert.equal(activeImageReads, 4, "four disguised response reads occupy their own pool");
+    assert.equal(activeHtmlReads, 4, "four HTML response reads occupy their own pool");
 
     const manifest = new page.XMLHttpRequest(
       "https://player.example/api/manifest",
@@ -1894,10 +1892,70 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     manifest.send();
     await flushTasks();
 
-    for (const release of releaseImageReads) release();
+    for (const release of releaseHtmlReads) release();
     await flushTasks();
     assert.deepEqual(found, ["https://player.example/api/manifest"]);
-    assert.equal(activeImageReads, 0);
+    assert.equal(activeHtmlReads, 0);
+  });
+
+  test("does not inspect image MIME XHR Blob responses as manifests", async () => {
+    let imageBlobReads = 0;
+    class ImageBlobXhr {
+      constructor(url, contentType) {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "blob";
+        this.responseURL = url;
+        this.contentType = contentType;
+        this.response = {
+          size: HLS.length,
+          slice() {
+            return {
+              text() {
+                imageBlobReads += 1;
+                return Promise.resolve(HLS);
+              },
+            };
+          },
+        };
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? this.contentType : null;
+      }
+      open() {}
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: this.response.size });
+        }
+      }
+    }
+
+    const page = createPage();
+    page.XMLHttpRequest = ImageBlobXhr;
+    const found = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    for (const contentType of ["image/jpeg", "image/png"]) {
+      const xhr = new page.XMLHttpRequest(
+        "https://player.example/api/image/" + contentType.slice(6),
+        contentType,
+      );
+      xhr.open("GET", xhr.responseURL);
+      xhr.send();
+    }
+    await flushTasks();
+
+    assert.equal(imageBlobReads, 0, "image response Blobs are never read by the video sniffer");
+    assert.deepEqual(found, []);
   });
 
   test("small JSON fetches do not allocate the full JSON inspection limit", async () => {

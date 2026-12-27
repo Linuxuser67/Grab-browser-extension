@@ -41,8 +41,6 @@
     "text/javascript",
     "application/javascript",
     "application/x-javascript",
-    "image/jpeg",
-    "image/png",
   ]);
   const nativeAtob = typeof globalThis.atob === "function"
     ? globalThis.atob.bind(globalThis)
