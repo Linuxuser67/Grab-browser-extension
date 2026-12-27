@@ -33,6 +33,211 @@ const videoUi = {
 
 const VIDEO_PARENT_ID = "grabVideos";
 const VIDEO_ITEM_PREFIX = "grabVideo:";
+const VIDEO_CAPTURE_PORT_NAME = "grab-video-capture";
+const VIDEO_CAPTURE_CHUNK_BYTES = 48 * 1024;
+const VIDEO_CAPTURE_CHUNK_BASE64_MAX = 64 * 1024;
+let activeVideoCapture = null;
+
+function captureBaseMimeType(raw) {
+  if (typeof raw !== "string" || raw.length > 127) return null;
+  const mimeType = raw.split(";")[0].trim().toLowerCase();
+  return mimeType === "video/webm" || mimeType === "video/mp4" ? mimeType : null;
+}
+
+function releaseVideoCapture(session) {
+  if (!session || session.released) return;
+  session.released = true;
+  session.parts = [];
+  if (activeVideoCapture === session) activeVideoCapture = null;
+}
+
+function rejectVideoCapture(session, reason) {
+  if (!session || session.released) return;
+  try {
+    session.port.postMessage({ type: "error", reason });
+  } catch {
+    // Disconnect cleanup below owns the partial recording.
+  }
+  releaseVideoCapture(session);
+  try {
+    session.port.disconnect();
+  } catch {
+    // A failed content script may already have disconnected.
+  }
+}
+
+async function uploadVideoCapture(session, message) {
+  if (session.uploading || session.released) return;
+  if (
+    !session.started ||
+    !Number.isSafeInteger(message.totalBytes) ||
+    message.totalBytes <= 0 ||
+    message.totalBytes !== session.totalBytes ||
+    !Number.isSafeInteger(message.chunkCount) ||
+    message.chunkCount !== session.nextIndex ||
+    captureBaseMimeType(message.mimeType) !== captureBaseMimeType(session.mimeType)
+  ) {
+    rejectVideoCapture(session, "invalid_recording");
+    return;
+  }
+
+  session.uploading = true;
+  let blob;
+  try {
+    blob = new Blob(session.parts, { type: session.mimeType });
+    session.parts = [];
+  } catch {
+    rejectVideoCapture(session, "recording_assembly_failed");
+    return;
+  }
+  let upload;
+  try {
+    upload = typeof uploadCapturedRecording === "function"
+      ? await uploadCapturedRecording(blob, session.mimeType)
+      : { ok: false, status: 0, reason: "capture_upload_unavailable" };
+  } catch {
+    upload = { ok: false, status: 0, reason: "capture_upload_failed" };
+  }
+  try {
+    session.port.postMessage({
+      type: "upload-result",
+      ok: upload.ok === true,
+      status: Number.isInteger(upload.status) ? upload.status : 0,
+      reason: typeof upload.reason === "string" ? upload.reason : "",
+    });
+  } catch {
+    // The recording was already handed to Grab; the tab may have navigated.
+  }
+  releaseVideoCapture(session);
+  try {
+    session.port.disconnect();
+  } catch {
+    // Upload result delivery does not depend on the port remaining open.
+  }
+}
+
+function decodeVideoCaptureChunk(raw) {
+  if (
+    typeof raw !== "string" ||
+    raw.length === 0 ||
+    raw.length > VIDEO_CAPTURE_CHUNK_BASE64_MAX ||
+    raw.length % 4 !== 0 ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(raw)
+  ) return null;
+  try {
+    const binary = atob(raw);
+    if (binary.length === 0 || binary.length > VIDEO_CAPTURE_CHUNK_BYTES) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function installVideoCapturePort(port) {
+  const sender = port && port.sender;
+  const senderTab = sender && sender.tab;
+  let senderUrl;
+  try {
+    senderUrl = new URL(sender && sender.url);
+  } catch {
+    port.disconnect();
+    return;
+  }
+  if (
+    !sender ||
+    sender.id !== chrome.runtime.id ||
+    !senderTab ||
+    !Number.isInteger(senderTab.id) ||
+    !tabScope(senderTab.id) ||
+    (senderUrl.protocol !== "http:" && senderUrl.protocol !== "https:")
+  ) {
+    port.disconnect();
+    return;
+  }
+  if (activeVideoCapture) {
+    try { port.postMessage({ type: "error", reason: "capture_busy" }); } catch {}
+    port.disconnect();
+    return;
+  }
+
+  const session = {
+    port,
+    tabId: senderTab.id,
+    frameId: Number.isInteger(sender.frameId) ? sender.frameId : 0,
+    started: false,
+    uploading: false,
+    released: false,
+    mimeType: null,
+    parts: [],
+    totalBytes: 0,
+    nextIndex: 0,
+  };
+  activeVideoCapture = session;
+
+  port.onMessage.addListener((message) => {
+    if (!message || session.released || session.uploading) return;
+    if (message.type === "start") {
+      const mimeType = captureBaseMimeType(message.mimeType);
+      if (session.started || !mimeType) {
+        rejectVideoCapture(session, "unsupported_recording_type");
+        return;
+      }
+      session.started = true;
+      session.mimeType = message.mimeType;
+      try {
+        port.postMessage({ type: "ready" });
+      } catch {
+        rejectVideoCapture(session, "capture_port_failed");
+      }
+      return;
+    }
+    if (message.type === "chunk") {
+      if (
+        !session.started ||
+        !Number.isSafeInteger(message.index) ||
+        message.index !== session.nextIndex
+      ) {
+        rejectVideoCapture(session, "invalid_recording_chunk");
+        return;
+      }
+      const bytes = decodeVideoCaptureChunk(message.data);
+      if (!bytes || bytes.byteLength > MAX_CAPTURE_UPLOAD_BYTES - session.totalBytes) {
+        rejectVideoCapture(session, "recording_too_large_or_invalid");
+        return;
+      }
+      session.parts.push(bytes);
+      session.totalBytes += bytes.byteLength;
+      session.nextIndex += 1;
+      return;
+    }
+    if (message.type === "complete") {
+      void uploadVideoCapture(session, message);
+      return;
+    }
+    if (message.type === "error") {
+      rejectVideoCapture(session, "content_capture_failed");
+      return;
+    }
+    rejectVideoCapture(session, "unknown_capture_message");
+  });
+
+  port.onDisconnect.addListener(() => {
+    if (!session.uploading) releaseVideoCapture(session);
+  });
+}
+
+if (chrome.runtime && chrome.runtime.onConnect) {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port && port.name === VIDEO_CAPTURE_PORT_NAME) {
+      installVideoCapturePort(port);
+    }
+  });
+}
+
 
 // Page-world messages are untrusted: enforce both a tab-wide and a per-frame
 // token bucket before restoring or mutating any persisted video state.
@@ -158,6 +363,11 @@ function createContextMenu() {
     id: "sendToGrab",
     title: "Download with Grab",
     contexts: ["link", "video", "audio", "image", "page"],
+  });
+  chrome.contextMenus.create({
+    id: "grabCaptureVideo",
+    title: "Record or stop playback with Grab",
+    contexts: ["video"],
   });
 }
 
@@ -1988,6 +2198,32 @@ registerSniffer();
 // The video submenu owns its click path; handoff.js handles generic menu items.
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = info.menuItemId;
+  if (id === "grabCaptureVideo") {
+    await videoSettingsReady;
+    if (!videoUi.detectVideosOn || !videoUi.showContextMenu ||
+        !tab || !Number.isInteger(tab.id) || !tabScope(tab.id)) return;
+    if (activeVideoCapture && activeVideoCapture.tabId === tab.id) {
+      try { activeVideoCapture.port.postMessage({ type: "stop" }); } catch {}
+      return;
+    }
+    const frameId = Number.isInteger(info.frameId) && info.frameId >= 0
+      ? info.frameId
+      : 0;
+    const preferredSource = typeof info.srcUrl === "string" && info.srcUrl.length <= 2048
+      ? info.srcUrl
+      : null;
+    try {
+      const sent = chrome.tabs.sendMessage(
+        tab.id,
+        { type: "grab-start-video-capture", preferredSource },
+        { frameId },
+      );
+      ignoreRejection(sent);
+    } catch {
+      // The content script may not be injected into this frame.
+    }
+    return;
+  }
   if (typeof id === "string" && id.startsWith(VIDEO_ITEM_PREFIX)) {
     // Creators must not trust detectVideosOn until the startup gate has
     // resolved it (it now also awaits the permission checks).
