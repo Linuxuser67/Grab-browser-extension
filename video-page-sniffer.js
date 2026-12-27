@@ -372,6 +372,24 @@
       }
     }
 
+    function mayContainManifestPrefix(bytes, contentType) {
+      let offset = 0;
+      if (
+        bytes.length >= 3 &&
+        bytes[0] === 0xef &&
+        bytes[1] === 0xbb &&
+        bytes[2] === 0xbf
+      ) offset = 3;
+      while (
+        offset < bytes.length &&
+        (bytes[offset] === 0x09 || bytes[offset] === 0x0a ||
+         bytes[offset] === 0x0d || bytes[offset] === 0x20)
+      ) offset += 1;
+      const firstByte = bytes[offset];
+      return firstByte === 0x23 || firstByte === 0x3c ||
+        (jsonContentType(contentType) && (firstByte === 0x7b || firstByte === 0x5b));
+    }
+
     async function readPrefix(response) {
       let reader;
       let timeout;
@@ -525,7 +543,9 @@
                   !event ||
                   event.isTrusted !== true ||
                   this.status !== 200 ||
-                  (this.responseType !== "" && this.responseType !== "text")
+                  (this.responseType !== "" &&
+                   this.responseType !== "text" &&
+                   this.responseType !== "arraybuffer")
                 ) return;
                 // Content-Length is not exposed to cross-origin XHR unless the
                 // server opts in. ProgressEvent.loaded is available regardless
@@ -540,16 +560,39 @@
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
-                const responseText = this.responseText;
-                if (typeof responseText !== "string") return;
-                inspectText(
-                  url,
-                  contentType,
-                  responseText.slice(0, MAX_PREFIX_BYTES),
-                  responseText.length <= MAX_PREFIX_BYTES,
-                );
+                let responseText;
+                let complete;
+                if (this.responseType === "arraybuffer") {
+                  const response = this.response;
+                  const byteLength = response && response.byteLength;
+                  if (
+                    !nativeNumberIsFinite(byteLength) ||
+                    byteLength < 0 ||
+                    byteLength > MAX_XHR_INSPECTION_BYTES
+                  ) return;
+                  const prefixBytes = new nativeUint8Array(
+                    response,
+                    0,
+                    nativeMathMin(byteLength, MAX_PREFIX_BYTES),
+                  );
+                  // HLS/DASH manifests are text. Reject obvious media/image
+                  // payloads before allocating a decoder for every segment.
+                  if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
+                  responseText = nativeReflectApply(
+                    nativeTextDecode,
+                    new nativeTextDecoder(),
+                    [prefixBytes],
+                  );
+                  complete = byteLength <= MAX_PREFIX_BYTES;
+                } else {
+                  responseText = this.responseText;
+                  if (typeof responseText !== "string") return;
+                  complete = responseText.length <= MAX_PREFIX_BYTES;
+                  responseText = responseText.slice(0, MAX_PREFIX_BYTES);
+                }
+                inspectText(url, contentType, responseText, complete);
               } catch {
-                // Accessing responseText is forbidden for non-text response types.
+                // Response access or decoding can fail in hardened page environments.
               }
             };
             requestLoadHandlers.set(this, onLoad);

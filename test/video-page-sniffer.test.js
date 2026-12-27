@@ -211,12 +211,12 @@ describe("page response observation", () => {
     const fixtures = [
       {
         url: "https://cdn.example.com/api/hls?token=opaque",
-        body: "#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n",
+        body: "#EXTM3U\n#EXT-X-TARGETDURATION:6\n" + "x".repeat(20 * 1024),
         kind: "hls",
       },
       {
         url: "https://cdn.example.com/api/dash?token=opaque",
-        body: '<?xml version="1.0"?>\\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>',
+        body: '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>',
         kind: "dash",
       },
     ];
