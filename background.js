@@ -242,8 +242,6 @@ if (typeof module !== "undefined" && module.exports) {
     pendingKey,
     _setSleep,
     postToGrab,
-    uploadCapturedRecording,
-    installVideoCapturePort,
     normalizeReferer,
     // Test hooks: classify and clear a global warning as its cause resolves.
     flagTab,
