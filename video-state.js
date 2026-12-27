@@ -123,7 +123,7 @@ const GENERIC_RESPONSE_MIME_TYPES = new Set([
   "binary/octet-stream",
 ]);
 
-const NON_MANIFEST_RESOURCE_PATH = /\.(?:aac|ass|avi|bmp|cjs|css|flac|gif|heic|heif|ico|jpe?g|js|m4a|m4s|m4v|mkv|mov|mp2t|mp3|mp4|ogg|ogv|png|srt|ssa|sub|ts|ttml|tif|tiff|vtt|wav|webm|webp)$/i;
+const NON_MANIFEST_RESOURCE_PATH = /\.(?:aac|apng|ass|avi|avif|bmp|cjs|css|dfxp|flac|gif|heic|heif|ico|jpe?g|js|m2ts|m4a|m4s|m4v|mkv|mjs|mov|mp2t|mp3|mp4|ogg|ogv|png|scc|scss|smi|srt|ssa|sub|svg|ts|ttml|tif|tiff|ttxt|vtt|wav|webm|webp)$/i;
 
 const PROGRESSIVE_VIDEO_MIME_TYPES = new Set([
   "video/mp4",

@@ -277,7 +277,6 @@
           (keyKind || GENERIC_JSON_URL_KEYS.has(normalizedKey))
         ) {
           addCandidate(unwrap(child), keyKind || objectKind, !keyKind && objectKind !== null);
-          addLoose(child);
         } else if (typeof child === "string") {
           addLoose(child);
         } else if (child && typeof child === "object") {
@@ -466,7 +465,10 @@
         const prefix = new nativeUint8Array(limit);
         let length = 0;
         let complete = false;
+        let overflowed = false;
+        let timedOut = false;
         timeout = nativeSetTimeout(() => {
+          timedOut = true;
           if (reader) {
             const cancelled = reader.cancel();
             if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -476,14 +478,23 @@
         while (length < limit) {
           const result = await reader.read();
           if (!result || result.done) {
-            complete = true;
+            complete = !timedOut;
             break;
           }
           if (!result.value) break;
           const count = nativeMathMin(result.value.byteLength, limit - length);
           prefix.set(result.value.subarray(0, count), length);
           length += count;
+          if (count < result.value.byteLength) overflowed = true;
           if (count === 0) break;
+        }
+
+        // A full JSON buffer may still contain a complete document. Probe
+        // once for EOF so exactly-at-limit bodies are parsed, while any
+        // additional byte or a timeout keeps the prefix incomplete.
+        if (limit === MAX_JSON_BYTES && length === limit && !complete && !overflowed) {
+          const result = await reader.read();
+          complete = Boolean(result && result.done && !timedOut);
         }
         return {
           text: nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"),
