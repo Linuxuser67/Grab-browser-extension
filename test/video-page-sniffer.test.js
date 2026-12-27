@@ -1416,6 +1416,163 @@ describe("JSON API manifest URL discovery", () => {
     );
   });
 
+
+  test("JSON response reads do not starve HLS manifest inspection", async () => {
+    let startedReads = 0;
+    const stalledJsonResponses = Array.from({ length: 4 }, () => {
+      let signalRead;
+      let releaseRead;
+      const readStarted = new Promise((resolve) => { signalRead = resolve; });
+      const response = {
+        status: 200,
+        type: "basic",
+        bodyUsed: false,
+        url: "https://player.example/api/slow-json",
+        headers: { get: (name) => name.toLowerCase() === "content-type" ? "application/json" : null },
+        clone() {
+          return {
+            body: {
+              getReader() {
+                return {
+                  read() {
+                    startedReads += 1;
+                    signalRead();
+                    return new Promise((resolve) => {
+                      releaseRead = () => resolve({ done: true });
+                    });
+                  },
+                  cancel() { return Promise.resolve(); },
+                };
+              },
+            },
+          };
+        },
+      };
+      return {
+        response,
+        readStarted,
+        release() { if (releaseRead) releaseRead(); },
+      };
+    });
+
+    const page = createPage(async (url) => {
+      const match = /slow-json\/(\d+)$/.exec(url);
+      if (match) return stalledJsonResponses[Number(match[1])].response;
+      return new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    try {
+      await Promise.all(stalledJsonResponses.map((_entry, index) =>
+        page.fetch("https://player.example/api/slow-json/" + index)
+      ));
+      await Promise.all(stalledJsonResponses.map((entry) => entry.readStarted));
+      assert.equal(startedReads, 4, "all four JSON inspections are waiting on their response bodies");
+
+      await page.fetch("https://cdn.example.com/api/opaque-hls");
+      await flushTasks();
+
+      assert.deepEqual(
+        candidates.map(({ url, kind }) => ({ url, kind })),
+        [{ url: "https://cdn.example.com/api/opaque-hls", kind: "hls" }],
+        "JSON body reads must not consume the separate manifest inspection budget",
+      );
+    } finally {
+      for (const entry of stalledJsonResponses) entry.release();
+      await flushTasks();
+    }
+  });
+
+  test("does not inherit a playback protocol onto image, subtitle, script, or style URLs", async () => {
+    const body = JSON.stringify({
+      protocol: "hls",
+      video: { url: "https://cdn.example.com/live" },
+      thumbnail: { url: "https://cdn.example.com/preview.jpg" },
+      captions: { url: "https://cdn.example.com/subtitles.vtt" },
+      player: { url: "https://cdn.example.com/player.js" },
+      styles: { url: "https://cdn.example.com/player.css" },
+    });
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch("https://player.example/api/playback");
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: "https://cdn.example.com/live", kind: "hls" }],
+    );
+  });
+
+  test("discovers JSON playback manifests from XHR with responseType json", async () => {
+    const payload = {
+      playback: {
+        hls_url: "https://cdn.example.com/xhr/master",
+        thumbnail: { url: "https://cdn.example.com/xhr/poster.jpg" },
+      },
+    };
+    class FakeXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "json";
+        this.response = payload;
+        this.responseURL = "https://player.example/api/playback";
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/json" : null;
+      }
+      get responseText() {
+        throw new Error("responseText must not be read for responseType json");
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: 256 });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = FakeXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://player.example/api/playback");
+    xhr.send();
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: "https://cdn.example.com/xhr/master", kind: "hls" }],
+    );
+  });
+
   test("does not parse an incomplete JSON response prefix as a manifest list", async () => {
     const body = JSON.stringify({
       hls_url: "https://cdn.example.com/live/master",
