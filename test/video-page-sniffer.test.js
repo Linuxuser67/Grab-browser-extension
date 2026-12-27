@@ -1814,6 +1814,125 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     assert.equal(activeReads, 0);
     assert.equal(found.length, 4);
   });
+
+  test("manifest Blob XHR reads are not starved by disguised image reads", async () => {
+    let activeImageReads = 0;
+    const releaseImageReads = [];
+    class BlobXhr {
+      constructor(url, contentType, body) {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "blob";
+        this.responseURL = url;
+        this.contentType = contentType;
+        this.response = {
+          size: body.length,
+          slice() {
+            return {
+              text() {
+                if (contentType === "image/png") {
+                  activeImageReads += 1;
+                  return new Promise((resolve) => {
+                    releaseImageReads.push(() => {
+                      activeImageReads -= 1;
+                      resolve(body);
+                    });
+                  });
+                }
+                return Promise.resolve(body);
+              },
+            };
+          },
+        };
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? this.contentType : null;
+      }
+      open() {}
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: this.response.size });
+        }
+      }
+    }
+
+    const page = createPage();
+    page.XMLHttpRequest = class extends BlobXhr {
+      constructor(url, contentType, body) {
+        super(url, contentType, body);
+      }
+    };
+    const found = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    for (let index = 0; index < 4; index += 1) {
+      const xhr = new page.XMLHttpRequest(
+        "https://player.example/api/image/" + index,
+        "image/png",
+        "ordinary image response",
+      );
+      xhr.open("GET", xhr.responseURL);
+      xhr.send();
+    }
+    assert.equal(activeImageReads, 4, "four disguised response reads occupy their own pool");
+
+    const manifest = new page.XMLHttpRequest(
+      "https://player.example/api/manifest",
+      "application/octet-stream",
+      HLS,
+    );
+    manifest.open("GET", manifest.responseURL);
+    manifest.send();
+    await flushTasks();
+
+    for (const release of releaseImageReads) release();
+    await flushTasks();
+    assert.deepEqual(found, ["https://player.example/api/manifest"]);
+    assert.equal(activeImageReads, 0);
+  });
+
+  test("small JSON fetches do not allocate the full JSON inspection limit", async () => {
+    const body = JSON.stringify({ hls_url: HLS_URL });
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const found = [];
+    const allocatedBufferSizes = [];
+    const originalSet = Uint8Array.prototype.set;
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    try {
+      Uint8Array.prototype.set = function (source, offset) {
+        allocatedBufferSizes.push(this.byteLength);
+        return Reflect.apply(originalSet, this, [source, offset]);
+      };
+      await page.fetch("https://player.example/api/small-json");
+      await flushTasks();
+    } finally {
+      Uint8Array.prototype.set = originalSet;
+    }
+
+    assert.deepEqual(found, [HLS_URL]);
+    assert.ok(allocatedBufferSizes.length > 0, "the response prefix buffer receives the body bytes");
+    assert.ok(
+      allocatedBufferSizes.every((size) => size < 512 * 1024),
+      "a small response must not allocate the full 512 KiB JSON limit",
+    );
+  });
+
 });
 
 });

@@ -764,7 +764,12 @@ describe("classifyStream", () => {
       "manifest",
     );
     assert.equal(
-      bg.classifyStream("https://cdn.example.com/get?type=mpd", "text/plain"),
+      bg.classifyStream("https://cdn.example.com/get?FORMAT=M3U8", "application/octet-stream"),
+      "manifest",
+      "format query keys and values are matched case-insensitively",
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/get?format=mpd", "text/plain"),
       "manifest",
     );
     assert.equal(
@@ -798,6 +803,35 @@ describe("classifyStream", () => {
         path,
       );
     }
+  });
+
+  test("rejects weak type hints and JSON configuration URLs as manifests", () => {
+    for (const value of ["dash", "hls", "mpd", "m3u8"]) {
+      assert.equal(
+        bg.classifyStream("https://cdn.example.com/collect?type=" + value, "text/plain"),
+        null,
+        "type=" + value + " is not enough evidence of a manifest",
+      );
+    }
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/api/config.json?format=hls", "application/octet-stream"),
+      null,
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/api/config.json?format=m3u8", "application/octet-stream"),
+      null,
+    );
+  });
+
+  test("does not reject a chunklist playlist name as a media segment", () => {
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/hls/chunklist?format=m3u8", "application/octet-stream"),
+      "manifest",
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/hls/chunk?format=m3u8", "application/octet-stream"),
+      null,
+    );
   });
 
   test("audio-typed HLS responses and non-video thumbnails are ignored", () => {
