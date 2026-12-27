@@ -1004,10 +1004,9 @@ function dedupeVideoUrlsByPath(candidates, finds, { crossFrame = false } = {}) {
 }
 
 
-/// Build one candidate per active DOM video. Direct sources are authoritative;
-/// sniffed MP4 requests are never added as sibling entries. Blob players receive
-/// only manifests attributed to their element. With no DOM video, preserve the
-/// existing conservative manifest-only fallback for embedded/custom players.
+/// Source-less markers identify active players but are never download URLs.
+/// Resolve them only through same-frame manifests or verified whole-file media
+/// observations, using the same timestamp attribution as blob-backed players.
 async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
   pruneExpiredAdaptiveQueryMarkers(finds, frameId);
   if (finds.retiredFrames instanceof Map && finds.retiredFrames.has(frameId)) return [];
@@ -1048,7 +1047,12 @@ async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
       urls.push(video.src);
       continue;
     }
-    if (!video || video.blob !== true) continue;
+    if (!video || (
+      video.blob !== true &&
+      video.mediaStream !== true &&
+      video.mediaSource !== true &&
+      video.webCodecsCanvas !== true
+    )) continue;
     const resolved = await resolveBlobVideoUrl(
       tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
     );
