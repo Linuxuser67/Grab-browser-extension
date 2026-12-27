@@ -1247,10 +1247,20 @@ describe("closed Shadow DOM observer", () => {
     );
   });
 
+  test("retires a source-less MediaSource identity without treating it as a URL", () => {
+    assert.deepEqual(
+      emptyVideoSnapshotRetirement(["media-source:42"], [], null),
+      { lifecycle: "reset", source: null },
+    );
+  });
+
   test("identifies MediaSource object URLs but leaves ordinary Blob URLs unclassified", async () => {
     const page = createPage();
     const reports = [];
-    class FakeMediaSource {}
+    class FakeMediaSource {
+      addSourceBuffer() {}
+      endOfStream() {}
+    }
     class FakeURL extends URL {
       static createObjectURL(value) {
         return value instanceof FakeMediaSource
@@ -1308,8 +1318,11 @@ describe("closed Shadow DOM observer", () => {
 
     video.paused = true;
     root.dispatch("pause", video);
-    const retired = await waitForReport(reports, (next) => next.videos.length === 0);
+    const retired = await waitForReport(reports, (next) =>
+      next.videos.length === 0 && next.lifecycle === "reset"
+    );
     assert.deepEqual(retired.videos, []);
+    assert.equal(retired.lifecycleSource, undefined, "synthetic MSE identities never cross as URLs");
   });
 
   test("reports closed-root MediaStream videos without inventing a media URL", async () => {
