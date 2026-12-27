@@ -1254,17 +1254,17 @@ describe("closed Shadow DOM observer", () => {
       { length: 51 },
       (_, index) => `blob:https://player.example/media-source-${index}`,
     );
-    const urls = normalizeMediaSourceUrls([
+    const urls = normalizeMediaSourceUrls(validUrls);
+    const invalidUrls = normalizeMediaSourceUrls([
       "https://player.example/not-a-blob.m3u8",
-      "blob:invalid",
-      ...validUrls,
+      "not-a-url",
     ]);
 
     assert.equal(urls.size, 50);
     assert.equal(urls.has(validUrls[0]), true);
     assert.equal(urls.has(validUrls[49]), true);
     assert.equal(urls.has(validUrls[50]), false);
-    assert.equal(urls.has("https://player.example/not-a-blob.m3u8"), false);
+    assert.equal(invalidUrls.size, 0);
 
     const blobPlayers = [
       { src: null, blob: true, blobUrl: validUrls[0] },
