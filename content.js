@@ -74,6 +74,52 @@ function isVideoMediaStream(video) {
   }
 }
 
+/// Validate a bounded set of MediaSource object URLs reported by the MAIN world.
+/// These URLs are identity keys only and are never used as download targets.
+function normalizeMediaSourceUrls(rawUrls) {
+  const urls = new Set();
+  if (!Array.isArray(rawUrls)) return urls;
+  for (const value of rawUrls.slice(0, MAX_CLOSED_SHADOW_VIDEO_ITEMS)) {
+    if (typeof value !== "string" || !fitsReportUrl(value)) continue;
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol === "blob:" && parsed.href === value) urls.add(value);
+    } catch {
+      // Ignore malformed page-originated identities.
+    }
+  }
+  return urls;
+}
+
+function markMediaSourceVideos(videos, mediaSourceUrls) {
+  if (!Array.isArray(videos)) return [];
+  if (!(mediaSourceUrls instanceof Set) || mediaSourceUrls.size === 0) return videos;
+  return videos.map((video) => {
+    if (
+      !video ||
+      video.blob !== true ||
+      typeof video.blobUrl !== "string" ||
+      !mediaSourceUrls.has(video.blobUrl) ||
+      video.mediaSource === true
+    ) return video;
+    return { ...video, mediaSource: true };
+  });
+}
+
+function isVideoMediaSource(video) {
+  try {
+    const source = video && video.srcObject;
+    return Boolean(
+      source &&
+      typeof source.addSourceBuffer === "function" &&
+      typeof source.endOfStream === "function"
+    );
+  } catch {
+    return false;
+  }
+}
+
+
 /// Native <track> caption elements in this frame's document, bounded,
 /// deduplicated by resolved URL and filtered to caption/subtitle kinds
 /// (metadata, chapters and descriptions are never captions). srclang/label
@@ -180,19 +226,25 @@ function normalizeClosedShadowVideoReport(rawVideos) {
       }
     }
     const mediaStream = raw.mediaStream === true && !src && !blobUrl;
-    if (!src && !blobUrl && !mediaStream) continue;
+    const mediaSource = raw.mediaSource === true && !src && (!raw.blob || blobUrl !== null);
+    if (!src && !blobUrl && !mediaStream && !mediaSource) continue;
     if (
       !Number.isSafeInteger(raw.elementId) ||
       raw.elementId < CLOSED_SHADOW_VIDEO_ID_MIN ||
       raw.elementId > CLOSED_SHADOW_VIDEO_ID_MAX
     ) continue;
 
-    const identity = src || blobUrl || (mediaStream ? `media-stream:${raw.elementId}` : null);
+    let identity = src || blobUrl;
+    if (!identity) {
+      if (mediaStream) identity = `media-stream:${raw.elementId}`;
+      else if (mediaSource) identity = `media-source:${raw.elementId}`;
+    }
     if (identity && seen.has(identity)) continue;
     if (identity) seen.add(identity);
 
     const item = { src, blob: !src && blobUrl !== null };
     if (mediaStream) item.mediaStream = true;
+    if (mediaSource) item.mediaSource = true;
     if (blobUrl) item.blobUrl = blobUrl;
     const height = normalizedClosedShadowVideoHeight(raw.height);
     if (height > 0) item.height = height;
@@ -221,15 +273,15 @@ function mergeClosedShadowVideoSnapshot(openVideos, closedVideos) {
     ...(Array.isArray(closedVideos) ? closedVideos : []),
   ]) {
     if (!video || typeof video !== "object") continue;
-    const identity = typeof video.src === "string" && video.src
+    let identity = typeof video.src === "string" && video.src
       ? video.src
-      : (video.blob === true && typeof video.blobUrl === "string"
-        ? video.blobUrl
-        : (video.mediaStream === true && Number.isSafeInteger(video.elementId)
-          ? `media-stream:${video.elementId}`
-          : null));
+      : (video.blob === true && typeof video.blobUrl === "string" ? video.blobUrl : null);
+    if (!identity && Number.isSafeInteger(video.elementId)) {
+      if (video.mediaStream === true) identity = `media-stream:${video.elementId}`;
+      else if (video.mediaSource === true) identity = `media-source:${video.elementId}`;
+    }
     if (identity && seen.has(identity)) continue;
-    if (!identity && video.mediaStream !== true) continue;
+    if (!identity && video.mediaStream !== true && video.mediaSource !== true) continue;
     if (identity) seen.add(identity);
     merged.push(video);
     if (merged.length >= MAX_CLOSED_SHADOW_VIDEO_ITEMS) break;
@@ -245,9 +297,15 @@ function emptyVideoSnapshotRetirement(previousSources, currentVideos, lifecycle)
     !Array.isArray(currentVideos) ||
     currentVideos.length > 0
   ) return null;
+  const soleSource = previousSources.length === 1 ? previousSources[0] : null;
+  const lifecycleSource = soleSource &&
+    !soleSource.startsWith("media-stream:") &&
+    !soleSource.startsWith("media-source:")
+    ? soleSource
+    : null;
   return {
     lifecycle: "reset",
-    source: previousSources.length === 1 ? previousSources[0] : null,
+    source: lifecycleSource,
   };
 }
 
@@ -433,10 +491,12 @@ function collectVideos(doc, isActive, onShadowRoot, onVideo, getVideoMetadata, k
     if (!isBigEnough(v)) continue;
     if (isActive && !isActive(v)) continue;
     const mediaStream = isVideoMediaStream(v);
-    const src = mediaStream ? null : usableVideoSrc(v);
-    const blob = !mediaStream && !src && isBlobVideo(v);
+    const mediaSource = !mediaStream && isVideoMediaSource(v);
+    const src = mediaStream || mediaSource ? null : usableVideoSrc(v);
+    const blob = !mediaStream && !mediaSource && !src && isBlobVideo(v);
     const entry = { src, blob };
     if (mediaStream) entry.mediaStream = true;
+    if (mediaSource) entry.mediaSource = true;
     const title = videoElementTitle(v);
     if (title) entry.title = title;
     // Preserve the clicked element identity for the background context-menu
@@ -504,9 +564,13 @@ if (
   let nextVideoId = 0;
   const frameLifecyclePriority = { pause: 1, ended: 2, reset: 3 };
   let closedShadowVideos = [];
+  let closedShadowMediaSourceUrls = new Set();
   const closedShadowWindow = document.defaultView;
 
   function currentVideoSource(video) {
+    // A stale src attribute is not the active resource after MediaSource is
+    // assigned through srcObject. Keep the lifecycle identity source-less.
+    if (isVideoMediaSource(video)) return null;
     const direct = usableVideoSrc(video);
     if (direct) return direct;
     const candidate = video && (video.currentSrc || video.src);
@@ -550,15 +614,21 @@ if (
     // Deep scans happen on startup and when the worker asks after a new
     // playlist path; ordinary media events read the document and already
     // wired shadow roots instead of walking every element on the page.
-    const videos = collectVideos(
-      document,
-      isActiveVideo,
-      wireShadowRoot,
-      rememberVideoSource,
-      videoReportMetadata,
-      deep ? null : knownShadowRoots(),
+    const videos = markMediaSourceVideos(
+      collectVideos(
+        document,
+        isActiveVideo,
+        wireShadowRoot,
+        rememberVideoSource,
+        videoReportMetadata,
+        deep ? null : knownShadowRoots(),
+      ),
+      closedShadowMediaSourceUrls,
     );
-    const videosWithClosedRoots = mergeClosedShadowVideoSnapshot(videos, closedShadowVideos);
+    const videosWithClosedRoots = mergeClosedShadowVideoSnapshot(
+      videos,
+      markMediaSourceVideos(closedShadowVideos, closedShadowMediaSourceUrls),
+    );
     const captions = collectCaptionTracks(document);
     const title = pageVideoTitle(document);
     const mergedLifecycle = mergeFrameLifecycle(
@@ -609,7 +679,14 @@ if (
     }
     if (Number.isFinite(reportLifecycleAt)) message.lifecycleAt = reportLifecycleAt;
     lastReportedVideoSources = videosWithClosedRoots
-      .map((video) => video.src || video.blobUrl)
+      .map((video) => {
+        const source = video.src || video.blobUrl;
+        if (typeof source === "string" && source.length > 0) return source;
+        if (!Number.isSafeInteger(video.elementId)) return null;
+        if (video.mediaStream === true) return `media-stream:${video.elementId}`;
+        if (video.mediaSource === true) return `media-source:${video.elementId}`;
+        return null;
+      })
       .filter((source) => typeof source === "string" && source.length > 0);
     const sent = chrome.runtime.sendMessage(message);
     // Rejects when no receiver is listening (worker restarting, or a stale
@@ -637,6 +714,7 @@ if (
 
   function onClosedShadowVideoSnapshot(message) {
     if (!message || message.type !== "closed-shadow-videos") return;
+    closedShadowMediaSourceUrls = normalizeMediaSourceUrls(message.mediaSourceUrls);
     closedShadowVideos = normalizeClosedShadowVideoReport(message.videos);
     const lifecycle = normalizeClosedShadowVideoLifecycle(message);
     scheduleReport(
@@ -935,6 +1013,9 @@ if (typeof module !== "undefined" && module.exports) {
     isActiveVideo,
     normalizeClosedShadowVideoReport,
     mergeClosedShadowVideoSnapshot,
+    normalizeMediaSourceUrls,
+    markMediaSourceVideos,
+    isVideoMediaSource,
     emptyVideoSnapshotRetirement,
     normalizeClosedShadowVideoLifecycle,
   };
