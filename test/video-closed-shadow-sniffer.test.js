@@ -1247,6 +1247,27 @@ describe("closed Shadow DOM observer", () => {
     );
   });
 
+  test("reports closed-root MediaStream videos without inventing a media URL", async () => {
+    const page = createPage();
+    const reports = [];
+    installClosedShadowVideoSniffer(page);
+    connectClosedShadowReportBridge(page, reports);
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("", {
+      currentSrc: "",
+      src: "",
+      srcObject: { getVideoTracks: () => [{ kind: "video" }] },
+    });
+    root.videos.push(video);
+
+    root.dispatch("playing", video);
+    const report = await waitForReport(reports, (next) => next.videos.length === 1);
+
+    assert.equal(report.videos[0].mediaStream, true);
+    assert.equal(report.videos[0].src, null);
+    assert.equal(report.videos[0].blob, false);
+  });
+
   test("media events publish updates and retire paused and ended videos", async () => {
     const page = createPage();
     const reports = [];

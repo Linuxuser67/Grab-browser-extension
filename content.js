@@ -51,6 +51,29 @@ function isBlobVideo(video) {
   return typeof s === "string" && s.startsWith("blob:");
 }
 
+/// Distinguish browser-owned MediaStream playback from URL-backed media.
+/// Only the presence of a video track is reported; track contents and IDs stay private.
+function isVideoMediaStream(video) {
+  let source;
+  try {
+    source = video && video.srcObject;
+  } catch {
+    return false;
+  }
+  if (!source || typeof source.getVideoTracks !== "function") return false;
+  try {
+    const tracks = source.getVideoTracks();
+    if (!Array.isArray(tracks) || tracks.length > 64) return false;
+    for (let index = 0; index < tracks.length; index += 1) {
+      const track = tracks[index];
+      if (track && track.kind === "video") return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /// Native <track> caption elements in this frame's document, bounded,
 /// deduplicated by resolved URL and filtered to caption/subtitle kinds
 /// (metadata, chapters and descriptions are never captions). srclang/label
@@ -156,18 +179,20 @@ function normalizeClosedShadowVideoReport(rawVideos) {
         // Invalid blob identities are discarded.
       }
     }
-    if (!src && !blobUrl) continue;
-
-    const identity = src || blobUrl;
-    if (seen.has(identity)) continue;
+    const mediaStream = raw.mediaStream === true && !src && !blobUrl;
+    if (!src && !blobUrl && !mediaStream) continue;
     if (
       !Number.isSafeInteger(raw.elementId) ||
       raw.elementId < CLOSED_SHADOW_VIDEO_ID_MIN ||
       raw.elementId > CLOSED_SHADOW_VIDEO_ID_MAX
     ) continue;
-    seen.add(identity);
+
+    const identity = src || blobUrl || (mediaStream ? `media-stream:${raw.elementId}` : null);
+    if (identity && seen.has(identity)) continue;
+    if (identity) seen.add(identity);
 
     const item = { src, blob: !src && blobUrl !== null };
+    if (mediaStream) item.mediaStream = true;
     if (blobUrl) item.blobUrl = blobUrl;
     const height = normalizedClosedShadowVideoHeight(raw.height);
     if (height > 0) item.height = height;
@@ -198,9 +223,14 @@ function mergeClosedShadowVideoSnapshot(openVideos, closedVideos) {
     if (!video || typeof video !== "object") continue;
     const identity = typeof video.src === "string" && video.src
       ? video.src
-      : (video.blob === true && typeof video.blobUrl === "string" ? video.blobUrl : null);
-    if (!identity || seen.has(identity)) continue;
-    seen.add(identity);
+      : (video.blob === true && typeof video.blobUrl === "string"
+        ? video.blobUrl
+        : (video.mediaStream === true && Number.isSafeInteger(video.elementId)
+          ? `media-stream:${video.elementId}`
+          : null));
+    if (identity && seen.has(identity)) continue;
+    if (!identity && video.mediaStream !== true) continue;
+    if (identity) seen.add(identity);
     merged.push(video);
     if (merged.length >= MAX_CLOSED_SHADOW_VIDEO_ITEMS) break;
   }
@@ -402,14 +432,16 @@ function collectVideos(doc, isActive, onShadowRoot, onVideo, getVideoMetadata, k
     if (onVideo) onVideo(v);
     if (!isBigEnough(v)) continue;
     if (isActive && !isActive(v)) continue;
-    const src = usableVideoSrc(v);
-    const blob = !src && isBlobVideo(v);
+    const mediaStream = isVideoMediaStream(v);
+    const src = mediaStream ? null : usableVideoSrc(v);
+    const blob = !mediaStream && !src && isBlobVideo(v);
     const entry = { src, blob };
+    if (mediaStream) entry.mediaStream = true;
     const title = videoElementTitle(v);
     if (title) entry.title = title;
     // Preserve the clicked element identity for the background context-menu
     // handler. This opaque URL is never used as the URL handed to Grab.
-    if (isBlobVideo(v)) {
+    if (blob) {
       const blobUrl = v.currentSrc || v.src;
       if (fitsReportUrl(blobUrl)) entry.blobUrl = blobUrl;
     }

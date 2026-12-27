@@ -569,6 +569,22 @@
     // to page listeners that run after this hook is installed.
     const nativeReflectApply = Reflect.apply;
     const nativeFetch = target.fetch;
+    function isMediaStreamVideo(video) {
+      try {
+        const source = video && video.srcObject;
+        const getVideoTracks = source && source.getVideoTracks;
+        if (typeof getVideoTracks !== "function") return false;
+        const tracks = nativeReflectApply(getVideoTracks, source, []);
+        if (!tracks || typeof tracks.length !== "number" || tracks.length > 64) return false;
+        for (let index = 0; index < tracks.length; index += 1) {
+          const track = tracks[index];
+          if (track && track.kind === "video") return true;
+        }
+      } catch {
+        // Page-owned MediaStream wrappers are optional metadata.
+      }
+      return false;
+    }
     let nativeShadowRootModeGetter = null;
     try {
       const shadowRootPrototype = target.ShadowRoot && target.ShadowRoot.prototype;
@@ -656,6 +672,7 @@
     let wrappedAttachShadow = null;
 
     function sourceFor(video) {
+      if (isMediaStreamVideo(video)) return { src: null, blobUrl: null, mediaStream: true };
       const candidates = [];
       if (typeof video.currentSrc === "string" && video.currentSrc) candidates.push(video.currentSrc);
       if (typeof video.src === "string" && video.src) candidates.push(video.src);
@@ -691,7 +708,7 @@
         value.startsWith("blob:") &&
         fitsReportUrl(value)
       ) || null;
-      return { src, blobUrl };
+      return { src, blobUrl, mediaStream: false };
     }
 
     function hasVisibleSize(video) {
@@ -812,9 +829,9 @@
           if (!video || video.tagName !== "VIDEO" || video.paused || video.ended) continue;
           if (!hasVisibleSize(video)) continue;
 
-          const { src, blobUrl } = sourceFor(video);
-          if (!src && !blobUrl) continue;
-          lastSources.set(video, src || blobUrl);
+          const { src, blobUrl, mediaStream } = sourceFor(video);
+          if (!src && !blobUrl && !mediaStream) continue;
+          if (src || blobUrl) lastSources.set(video, src || blobUrl);
 
           let elementId = elementIds.get(video);
           if (!Number.isSafeInteger(elementId)) {
@@ -831,6 +848,7 @@
             elementId,
             loadStartedAt: loadStartedAt.get(video),
           };
+          if (mediaStream) entry.mediaStream = true;
           if (blobUrl) entry.blobUrl = blobUrl;
           if (Number.isFinite(video.videoHeight) && video.videoHeight > 0) {
             entry.height = video.videoHeight;
