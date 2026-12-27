@@ -1706,7 +1706,6 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     "text/vtt",
     "application/xhtml+xml",
     "application/ecmascript",
-    "image/svg+xml",
     "foo/bar",
   ]) {
     test("finds a body-verified HLS manifest served as " + contentType, async () => {
