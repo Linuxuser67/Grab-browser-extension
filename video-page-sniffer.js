@@ -294,7 +294,7 @@
       }
     }
 
-        function postManifestCandidate(rawUrl, kind, baseUrl) {
+    function postManifestCandidate(rawUrl, kind, baseUrl) {
       const normalized = normalizeManifestUrl(rawUrl, baseUrl, kind);
       if (normalized) postCandidate(normalized.url, normalized.kind, true);
     }
