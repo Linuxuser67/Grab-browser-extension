@@ -356,7 +356,8 @@
       if (!inspectableContentType(contentType)) return;
       const kind = detectManifestKind(value);
       if (kind) {
-        postCandidate(url, kind);
+        // The verified body signature makes the manifest suffix trustworthy.
+        postCandidate(url, kind, true);
         return;
       }
       if (!complete || !jsonContentType(contentType)) return;
