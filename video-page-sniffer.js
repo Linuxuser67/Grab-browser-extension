@@ -1182,6 +1182,7 @@
 
       for (const [canvas, record] of webCodecsCanvases) {
         if (
+          record.drawCount < 3 ||
           canvas.isConnected !== true ||
           Date.now() - record.lastDrawAt > WEBCODECS_CANVAS_IDLE_MS
         ) {
