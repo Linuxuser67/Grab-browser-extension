@@ -235,7 +235,7 @@
   // first (#EXTM3U/MPD), where the name alone must not veto the candidate:
   // if the webRequest route misses such a playlist, the verified body is
   // the remaining evidence. The shared URL fixture exercises the default.
-  function normalizeHttpUrl(value, target, allowTextManifest = false) {
+  function normalizeHttpUrl(value, target, allowTextManifest = false, allowManifestPath = false) {
     if (typeof value !== "string" || value.length === 0 || value.length > 8192) return null;
     try {
       const url = new nativeUrl(value, target && target.location && target.location.href);
@@ -243,7 +243,7 @@
         (url.protocol !== "http:" && url.protocol !== "https:") ||
         url.username ||
         url.password ||
-        /\.(?:m3u8|m3u|mpd)$/i.test(url.pathname) ||
+        (!allowManifestPath && /\.(?:m3u8|m3u|mpd)$/i.test(url.pathname)) ||
         (!allowTextManifest && /\/(?:master|playlist|manifest)\.txt$/i.test(url.pathname))
       ) return null;
       return url.href;
@@ -270,9 +270,9 @@
     const pending = [];
     const seen = new Map();
 
-    function postCandidate(rawUrl, kind) {
+    function postCandidate(rawUrl, kind, allowManifestPath = false) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
-      const url = normalizeHttpUrl(rawUrl, target, true);
+      const url = normalizeHttpUrl(rawUrl, target, true, allowManifestPath);
       if (!url) return;
       const key = kind + "\u0000" + url;
       if (seen.has(key)) return;
@@ -294,32 +294,10 @@
       }
     }
 
-    
-    function postManifestCandidate(rawUrl, kind, baseUrl) {
-      if (!active || (kind !== "hls" && kind !== "dash")) return;
+        function postManifestCandidate(rawUrl, kind, baseUrl) {
       const normalized = normalizeManifestUrl(rawUrl, baseUrl, kind);
-      if (!normalized) return;
-      const { url } = normalized;
-      const key = kind + "\\u0000" + url;
-      if (seen.has(key)) return;
-      seen.set(key, true);
-      if (seen.size > MAX_SEEN_CANDIDATES) {
-        seen.delete(seen.keys().next().value);
-      }
-
-      const candidate = { channel: CHANNEL, type: "candidate", url, kind };
-      let sent = false;
-      if (snifferPort) {
-        try {
-          snifferPort.postMessage(candidate);
-          sent = true;
-        } catch {}
-      }
-      if (!sent && pending.length < MAX_PENDING_CANDIDATES) {
-        pending.push(candidate);
-      }
+      if (normalized) postCandidate(normalized.url, normalized.kind, true);
     }
-
 
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
