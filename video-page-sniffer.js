@@ -72,6 +72,158 @@
     return GENERIC_CONTENT_TYPES.has(contentType);
   }
 
+  function jsonContentType(value) {
+    const contentType = nativeString(value || "")
+      .toLowerCase()
+      .split(";")[0]
+      .trim();
+    return contentType === "application/json" ||
+      contentType === "text/json" ||
+      /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(contentType);
+  }
+
+  function inspectableContentType(value) {
+    return genericContentType(value) || jsonContentType(value);
+  }
+
+  const MAX_JSON_MANIFEST_DEPTH = 8;
+  const MAX_JSON_MANIFEST_NODES = 512;
+  const MAX_JSON_MANIFEST_CANDIDATES = 16;
+  const MAX_MANIFEST_URL_LENGTH = 2048;
+  const GENERIC_JSON_URL_KEYS = new Set([
+    "file", "downloadurl", "manifest", "manifesturl", "media", "mediaurl",
+    "mpd", "mpdurl", "playlist", "playlisturl", "source", "sourceurl",
+    "src", "stream", "streamurl", "url", "video", "videourl",
+  ]);
+
+  function jsonManifestKeyKind(key) {
+    const normalized = nativeString(key || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (["hls", "hlsurl", "hlsmanifest", "hlsmanifesturl", "m3u8", "m3u8url"].includes(normalized)) {
+      return "hls";
+    }
+    if (["dash", "dashurl", "dashmanifest", "dashmanifesturl", "mpd", "mpdurl"].includes(normalized)) {
+      return "dash";
+    }
+    return null;
+  }
+
+  function jsonManifestProtocolKind(value) {
+    if (typeof value !== "string") return null;
+    const normalized = value.trim().toLowerCase();
+    if ([
+      "hls", "m3u8", "m3u8_native", "mpegurl",
+      "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/mpegurl",
+    ].includes(normalized)) return "hls";
+    if ([
+      "dash", "mpd", "http_dash_segments", "application/dash+xml",
+    ].includes(normalized)) return "dash";
+    return null;
+  }
+
+  function manifestKindFromUrl(url) {
+    if (/\.(?:m3u8|m3u)$/i.test(url.pathname)) return "hls";
+    if (/\.mpd$/i.test(url.pathname)) return "dash";
+    for (const key of ["format", "type", "ext", "manifest", "protocol"]) {
+      const kind = jsonManifestProtocolKind(url.searchParams.get(key));
+      if (kind) return kind;
+    }
+    return null;
+  }
+
+  function normalizeManifestUrl(value, baseUrl, expectedKind = null) {
+    if (
+      typeof value !== "string" ||
+      value.length === 0 ||
+      value.length > MAX_MANIFEST_URL_LENGTH
+    ) return null;
+    try {
+      const url = new nativeUrl(value, baseUrl);
+      if (
+        (url.protocol !== "http:" && url.protocol !== "https:") ||
+        !url.hostname ||
+        url.username ||
+        url.password ||
+        url.href.length > MAX_MANIFEST_URL_LENGTH
+      ) return null;
+      const detectedKind = manifestKindFromUrl(url);
+      if (expectedKind && detectedKind && detectedKind !== expectedKind) return null;
+      const kind = detectedKind || expectedKind;
+      return kind === "hls" || kind === "dash"
+        ? { url: url.href, kind }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Parse only a complete, small JSON response. Walk a bounded number of nodes
+  // and accept URLs only from known manifest fields or URL fields paired with
+  // explicit HLS/DASH protocol metadata.
+  function manifestUrlsFromJson(value, baseUrl) {
+    let parsed;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return [];
+    }
+
+    const candidates = [];
+    const seen = new Set();
+    let visited = 0;
+
+    function addCandidate(rawUrl, expectedKind) {
+      if (candidates.length >= MAX_JSON_MANIFEST_CANDIDATES) return;
+      const candidate = normalizeManifestUrl(rawUrl, baseUrl, expectedKind);
+      if (!candidate) return;
+      const key = candidate.kind + "\\u0000" + candidate.url;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push(candidate);
+    }
+
+    function walk(node, depth, inheritedKind) {
+      if (
+        candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
+        visited >= MAX_JSON_MANIFEST_NODES ||
+        depth > MAX_JSON_MANIFEST_DEPTH ||
+        !node ||
+        typeof node !== "object"
+      ) return;
+      visited += 1;
+
+      if (Array.isArray(node)) {
+        for (const child of node.slice(0, 64)) {
+          walk(child, depth + 1, inheritedKind);
+          if (candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
+              visited >= MAX_JSON_MANIFEST_NODES) break;
+        }
+        return;
+      }
+
+      let objectKind = inheritedKind;
+      for (const key of ["type", "protocol", "format", "manifest_type", "stream_type"]) {
+        objectKind = jsonManifestProtocolKind(node[key]) || objectKind;
+      }
+      for (const [key, child] of Object.entries(node)) {
+        const keyKind = jsonManifestKeyKind(key);
+        const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (
+          typeof child === "string" &&
+          (keyKind || GENERIC_JSON_URL_KEYS.has(normalizedKey))
+        ) {
+          addCandidate(child, keyKind || objectKind);
+        } else if (child && typeof child === "object") {
+          walk(child, depth + 1, keyKind || objectKind);
+        }
+        if (candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
+            visited >= MAX_JSON_MANIFEST_NODES) break;
+      }
+    }
+
+    walk(parsed, 0, null);
+    return candidates;
+  }
+
   function declaredLengthExceedsLimit(value) {
     if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) return false;
     return Number(value) > MAX_XHR_INSPECTION_BYTES;
@@ -142,6 +294,33 @@
       }
     }
 
+    
+    function postManifestCandidate(rawUrl, kind, baseUrl) {
+      if (!active || (kind !== "hls" && kind !== "dash")) return;
+      const normalized = normalizeManifestUrl(rawUrl, baseUrl, kind);
+      if (!normalized) return;
+      const { url } = normalized;
+      const key = kind + "\\u0000" + url;
+      if (seen.has(key)) return;
+      seen.set(key, true);
+      if (seen.size > MAX_SEEN_CANDIDATES) {
+        seen.delete(seen.keys().next().value);
+      }
+
+      const candidate = { channel: CHANNEL, type: "candidate", url, kind };
+      let sent = false;
+      if (snifferPort) {
+        try {
+          snifferPort.postMessage(candidate);
+          sent = true;
+        } catch {}
+      }
+      if (!sent && pending.length < MAX_PENDING_CANDIDATES) {
+        pending.push(candidate);
+      }
+    }
+
+
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
@@ -181,10 +360,17 @@
       snifferChannel.onPortReady(snifferChannel.port);
     }
 
-    function inspectText(url, contentType, value) {
-      if (!genericContentType(contentType)) return;
+    function inspectText(url, contentType, value, complete = false) {
+      if (!inspectableContentType(contentType)) return;
       const kind = detectManifestKind(value);
-      if (kind) postCandidate(url, kind);
+      if (kind) {
+        postCandidate(url, kind);
+        return;
+      }
+      if (!complete || !jsonContentType(contentType)) return;
+      for (const candidate of manifestUrlsFromJson(value, url)) {
+        postManifestCandidate(candidate.url, candidate.kind, url);
+      }
     }
 
     async function readPrefix(response) {
@@ -192,11 +378,14 @@
       let timeout;
       try {
         const clone = response.clone();
-        if (!clone.body || typeof clone.body.getReader !== "function") return "";
+        if (!clone.body || typeof clone.body.getReader !== "function") {
+          return { text: "", complete: false };
+        }
         reader = clone.body.getReader();
         activeReaders.add(reader);
         const prefix = new nativeUint8Array(MAX_PREFIX_BYTES);
         let length = 0;
+        let complete = false;
         timeout = nativeSetTimeout(() => {
           if (reader) {
             const cancelled = reader.cancel();
@@ -206,16 +395,23 @@
 
         while (length < MAX_PREFIX_BYTES) {
           const result = await reader.read();
-          if (!result || result.done || !result.value) break;
+          if (!result || result.done) {
+            complete = true;
+            break;
+          }
+          if (!result.value) break;
           const count = nativeMathMin(result.value.byteLength, MAX_PREFIX_BYTES - length);
           prefix.set(result.value.subarray(0, count), length);
           length += count;
           if (count === 0) break;
         }
-        return nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"),
-          [prefix.subarray(0, length)]);
+        return {
+          text: nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"),
+            [prefix.subarray(0, length)]),
+          complete,
+        };
       } catch {
-        return "";
+        return { text: "", complete: false };
       } finally {
         if (timeout) nativeClearTimeout(timeout);
         if (reader) {
@@ -274,12 +470,12 @@
             const contentType = response.headers && response.headers.get
               ? response.headers.get("content-type")
               : "";
-            if (!genericContentType(contentType)) return;
+            if (!inspectableContentType(contentType)) return;
             const url = normalizeHttpUrl(response.url || requestUrl(args[0]), target, true);
             if (!url || activeBodyReads >= MAX_CONCURRENT_BODY_READS) return;
             activeBodyReads += 1;
             readPrefix(response)
-              .then((prefix) => inspectText(url, contentType, prefix))
+              .then(({ text, complete }) => inspectText(url, contentType, text, complete))
               .catch(() => {})
               .finally(() => { activeBodyReads -= 1; });
           }).catch(() => {});
@@ -339,13 +535,18 @@
                   event.loaded > MAX_XHR_INSPECTION_BYTES
                 ) return;
                 const contentType = this.getResponseHeader("content-type") || "";
-                if (!genericContentType(contentType)) return;
+                if (!inspectableContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeHttpUrl(this.responseURL || currentUrl, target, true);
                 if (!url) return;
                 const responseText = this.responseText;
                 if (typeof responseText !== "string") return;
-                inspectText(url, contentType, responseText.slice(0, MAX_PREFIX_BYTES));
+                inspectText(
+                  url,
+                  contentType,
+                  responseText.slice(0, MAX_PREFIX_BYTES),
+                  responseText.length <= MAX_PREFIX_BYTES,
+                );
               } catch {
                 // Accessing responseText is forbidden for non-text response types.
               }
