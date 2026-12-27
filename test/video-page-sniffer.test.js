@@ -207,6 +207,138 @@ describe("page response observation", () => {
     }
   });
 
+  test("sniffs body-verified HLS and DASH manifests returned as ArrayBuffer XHR responses", async () => {
+    const fixtures = [
+      {
+        url: "https://cdn.example.com/api/hls?token=opaque",
+        body: "#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n",
+        kind: "hls",
+      },
+      {
+        url: "https://cdn.example.com/api/dash?token=opaque",
+        body: '<?xml version="1.0"?>\\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>',
+        kind: "dash",
+      },
+    ];
+    for (const fixture of fixtures) {
+      class FakeXhr {
+        constructor() {
+          this.listeners = new Map();
+          this.status = 200;
+          this.responseType = "arraybuffer";
+          this.response = new TextEncoder().encode(fixture.body).buffer;
+          this.responseURL = fixture.url;
+        }
+        addEventListener(type, listener) {
+          const entries = this.listeners.get(type) || [];
+          entries.push(listener);
+          this.listeners.set(type, entries);
+        }
+        getResponseHeader(name) {
+          return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
+        }
+        get responseText() {
+          throw new Error("responseText is unavailable for ArrayBuffer XHR");
+        }
+        open(method, requestUrl) { this.method = method; this.url = requestUrl; }
+        send() {
+          for (const listener of this.listeners.get("load") || []) {
+            listener.call(this, {
+              loaded: this.response.byteLength,
+              isTrusted: true,
+            });
+          }
+        }
+      }
+
+      const page = createPage();
+      page.XMLHttpRequest = FakeXhr;
+      const candidates = [];
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data && event.data.type === "candidate") {
+          candidates.push(event.data);
+        }
+      });
+
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      const xhr = new page.XMLHttpRequest();
+      xhr.open("GET", fixture.url);
+      xhr.send();
+      await flushTasks();
+
+      assert.equal(candidates.length, 1, fixture.kind + " ArrayBuffer response should be detected");
+      assert.equal(candidates[0].url, fixture.url);
+      assert.equal(candidates[0].kind, fixture.kind);
+    }
+  });
+
+  test("does not promote ArrayBuffer media fragments or animated images to manifests", async () => {
+    const fixtures = [
+      {
+        url: "https://cdn.example.com/video/hls-480p-segment.ts",
+        body: String.fromCharCode(0x47, 0x40, 0x00, 0x10) + "fragment",
+        contentType: "application/octet-stream",
+      },
+      {
+        url: "https://cdn.example.com/video/frame.mp4",
+        body: String.fromCharCode(0x00, 0x00, 0x00, 0x18) + "ftypisom",
+        contentType: "video/mp4",
+      },
+      {
+        url: "https://cdn.example.com/images/preview.gif",
+        body: "GIF89a",
+        contentType: "image/gif",
+      },
+    ];
+    for (const fixture of fixtures) {
+      class FakeXhr {
+        constructor() {
+          this.listeners = new Map();
+          this.status = 200;
+          this.responseType = "arraybuffer";
+          this.response = new TextEncoder().encode(fixture.body).buffer;
+          this.responseURL = fixture.url;
+        }
+        addEventListener(type, listener) {
+          const entries = this.listeners.get(type) || [];
+          entries.push(listener);
+          this.listeners.set(type, entries);
+        }
+        getResponseHeader(name) {
+          return name.toLowerCase() === "content-type" ? fixture.contentType : null;
+        }
+        open(method, requestUrl) { this.method = method; this.url = requestUrl; }
+        send() {
+          for (const listener of this.listeners.get("load") || []) {
+            listener.call(this, {
+              loaded: this.response.byteLength,
+              isTrusted: true,
+            });
+          }
+        }
+      }
+
+      const page = createPage();
+      page.XMLHttpRequest = FakeXhr;
+      const candidates = [];
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data && event.data.type === "candidate") {
+          candidates.push(event.data);
+        }
+      });
+
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      const xhr = new page.XMLHttpRequest();
+      xhr.open("GET", fixture.url);
+      xhr.send();
+      await flushTasks();
+
+      assert.deepEqual(candidates, [], fixture.url + " is not a playlist");
+    }
+  });
+
   test("sniffs DASH fetch responses with the standard manifest MIME type", async () => {
     const url = "https://cdn.example.com/api/dash?token=opaque";
     const response = new Response(
