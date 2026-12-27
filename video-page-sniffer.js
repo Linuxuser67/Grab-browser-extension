@@ -585,7 +585,8 @@
     }
 
     function hasRecentVideoActivity() {
-      return Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
+      return lastVideoActivityAt > 0 &&
+        Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
     }
 
     function findManifestKindInText(value) {
