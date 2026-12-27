@@ -1885,7 +1885,7 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     }
     assert.equal(activeImageReads, 4, "four disguised response reads occupy their own pool");
 
-    const manifest = new BlobXhr(
+    const manifest = new page.XMLHttpRequest(
       "https://player.example/api/manifest",
       "application/octet-stream",
       HLS,
