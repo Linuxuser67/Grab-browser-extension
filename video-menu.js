@@ -879,16 +879,15 @@ async function resolvedBlobVideoUrlForFrame(tabId, frameId, targetVideo = null) 
   const manifests = sniffedManifestsForFrame(finds, frameId);
   const sniffTimes = sniffTimesForFrame(finds, frameId);
   const firstSeenTimes = sniffFirstSeenTimesForFrame(finds, frameId);
-  return resolveBlobVideoUrl(
+  return resolveOpaqueVideoUrl(
     tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
   );
 }
 
-/// Shared core of blob resolution: the attributed manifest winner, else a
-/// unique attributed whole-media URL. Used by the shipped per-frame loop
-/// and by the single-element right-click seam above, so the tests that
-/// exercise the seam prove the shipped path too.
-async function resolveBlobVideoUrl(
+/// Resolve any opaque player identity (blob, MediaStream, MediaSource or
+/// WebCodecs canvas) to its attributed manifest, else a unique verified
+/// whole-media URL. The blob-specific right-click seam uses this same core.
+async function resolveOpaqueVideoUrl(
   tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
 ) {
   const attributed = attributedManifestUrlsForVideo(
