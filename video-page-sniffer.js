@@ -1,5 +1,5 @@
 // Main-world response-prefix detector for opaque streaming manifests.
-// It observes only successful GET responses with generic text/binary MIME types.
+// It observes bounded fetch/XHR responses with inspectable MIME types.
 // The original fetch/XHR response is never consumed or replaced.
 (function installVideoPageSniffer(page) {
   "use strict";
@@ -43,6 +43,14 @@
     "application/x-octet-stream",
     "binary/octet-stream",
   ]);
+  const STREAMING_MANIFEST_CONTENT_TYPES = new Set([
+    "application/vnd.apple.mpegurl",
+    "application/x-mpegurl",
+    "application/mpegurl",
+    "audio/mpegurl",
+    "audio/x-mpegurl",
+    "application/dash+xml",
+  ]);
 
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -64,26 +72,32 @@
     return null;
   }
 
-  function genericContentType(value) {
-    const contentType = nativeString(value || "")
+  function normalizedContentType(value) {
+    return nativeString(value || "")
       .toLowerCase()
       .split(";")[0]
       .trim();
-    return GENERIC_CONTENT_TYPES.has(contentType);
+  }
+
+  function genericContentType(value) {
+    return GENERIC_CONTENT_TYPES.has(normalizedContentType(value));
   }
 
   function jsonContentType(value) {
-    const contentType = nativeString(value || "")
-      .toLowerCase()
-      .split(";")[0]
-      .trim();
+    const contentType = normalizedContentType(value);
     return contentType === "application/json" ||
       contentType === "text/json" ||
       /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(contentType);
   }
 
+  function streamingManifestContentType(value) {
+    return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
+  }
+
   function inspectableContentType(value) {
-    return genericContentType(value) || jsonContentType(value);
+    return genericContentType(value) ||
+      jsonContentType(value) ||
+      streamingManifestContentType(value);
   }
 
   const MAX_JSON_MANIFEST_DEPTH = 8;
@@ -299,6 +313,12 @@
       if (normalized) postCandidate(normalized.url, normalized.kind, true);
     }
 
+    // Permit manifest suffixes for response inspection only. inspectText()
+    // still requires a matching HLS/DASH body signature before forwarding.
+    function normalizeObservedResponseUrl(rawUrl) {
+      return normalizeHttpUrl(rawUrl, target, true, true);
+    }
+
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
@@ -342,7 +362,8 @@
       if (!inspectableContentType(contentType)) return;
       const kind = detectManifestKind(value);
       if (kind) {
-        postCandidate(url, kind);
+        // The verified body signature makes the manifest suffix trustworthy.
+        postCandidate(url, kind, true);
         return;
       }
       if (!complete || !jsonContentType(contentType)) return;
@@ -450,7 +471,7 @@
               ? response.headers.get("content-type")
               : "";
             if (!inspectableContentType(contentType)) return;
-            const url = normalizeHttpUrl(response.url || requestUrl(args[0]), target, true);
+            const url = normalizeObservedResponseUrl(response.url || requestUrl(args[0]));
             if (!url || activeBodyReads >= MAX_CONCURRENT_BODY_READS) return;
             activeBodyReads += 1;
             readPrefix(response)
@@ -517,7 +538,7 @@
                 const contentType = this.getResponseHeader("content-type") || "";
                 if (!inspectableContentType(contentType)) return;
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
-                const url = normalizeHttpUrl(this.responseURL || currentUrl, target, true);
+                const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
                 const responseText = this.responseText;
                 if (typeof responseText !== "string") return;
