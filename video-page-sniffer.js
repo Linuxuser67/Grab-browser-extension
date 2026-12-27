@@ -568,6 +568,10 @@
     // authentication token; capture-phase interception only limits exposure
     // to page listeners that run after this hook is installed.
     const nativeReflectApply = Reflect.apply;
+    const nativeReflectGet = Reflect.get;
+    const nativeReflectConstruct = Reflect.construct;
+    const nativeObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+    const nativeObjectDefineProperty = Object.defineProperty;
     const nativeFetch = target.fetch;
     function isMediaStreamVideo(video) {
       try {
@@ -720,6 +724,246 @@
       }
       wrappedCreateObjectURL = null;
     }
+
+    const MAX_WEBCODECS_CANVASES = 20;
+    const MIN_WEBCODECS_CANVAS_SIZE = 120;
+    const WEBCODECS_DRAW_WINDOW_MS = 2500;
+    const WEBCODECS_CANVAS_IDLE_MS = 3000;
+    const webCodecsFrames = new WeakSet();
+    const webCodecsCanvasFramesDrawn = new WeakMap();
+    const webCodecsCanvases = new Map();
+    const canvasMethodPatches = [];
+    const nativeVideoDecoderDescriptor =
+      nativeObjectGetOwnPropertyDescriptor(target, "VideoDecoder");
+    const nativeVideoDecoder = target.VideoDecoder;
+    const nativeVideoFrame = target.VideoFrame;
+    let wrappedVideoDecoder = null;
+    let webCodecsDecoderSeen = false;
+    let webCodecsExpiryTimer = null;
+    let webCodecsCanvasMethodsInstalled = false;
+
+    function recordWebCodecsCanvasDraw(canvas, frame) {
+      try {
+        // Reject normal canvas activity before reading any canvas properties.
+        if (!canvas || !frame || !webCodecsFrames.has(frame)) return;
+        if (
+          canvas.isConnected !== true ||
+          !Number.isFinite(canvas.width) ||
+          !Number.isFinite(canvas.height) ||
+          canvas.width < MIN_WEBCODECS_CANVAS_SIZE ||
+          canvas.height < MIN_WEBCODECS_CANVAS_SIZE ||
+          !Number.isFinite(frame.codedWidth) ||
+          !Number.isFinite(frame.codedHeight) ||
+          frame.codedWidth < MIN_WEBCODECS_CANVAS_SIZE ||
+          frame.codedHeight < MIN_WEBCODECS_CANVAS_SIZE
+        ) return;
+        if (typeof canvas.getBoundingClientRect === "function") {
+          const rect = canvas.getBoundingClientRect();
+          if (
+            !rect ||
+            rect.width < MIN_WEBCODECS_CANVAS_SIZE ||
+            rect.height < MIN_WEBCODECS_CANVAS_SIZE
+          ) return;
+        }
+
+        const now = Date.now();
+        let record = webCodecsCanvases.get(canvas);
+        if (!record || now - record.lastDrawAt > WEBCODECS_DRAW_WINDOW_MS) {
+          if (!record && webCodecsCanvases.size >= MAX_WEBCODECS_CANVASES) {
+            webCodecsCanvases.delete(webCodecsCanvases.keys().next().value);
+          }
+          let elementId = record && record.elementId;
+          if (!Number.isSafeInteger(elementId)) {
+            if (nextId > CLOSED_SHADOW_ID_MAX) return;
+            elementId = nextId++;
+          }
+          record = {
+            elementId,
+            drawCount: 0,
+            lastDrawAt: now,
+            height: Math.floor(canvas.height),
+          };
+        }
+        let framesDrawn = webCodecsCanvasFramesDrawn.get(canvas);
+        if (!framesDrawn) {
+          framesDrawn = new WeakSet();
+          webCodecsCanvasFramesDrawn.set(canvas, framesDrawn);
+        }
+        if (framesDrawn.has(frame)) return;
+        framesDrawn.add(frame);
+        record.drawCount = Math.min(record.drawCount + 1, 3);
+        record.lastDrawAt = now;
+        record.height = Math.floor(canvas.height);
+        webCodecsCanvases.delete(canvas);
+        webCodecsCanvases.set(canvas, record);
+        if (record.drawCount >= 3) scheduleReport();
+        scheduleWebCodecsCanvasExpiry();
+      } catch {
+        // Drawing diagnostics are optional and must not break rendering.
+      }
+    }
+
+    function scheduleWebCodecsCanvasExpiry() {
+      if (!active || webCodecsExpiryTimer !== null || webCodecsCanvases.size === 0) return;
+      webCodecsExpiryTimer = nativeReflectApply(nativeSetTimeout, target, [() => {
+        webCodecsExpiryTimer = null;
+        if (!active) return;
+        const now = Date.now();
+        for (const [canvas, record] of webCodecsCanvases) {
+          if (
+            canvas.isConnected !== true ||
+            now - record.lastDrawAt > WEBCODECS_CANVAS_IDLE_MS
+          ) webCodecsCanvases.delete(canvas);
+        }
+        scheduleReport();
+        if (webCodecsCanvases.size > 0) scheduleWebCodecsCanvasExpiry();
+      }, WEBCODECS_CANVAS_IDLE_MS + 50]);
+    }
+
+    function installVideoDecoderHook() {
+      if (
+        wrappedVideoDecoder ||
+        typeof nativeVideoDecoder !== "function" ||
+        target.VideoDecoder !== nativeVideoDecoder
+      ) return;
+      try {
+        let wrapper;
+        wrapper = new Proxy(nativeVideoDecoder, {
+          construct(constructor, args, newTarget) {
+            let forwardedArgs = args;
+            let wrapsOutput = false;
+            try {
+              const init = args[0];
+              const output = init && nativeReflectGet(init, "output", init);
+              if (typeof output === "function") {
+                const wrappedOutput = function (frame, ...callbackArgs) {
+                  try {
+                    if (
+                      typeof nativeVideoFrame === "function" &&
+                      frame instanceof nativeVideoFrame
+                    ) webCodecsFrames.add(frame);
+                  } catch {
+                    // Cross-realm and page-controlled frame values are ignored.
+                  }
+                  return nativeReflectApply(output, this, [frame, ...callbackArgs]);
+                };
+                const wrappedInit = new Proxy(init, {
+                  get(dictionary, property, receiver) {
+                    return property === "output"
+                      ? wrappedOutput
+                      : nativeReflectGet(dictionary, property, receiver);
+                  },
+                });
+                forwardedArgs = args.slice();
+                forwardedArgs[0] = wrappedInit;
+                wrapsOutput = true;
+              }
+            } catch {
+              // A page-owned init dictionary must not prevent native creation.
+            }
+            const instance = nativeReflectConstruct(
+              constructor,
+              forwardedArgs,
+              newTarget === wrapper ? constructor : newTarget,
+            );
+            if (wrapsOutput) {
+              webCodecsDecoderSeen = true;
+              installCanvasMethodHooks();
+            }
+            return instance;
+          },
+          get(constructor, property) {
+            const value = nativeReflectGet(constructor, property, constructor);
+            return property === "isConfigSupported" && typeof value === "function"
+              ? value.bind(constructor)
+              : value;
+          },
+        });
+        target.VideoDecoder = wrapper;
+        if (target.VideoDecoder === wrapper) wrappedVideoDecoder = wrapper;
+      } catch {
+        // Native WebCodecs playback continues if the global cannot be wrapped.
+      }
+    }
+
+    function installCanvasMethodHook(constructor, methodName, sourceIndex) {
+      const prototype = constructor && constructor.prototype;
+      if (!prototype) return;
+      let descriptor;
+      try {
+        descriptor = nativeObjectGetOwnPropertyDescriptor(prototype, methodName);
+      } catch {
+        return;
+      }
+      if (!descriptor || typeof descriptor.value !== "function") return;
+      const nativeMethod = descriptor.value;
+      try {
+        const wrapper = new Proxy(nativeMethod, {
+          apply(method, thisArg, args) {
+            const result = nativeReflectApply(method, thisArg, args);
+            try {
+              const source = args[sourceIndex < 0 ? args.length + sourceIndex : sourceIndex];
+              if (source && webCodecsFrames.has(source)) {
+                recordWebCodecsCanvasDraw(thisArg && thisArg.canvas, source);
+              }
+            } catch {
+              // Page-owned rendering contexts are optional diagnostics.
+            }
+            return result;
+          },
+        });
+        nativeObjectDefineProperty(prototype, methodName, { ...descriptor, value: wrapper });
+        if (prototype[methodName] === wrapper) {
+          canvasMethodPatches.push({ prototype, methodName, descriptor, wrapper });
+        }
+      } catch {
+        // Some native rendering methods are non-configurable in hardened realms.
+      }
+    }
+
+    function installCanvasMethodHooks() {
+      if (webCodecsCanvasMethodsInstalled) return;
+      webCodecsCanvasMethodsInstalled = true;
+      installCanvasMethodHook(target.CanvasRenderingContext2D, "drawImage", 0);
+      for (const constructor of [
+        target.WebGLRenderingContext,
+        target.WebGL2RenderingContext,
+      ]) {
+        installCanvasMethodHook(constructor, "texImage2D", -1);
+        installCanvasMethodHook(constructor, "texSubImage2D", -1);
+      }
+    }
+
+    function installWebCodecsCanvasHooks() {
+      installVideoDecoderHook();
+      if (webCodecsDecoderSeen) installCanvasMethodHooks();
+    }
+
+    function restoreWebCodecsCanvasHooks() {
+      if (wrappedVideoDecoder && target.VideoDecoder === wrappedVideoDecoder) {
+        try {
+          if (nativeVideoDecoderDescriptor) {
+            nativeObjectDefineProperty(target, "VideoDecoder", nativeVideoDecoderDescriptor);
+          } else {
+            delete target.VideoDecoder;
+          }
+        } catch {
+          // Do not overwrite a page-owned replacement.
+        }
+      }
+      wrappedVideoDecoder = null;
+      for (const patch of canvasMethodPatches.splice(0)) {
+        try {
+          if (patch.prototype[patch.methodName] === patch.wrapper) {
+            nativeObjectDefineProperty(patch.prototype, patch.methodName, patch.descriptor);
+          }
+        } catch {
+          // Do not overwrite a page-owned replacement.
+        }
+      }
+      webCodecsCanvasMethodsInstalled = false;
+    }
+
     let documentObserver = null;
     let closedShadowPort = null;
     // A promoted port proves itself alive by carrying one message. Until
@@ -936,6 +1180,25 @@
         }
       }
 
+      for (const [canvas, record] of webCodecsCanvases) {
+        if (
+          record.drawCount < 3 ||
+          canvas.isConnected !== true ||
+          Date.now() - record.lastDrawAt > WEBCODECS_CANVAS_IDLE_MS
+        ) {
+          webCodecsCanvases.delete(canvas);
+          continue;
+        }
+        if (videos.length >= CLOSED_SHADOW_MAX_VIDEOS) break;
+        videos.push({
+          src: null,
+          blob: false,
+          webCodecsCanvas: true,
+          elementId: record.elementId,
+          height: record.height,
+        });
+      }
+
       const currentSources = new nativeSet(
         videos.map((video) => {
           const source = video.src || video.blobUrl;
@@ -943,6 +1206,7 @@
           if (!Number.isSafeInteger(video.elementId)) return null;
           if (video.mediaStream === true) return `media-stream:${video.elementId}`;
           if (video.mediaSource === true) return `media-source:${video.elementId}`;
+          if (video.webCodecsCanvas === true) return `webcodecs-canvas:${video.elementId}`;
           return null;
         }).filter((source) => typeof source === "string" && source.length > 0),
       );
@@ -953,7 +1217,8 @@
           const soleRemovedSource = removedSources.length === 1 ? removedSources[0] : null;
           const lifecycleSource = soleRemovedSource &&
             !soleRemovedSource.startsWith("media-stream:") &&
-            !soleRemovedSource.startsWith("media-source:")
+            !soleRemovedSource.startsWith("media-source:") &&
+            !soleRemovedSource.startsWith("webcodecs-canvas:")
             ? soleRemovedSource
             : null;
           noteLifecycle("reset", lifecycleSource, Date.now());
@@ -1193,12 +1458,19 @@
       for (const [root, record] of roots) disconnectRoot(root, record);
       restoreHook();
       restoreMediaSourceUrlHook();
+      restoreWebCodecsCanvasHooks();
+      if (webCodecsExpiryTimer !== null) {
+        nativeReflectApply(nativeClearTimeout, target, [webCodecsExpiryTimer]);
+      }
+      webCodecsExpiryTimer = null;
+      webCodecsCanvases.clear();
     }
 
     function start() {
       setClosedShadowReady(true);
       installHook();
       installMediaSourceUrlHook();
+      installWebCodecsCanvasHooks();
       if (roots.size > 0) observeDocument();
       for (const [root, record] of roots) connectRoot(root, record);
       reportSnapshot(true);

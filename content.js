@@ -227,7 +227,8 @@ function normalizeClosedShadowVideoReport(rawVideos) {
     }
     const mediaStream = raw.mediaStream === true && !src && !blobUrl;
     const mediaSource = raw.mediaSource === true && !src && (!raw.blob || blobUrl !== null);
-    if (!src && !blobUrl && !mediaStream && !mediaSource) continue;
+    const webCodecsCanvas = raw.webCodecsCanvas === true && !src && !blobUrl && raw.blob !== true;
+    if (!src && !blobUrl && !mediaStream && !mediaSource && !webCodecsCanvas) continue;
     if (
       !Number.isSafeInteger(raw.elementId) ||
       raw.elementId < CLOSED_SHADOW_VIDEO_ID_MIN ||
@@ -238,6 +239,7 @@ function normalizeClosedShadowVideoReport(rawVideos) {
     if (!identity) {
       if (mediaStream) identity = `media-stream:${raw.elementId}`;
       else if (mediaSource) identity = `media-source:${raw.elementId}`;
+      else if (webCodecsCanvas) identity = `webcodecs-canvas:${raw.elementId}`;
     }
     if (identity && seen.has(identity)) continue;
     if (identity) seen.add(identity);
@@ -245,6 +247,7 @@ function normalizeClosedShadowVideoReport(rawVideos) {
     const item = { src, blob: !src && blobUrl !== null };
     if (mediaStream) item.mediaStream = true;
     if (mediaSource) item.mediaSource = true;
+    if (webCodecsCanvas) item.webCodecsCanvas = true;
     if (blobUrl) item.blobUrl = blobUrl;
     const height = normalizedClosedShadowVideoHeight(raw.height);
     if (height > 0) item.height = height;
@@ -279,9 +282,15 @@ function mergeClosedShadowVideoSnapshot(openVideos, closedVideos) {
     if (!identity && Number.isSafeInteger(video.elementId)) {
       if (video.mediaStream === true) identity = `media-stream:${video.elementId}`;
       else if (video.mediaSource === true) identity = `media-source:${video.elementId}`;
+      else if (video.webCodecsCanvas === true) identity = `webcodecs-canvas:${video.elementId}`;
     }
     if (identity && seen.has(identity)) continue;
-    if (!identity && video.mediaStream !== true && video.mediaSource !== true) continue;
+    if (
+      !identity &&
+      video.mediaStream !== true &&
+      video.mediaSource !== true &&
+      video.webCodecsCanvas !== true
+    ) continue;
     if (identity) seen.add(identity);
     merged.push(video);
     if (merged.length >= MAX_CLOSED_SHADOW_VIDEO_ITEMS) break;
@@ -300,7 +309,8 @@ function emptyVideoSnapshotRetirement(previousSources, currentVideos, lifecycle)
   const soleSource = previousSources.length === 1 ? previousSources[0] : null;
   const lifecycleSource = soleSource &&
     !soleSource.startsWith("media-stream:") &&
-    !soleSource.startsWith("media-source:")
+    !soleSource.startsWith("media-source:") &&
+    !soleSource.startsWith("webcodecs-canvas:")
     ? soleSource
     : null;
   return {
@@ -685,6 +695,7 @@ if (
         if (!Number.isSafeInteger(video.elementId)) return null;
         if (video.mediaStream === true) return `media-stream:${video.elementId}`;
         if (video.mediaSource === true) return `media-source:${video.elementId}`;
+        if (video.webCodecsCanvas === true) return `webcodecs-canvas:${video.elementId}`;
         return null;
       })
       .filter((source) => typeof source === "string" && source.length > 0);

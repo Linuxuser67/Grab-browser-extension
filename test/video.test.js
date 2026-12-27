@@ -6046,6 +6046,27 @@ describe("context menu: one flat submenu, one click to Grab", () => {
   const sent = (chrome) =>
     chrome._calls.filter(([n]) => n === "handoff").map(([, url]) => url);
 
+  test("shows a disabled diagnostic row for WebCodecs canvas playback", async () => {
+    const { chrome, items } = await build({
+      manifestUrl: null,
+      videos: [{
+        src: null,
+        blob: false,
+        webCodecsCanvas: true,
+        elementId: 42,
+        title: "Canvas player",
+      }],
+      title: "Canvas player",
+    });
+    const rows = rowsOf(items);
+
+    assert.deepEqual(rows.map((row) => row.title), [
+      "WebCodecs canvas video detected — no downloadable URL",
+    ]);
+    assert.equal(rows[0].enabled, false);
+    assert.deepEqual(sent(chrome), [], "the diagnostic never initiates a download handoff");
+  });
+
   test("shows an MSE diagnostic when a MediaSource blob has no downloadable manifest", async () => {
     const blobUrl = "blob:https://player.example/media-source";
     const { chrome, items } = await build({
@@ -10796,6 +10817,20 @@ describe("video item normalization bounds", () => {
     assert.equal(capped[0].loadStartedAt, undefined, "loadStartedAt beyond +60s is dropped");
     assert.equal(capped[1].elementId, 1_000_000_000, "elementId at the cap is kept");
     assert.equal(capped[1].loadStartedAt, now + 30_000, "loadStartedAt within +60s is kept");
+  });
+
+  test("retains source-less WebCodecs canvas state only with a bounded element identity", () => {
+    const bg = loadBackground(makeChrome());
+    const videos = bg.normalizeVideoReport([
+      { src: null, blob: false, webCodecsCanvas: true, elementId: 42 },
+      { src: null, blob: false, webCodecsCanvas: true, elementId: 1_000_000_001 },
+      { src: null, blob: false, webCodecsCanvas: true },
+    ]);
+
+    assert.equal(videos.length, 1);
+    assert.equal(videos[0].webCodecsCanvas, true);
+    assert.equal(videos[0].elementId, 42);
+    assert.equal(videos[0].src, null);
   });
 
   test("retains source-less MediaSource state only with a bounded element identity", () => {

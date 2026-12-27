@@ -1531,6 +1531,16 @@ function hasMediaSourceVideo(finds) {
   }
   return false;
 }
+/// True when WebCodecs-decoded frames are repeatedly rendered into a canvas.
+function hasWebCodecsCanvasVideo(finds) {
+  if (!finds || !(finds.frames instanceof Map)) return false;
+  for (const videos of finds.frames.values()) {
+    if (Array.isArray(videos) && videos.some((video) => video && video.webCodecsCanvas === true)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 async function doRefreshVideoMenu(tabId) {
   await restoreVideoFinds(tabId);
@@ -1564,6 +1574,8 @@ async function doRefreshVideoMenu(tabId) {
     tabId === videoUi.activeTabId && hasMediaStreamVideo(finds);
   const mediaSourceDetected =
     tabId === videoUi.activeTabId && hasMediaSourceVideo(finds);
+  const webCodecsCanvasDetected =
+    tabId === videoUi.activeTabId && hasWebCodecsCanvasVideo(finds);
   const heights = new Map(
     domVideosFor(tabId)
       .filter((v) => v && v.src && v.height > 0)
@@ -1622,7 +1634,10 @@ async function doRefreshVideoMenu(tabId) {
   const menuRows = entries.flatMap((entry) =>
     entry.rows.map((row) => ({ url: row.url, frameId: entry.frameId })),
   );
-  const menuTabId = entries.length > 0 || mediaStreamDetected || mediaSourceDetected ? tabId : null;
+  const menuTabId =
+    entries.length > 0 || mediaStreamDetected || mediaSourceDetected || webCodecsCanvasDetected
+      ? tabId
+      : null;
   const menuUrls = menuRows.map((row) => row.url);
   const menuFrames = menuRows.map((row) => row.frameId);
   // The context-menu opt-out scopes to the submenu only: detection and
@@ -1647,6 +1662,7 @@ async function doRefreshVideoMenu(tabId) {
     entries.map((entry) => entry.rows.map((row) => row.quality)),
     mediaStreamDetected,
     mediaSourceDetected,
+    webCodecsCanvasDetected,
   ]);
   if (lastMenuSignatureTabId === tabId && lastMenuSignature === signature) {
     const currentUrls = videoUi.menuUrls;
@@ -1670,7 +1686,7 @@ async function doRefreshVideoMenu(tabId) {
   videoUi.menuTabId = menuTabId;
   videoUi.menuUrls = menuUrls;
   videoUi.menuFrames = menuFrames;
-  if (entries.length === 0 && !mediaStreamDetected && !mediaSourceDetected) {
+  if (entries.length === 0 && !mediaStreamDetected && !mediaSourceDetected && !webCodecsCanvasDetected) {
     lastMenuSignatureTabId = tabId;
     lastMenuSignature = signature;
     persistMenuSnapshot(menuTabId, [], []);
@@ -1729,6 +1745,15 @@ async function doRefreshVideoMenu(tabId) {
       id: "grabVideoStatus:media-source",
       parentId: VIDEO_PARENT_ID,
       title: "MediaSource video detected — no downloadable URL",
+      contexts,
+      enabled: false,
+    });
+  }
+  if (webCodecsCanvasDetected && entries.length === 0) {
+    safeMenuCreate({
+      id: "grabVideoStatus:webcodecs-canvas",
+      parentId: VIDEO_PARENT_ID,
+      title: "WebCodecs canvas video detected — no downloadable URL",
       contexts,
       enabled: false,
     });

@@ -1283,6 +1283,123 @@ describe("closed Shadow DOM observer", () => {
       emptyVideoSnapshotRetirement(["media-source:42"], [], null),
       { lifecycle: "reset", source: null },
     );
+    assert.deepEqual(
+      emptyVideoSnapshotRetirement(["webcodecs-canvas:42"], [], null),
+      { lifecycle: "reset", source: null },
+    );
+  });
+
+  test("reports only repeated WebCodecs VideoFrame draws to a large canvas", async () => {
+    const page = createPage();
+    const reports = [];
+    const outputs = [];
+    class FakeVideoDecoder {
+      constructor(init) {
+        this.output = init.output;
+      }
+    }
+    class FakeVideoFrame {
+      constructor({ codedWidth, codedHeight }) {
+        this.codedWidth = codedWidth;
+        this.codedHeight = codedHeight;
+      }
+      close() {}
+    }
+    class FakeCanvasRenderingContext2D {
+      constructor(canvas) {
+        this.canvas = canvas;
+      }
+      drawImage() {}
+    }
+    page.VideoDecoder = FakeVideoDecoder;
+    page.VideoFrame = FakeVideoFrame;
+    page.CanvasRenderingContext2D = FakeCanvasRenderingContext2D;
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, reports);
+
+    const smallVisibleCanvas = {
+      width: 640,
+      height: 360,
+      isConnected: true,
+      getBoundingClientRect() { return { width: 80, height: 45 }; },
+    };
+    const smallVisibleContext = new page.CanvasRenderingContext2D(smallVisibleCanvas);
+    const decoder = new page.VideoDecoder({
+      output(frame) { outputs.push(frame); },
+    });
+    for (let index = 0; index < 3; index += 1) {
+      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
+      decoder.output(frame);
+      smallVisibleContext.drawImage(frame, 0, 0);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(
+      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
+      false,
+      "a large backing store displayed below the minimum size is ignored",
+    );
+
+    const canvas = {
+      width: 640,
+      height: 360,
+      isConnected: true,
+      getBoundingClientRect() { return { width: 640, height: 360 }; },
+    };
+    const context = new page.CanvasRenderingContext2D(canvas);
+    context.drawImage({ width: 640, height: 360 }, 0, 0);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(
+      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
+      false,
+      "ordinary canvas drawing is not sufficient evidence of WebCodecs playback",
+    );
+
+    for (let index = 0; index < 3; index += 1) {
+      const nonVideoFrame = { codedWidth: 640, codedHeight: 360, timestamp: index };
+      decoder.output(nonVideoFrame);
+      context.drawImage(nonVideoFrame, 0, 0);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(
+      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
+      false,
+      "frame-shaped objects that are not native VideoFrames are ignored",
+    );
+
+    const repeatedFrame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
+    decoder.output(repeatedFrame);
+    for (let index = 0; index < 3; index += 1) context.drawImage(repeatedFrame, 0, 0);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(
+      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
+      false,
+      "drawing the same decoded frame repeatedly is not new playback activity",
+    );
+
+    await bridgeRequestSnapshot();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(
+      reports.at(-1).videos.some((video) => video.webCodecsCanvas === true),
+      false,
+      "an unrelated snapshot cannot publish a canvas before three distinct frames",
+    );
+
+    for (let index = 0; index < 3; index += 1) {
+      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
+      decoder.output(frame);
+      context.drawImage(frame, 0, 0);
+    }
+
+    const report = await waitForReport(reports, (next) =>
+      next.videos.some((video) => video.webCodecsCanvas === true)
+    );
+    const player = report.videos.find((video) => video.webCodecsCanvas === true);
+    assert.equal(outputs.length, 10, "the wrapped output callback forwards every decoder frame");
+    assert.equal(player.src, null);
+    assert.equal(player.blob, false);
+    assert.ok(Number.isSafeInteger(player.elementId));
+    assert.equal(player.height, 360);
   });
 
   test("identifies MediaSource object URLs but leaves ordinary Blob URLs unclassified", async () => {
@@ -2056,6 +2173,19 @@ describe("closed Shadow DOM report validation and merge", () => {
     assert.equal(merged.length, 2);
     assert.strictEqual(merged[0], openVideo);
     assert.equal(merged[1].blobUrl, "blob:https://player.example/opaque");
+  });
+
+  test("normalizes source-less WebCodecs canvas diagnostics with bounded element ids", () => {
+    const normalized = normalizeClosedShadowVideoReport([
+      { src: null, blob: false, webCodecsCanvas: true, elementId: 900_000_042, height: 360 },
+      { src: null, blob: false, webCodecsCanvas: true, elementId: 899_999_999 },
+      { src: null, blob: false, webCodecsCanvas: true },
+    ]);
+
+    assert.equal(normalized.length, 1);
+    assert.equal(normalized[0].webCodecsCanvas, true);
+    assert.equal(normalized[0].src, null);
+    assert.equal(normalized[0].height, 360);
   });
 
   test("closed-root lifecycle metadata accepts only known source identities", () => {
