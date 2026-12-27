@@ -774,6 +774,25 @@ describe("classifyStream", () => {
     );
   });
 
+  test("query format hints do not override known non-manifest resource paths", () => {
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/video/clip.mp4?format=m3u8", "application/octet-stream"),
+      "media",
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/video/segment.ts?format=m3u8", "application/octet-stream"),
+      null,
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/video/poster.jpg?format=m3u8", "application/octet-stream"),
+      null,
+    );
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/video/captions.vtt?format=m3u8", "application/octet-stream"),
+      "caption",
+    );
+  });
+
   test("audio-typed HLS responses and non-video thumbnails are ignored", () => {
     // Caption .vtt responses are now classified separately (see caption tests).
     assert.equal(

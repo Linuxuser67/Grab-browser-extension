@@ -1682,6 +1682,26 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     );
   });
 
+  test("accepts a complete JSON response exactly at the 512 KiB limit", async () => {
+    const prefix = `{"hls_url":${JSON.stringify(HLS_URL)},"pad":"`;
+    const suffix = '"}';
+    const paddingLength = 512 * 1024 - Buffer.byteLength(prefix) - Buffer.byteLength(suffix);
+    const body = prefix + "x".repeat(paddingLength) + suffix;
+    assert.equal(Buffer.byteLength(body), 512 * 1024);
+    assert.deepEqual(
+      await candidatesFor(body, "application/json"),
+      [HLS_URL],
+    );
+  });
+
+  test("finds a DASH manifest body served with an image MIME type", async () => {
+    const body = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
+    assert.deepEqual(
+      await candidatesFor(body, "image/png"),
+      ["https://player.example/api/opaque"],
+    );
+  });
+
   test("inspects XHR responseType blob manifest bodies", async () => {
     class BlobXhr {
       constructor() {
