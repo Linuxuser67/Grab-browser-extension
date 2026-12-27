@@ -1863,12 +1863,8 @@ describe("manifests hidden by response MIME and JSON shape", () => {
 
     const page = createPage();
     page.XMLHttpRequest = class extends BlobXhr {
-      constructor() {
-        super(
-          "https://player.example/api/image",
-          "image/png",
-          "ordinary image response",
-        );
+      constructor(url, contentType, body) {
+        super(url, contentType, body);
       }
     };
     const found = [];
@@ -1879,7 +1875,7 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     page.postMessage({ channel: CHANNEL, type: "ready" });
 
     for (let index = 0; index < 4; index += 1) {
-      const xhr = new BlobXhr(
+      const xhr = new page.XMLHttpRequest(
         "https://player.example/api/image/" + index,
         "image/png",
         "ordinary image response",
