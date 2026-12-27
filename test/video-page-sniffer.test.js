@@ -1477,12 +1477,12 @@ describe("JSON API manifest URL discovery", () => {
       await Promise.all(stalledJsonResponses.map((entry) => entry.readStarted));
       assert.equal(startedReads, 4, "all four JSON inspections are waiting on their response bodies");
 
-      await page.fetch("https://cdn.example.com/api/opaque-hls");
+      await page.fetch("https://cdn.example.com/video/master.m3u8");
       await flushTasks();
 
       assert.deepEqual(
         candidates.map(({ url, kind }) => ({ url, kind })),
-        [{ url: "https://cdn.example.com/api/opaque-hls", kind: "hls" }],
+        [{ url: "https://cdn.example.com/video/master.m3u8", kind: "hls" }],
         "JSON body reads must not consume the separate manifest inspection budget",
       );
     } finally {
