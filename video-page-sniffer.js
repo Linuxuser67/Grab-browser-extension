@@ -589,10 +589,10 @@
       const text = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
       const direct = detectManifestKind(text);
       if (direct) {
-        const markerEnd = direct === "hls" ? 7 : 0;
-        if (direct !== "hls" || text[markerEnd] === undefined ||
-            text[markerEnd] === "\n" || text[markerEnd] === "\r" ||
-            text[markerEnd] === " " || text[markerEnd] === "\t") return direct;
+        const next = direct === "hls" ? text[7] : "";
+        // Do not accept malformed prefixes such as #EXTM3Ugarbage, but
+        // tolerate any non-token delimiter used by otherwise valid bodies.
+        if (direct !== "hls" || !next || !/[A-Za-z0-9]/.test(next)) return direct;
       }
 
       const documentPrefix = text.slice(0, 4096).trimStart().toLowerCase();
