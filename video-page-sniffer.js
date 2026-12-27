@@ -153,10 +153,11 @@
 
   function isManifestLikeUrl(value, target) {
     try {
-      const url = new nativeUrl(value, target && target.location && target.location.href);
-      const path = url.pathname.toLowerCase();
-      if (/\\.(?:m3u8|m3u|mpd)$/i.test(path)) return true;
-      return /(?:^|[\\/_.-])(?:manifest|playlist|master|chunklist|stream|live|hls|dash)(?:[\\/_.-]|$)/i.test(path);
+      const path = new nativeUrl(value, target && target.location && target.location.href)
+        .pathname.toLowerCase();
+      if ([".m3u8", ".m3u", ".mpd"].some((suffix) => path.endsWith(suffix))) return true;
+      return ["manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash"]
+        .some((token) => path.includes(token));
     } catch {
       return false;
     }
@@ -166,7 +167,11 @@
     try {
       const path = new nativeUrl(value, target && target.location && target.location.href)
         .pathname.toLowerCase();
-      return /\\.(?:ts|m4s|mp4|m4a|aac|mp3|webm|mkv|mpg|mpeg|ogg|oga|opus|wav|wma|flac|woff2?|ttf|otf|eot)$/i.test(path);
+      return [
+        ".ts", ".m4s", ".mp4", ".m4a", ".aac", ".mp3", ".webm", ".mkv",
+        ".mpg", ".mpeg", ".ogg", ".oga", ".opus", ".wav", ".wma", ".flac",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+      ].some((suffix) => path.endsWith(suffix));
     } catch {
       return true;
     }
@@ -174,10 +179,15 @@
 
   function isLikelyStaticImageUrl(value, target) {
     try {
-      const path = new nativeUrl(value, target && target.location && target.location.href)
-        .pathname.toLowerCase();
-      return /(?:^|\\/)(?:images?|posters?|thumbnails?|avatars?|logos?|covers?|sprites?)(?:\\/|$)/i.test(path) ||
-        /(?:^|[\\/_-])(?:poster|thumbnail|avatar|logo|cover|sprite)(?:[._-]|$)/i.test(path);
+      const segments = new nativeUrl(value, target && target.location && target.location.href)
+        .pathname.toLowerCase().split("/");
+      const staticNames = ["image", "images", "poster", "posters", "thumbnail",
+        "thumbnails", "avatar", "avatars", "logo", "logos", "cover", "covers",
+        "sprite", "sprites"];
+      return segments.some((segment) =>
+        staticNames.includes(segment) ||
+        staticNames.some((name) => segment.startsWith(name + "-") || segment.startsWith(name + "_"))
+      );
     } catch {
       return true;
     }
@@ -575,27 +585,65 @@
     function findManifestKindInText(value) {
       const text = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
       const direct = detectManifestKind(text);
-      if (direct) return direct;
+      if (direct) {
+        const markerEnd = direct === "hls" ? 7 : 0;
+        if (direct !== "hls" || text[markerEnd] === undefined ||
+            text[markerEnd] === "\n" || text[markerEnd] === "\r" ||
+            text[markerEnd] === " " || text[markerEnd] === "\t") return direct;
+      }
 
-      const documentPrefix = text.slice(0, 4096);
-      if (/<(?:!doctype\\s+html|html(?:\\s|>))/i.test(documentPrefix)) return null;
+      const documentPrefix = text.slice(0, 4096).trimStart().toLowerCase();
+      if (documentPrefix.startsWith("<!doctype html") ||
+          documentPrefix.startsWith("<html") ||
+          documentPrefix.startsWith("<script")) return null;
 
       const hlsIndex = text.indexOf("#EXTM3U");
       if (hlsIndex > 0) {
         const next = text[hlsIndex + 7];
-        if (next === undefined || next === "\\n" || next === "\\r" ||
-            next === " " || next === "\\t") return "hls";
+        if (next === undefined || next === "\n" || next === "\r" ||
+            next === " " || next === "\t") return "hls";
       }
 
-      const dashMatch = /<(?:[\\w.-]+:)?MPD(?=[\\s>])/i.exec(text);
-      return dashMatch ? "dash" : null;
+      let cursor = text.indexOf("<");
+      while (cursor >= 0) {
+        if (text[cursor + 1] !== "/") {
+          let end = cursor + 1;
+          while (end < text.length) {
+            const code = text.charCodeAt(end);
+            const valid = (code >= 65 && code <= 90) ||
+              (code >= 97 && code <= 122) ||
+              (code >= 48 && code <= 57) ||
+              code === 45 || code === 46 || code === 58 || code === 95;
+            if (!valid) break;
+            end += 1;
+          }
+          const name = text.slice(cursor + 1, end).split(":").pop();
+          if (name && name.toUpperCase() === "MPD" &&
+              (text[end] === ">" || text[end] === " " ||
+               text[end] === "\n" || text[end] === "\r" || text[end] === "\t")) {
+            return "dash";
+          }
+        }
+        cursor = text.indexOf("<", cursor + 1);
+      }
+      return null;
     }
 
     function decodeBase64ManifestPrefix(value) {
       if (!nativeAtob) return null;
-      let encoded = nativeString(value || "").slice(0, MAX_PREFIX_BYTES)
-        .replace(/[\\t\\r\\n ]/g, "");
-      if (encoded.length < 8 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(encoded)) return null;
+      const source = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
+      let encoded = "";
+      for (let index = 0; index < source.length; index += 1) {
+        const code = source.charCodeAt(index);
+        if (code === 9 || code === 10 || code === 13 || code === 32) continue;
+        const valid = (code >= 65 && code <= 90) ||
+          (code >= 97 && code <= 122) ||
+          (code >= 48 && code <= 57) ||
+          code === 43 || code === 47 || code === 45 || code === 95 || code === 61;
+        if (!valid) return null;
+        encoded += source[index];
+      }
+      if (encoded.length < 8) return null;
       encoded = encoded.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
       if (encoded.length % 4 === 1) encoded = encoded.slice(0, -1);
       if (encoded.length < 8) return null;
@@ -613,10 +661,18 @@
     }
 
     function multipartParts(value, contentType) {
-      const match = /boundary\\s*=\\s*(?:"([^"]+)"|([^;\\s]+))/i.exec(
-        nativeString(contentType || ""),
-      );
-      const boundary = match && (match[1] || match[2]);
+      const parameters = nativeString(contentType || "").split(";");
+      let boundary = null;
+      for (const parameter of parameters.slice(1)) {
+        const trimmed = parameter.trim();
+        if (trimmed.slice(0, 9).toLowerCase() === "boundary=") {
+          boundary = trimmed.slice(9).trim();
+          if (boundary.startsWith('"') && boundary.endsWith('"')) {
+            boundary = boundary.slice(1, -1);
+          }
+          break;
+        }
+      }
       if (!boundary || boundary.length > MAX_MULTIPART_BOUNDARY_LENGTH) return [];
       const marker = "--" + boundary;
       const text = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
@@ -625,12 +681,11 @@
       while (cursor >= 0 && parts.length < MAX_MULTIPART_PARTS) {
         cursor += marker.length;
         if (text.startsWith("--", cursor)) break;
-        if (text.startsWith("\\r\\n", cursor)) cursor += 2;
-        else if (text.startsWith("\\n", cursor)) cursor += 1;
-        const crlfSeparator = text.indexOf("\\r\\n\\r\\n", cursor);
-        const lfSeparator = text.indexOf("\\n\\n", cursor);
-        let separator = crlfSeparator;
+        if (text.startsWith("\r\n", cursor)) cursor += 2;
+        else if (text.startsWith("\n", cursor)) cursor += 1;
+        let separator = text.indexOf("\r\n\r\n", cursor);
         let separatorLength = 4;
+        const lfSeparator = text.indexOf("\n\n", cursor);
         if (separator < 0 || (lfSeparator >= 0 && lfSeparator < separator)) {
           separator = lfSeparator;
           separatorLength = 2;
@@ -639,15 +694,14 @@
         const bodyStart = separator + separatorLength;
         const nextBoundary = text.indexOf(marker, bodyStart);
         if (nextBoundary < 0) {
-          parts.push(text.slice(bodyStart).replace(/[\\r\\n]+$/, ""));
+          parts.push(text.slice(bodyStart).replace(/[\r\n]+$/, ""));
           break;
         }
         let bodyEnd = nextBoundary;
         while (bodyEnd > bodyStart &&
-            (text[bodyEnd - 1] === "\\r" || text[bodyEnd - 1] === "\\n")) bodyEnd -= 1;
+            (text[bodyEnd - 1] === "\r" || text[bodyEnd - 1] === "\n")) bodyEnd -= 1;
         parts.push(text.slice(bodyStart, bodyEnd));
-        cursor = nextBoundary - 2;
-        if (cursor < 0) cursor = nextBoundary;
+        cursor = nextBoundary;
       }
       return parts;
     }
@@ -703,8 +757,38 @@
          bytes[offset] === 0x0d || bytes[offset] === 0x20)
       ) offset += 1;
       const firstByte = bytes[offset];
-      return firstByte === 0x23 || firstByte === 0x3c ||
-        (jsonContentType(contentType) && (firstByte === 0x7b || firstByte === 0x5b));
+      if (firstByte === 0x23 || firstByte === 0x3c ||
+          (jsonContentType(contentType) && (firstByte === 0x7b || firstByte === 0x5b))) return true;
+      if (bytes.length >= 2 && bytes[0] === 0x2d && bytes[1] === 0x2d) return true;
+
+      const hls = [0x23, 0x45, 0x58, 0x54, 0x4d, 0x33, 0x55];
+      const dash = [0x3c, 0x4d, 0x50, 0x44];
+      for (let index = 0; index < bytes.length; index += 1) {
+        if (
+          (index + hls.length <= bytes.length &&
+            hls.every((byte, offset) => bytes[index + offset] === byte)) ||
+          (index + dash.length <= bytes.length &&
+            dash.every((byte, offset) => bytes[index + offset] === byte))
+        ) return true;
+      }
+
+      // A strict Base64 alphabet check keeps this cheap and avoids decoding
+      // arbitrary binary XHR responses just to test them.
+      let base64Characters = 0;
+      for (const byte of bytes) {
+        if (byte === 9 || byte === 10 || byte === 13 || byte === 32) continue;
+        if (
+          (byte >= 65 && byte <= 90) ||
+          (byte >= 97 && byte <= 122) ||
+          (byte >= 48 && byte <= 57) ||
+          byte === 43 || byte === 47 || byte === 45 || byte === 95 || byte === 61
+        ) {
+          base64Characters += 1;
+          continue;
+        }
+        return false;
+      }
+      return base64Characters >= 16;
     }
 
     async function readPrefix(response, limit = MAX_PREFIX_BYTES) {
@@ -967,33 +1051,40 @@
                     });
                   return;
                 }
-                let responseText;
-                let complete;
-                if (this.responseType === "arraybuffer") {
-                  const response = this.response;
-                  const byteLength = response && response.byteLength;
-                  if (
-                    !nativeNumberIsFinite(byteLength) ||
-                    byteLength < 0 ||
-                    byteLength > MAX_XHR_INSPECTION_BYTES
-                  ) return;
-                  const prefixBytes = new nativeUint8Array(
-                    response,
-                    0,
-                    nativeMathMin(byteLength, limit),
-                  );
-                  // The bounded prefix is cheap to inspect after the MIME and
-                  // URL policy has admitted the response. Base64 bodies and
-                  // multipart bodies do not begin with a manifest delimiter.
-                  if (!mayContainManifestPrefix(prefixBytes, contentType) && !isBinaryResponse) return;
-                  if (isBinaryResponse && !reserveBinaryRead()) return;
-                  responseText = nativeReflectApply(
-                    nativeTextDecode,
-                    new nativeTextDecoder(),
-                    [prefixBytes],
-                  );
-                  complete = byteLength <= limit;
+                if (isBinaryResponse && !reserveBinaryRead()) return;
+                try {
+                  let responseText;
+                  let complete;
+                  if (this.responseType === "arraybuffer") {
+                    const response = this.response;
+                    const byteLength = response && response.byteLength;
+                    if (
+                      !nativeNumberIsFinite(byteLength) ||
+                      byteLength < 0 ||
+                      byteLength > MAX_XHR_INSPECTION_BYTES
+                    ) return;
+                    const prefixBytes = new nativeUint8Array(
+                      response,
+                      0,
+                      nativeMathMin(byteLength, limit),
+                    );
+                    if (!mayContainManifestPrefix(prefixBytes, contentType) && !isBinaryResponse) return;
+                    responseText = nativeReflectApply(
+                      nativeTextDecode,
+                      new nativeTextDecoder(),
+                      [prefixBytes],
+                    );
+                    complete = byteLength <= limit;
+                  } else {
+                    responseText = this.responseText;
+                    if (typeof responseText !== "string") return;
+                    complete = responseText.length <= limit;
+                    responseText = responseText.slice(0, limit);
+                  }
                   inspectText(url, contentType, responseText, complete);
+                } finally {
+                  if (isBinaryResponse) releaseBinaryRead();
+                }
                   if (isBinaryResponse) releaseBinaryRead();
                   return;
                 } else {
