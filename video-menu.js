@@ -1052,7 +1052,7 @@ async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
       video.mediaSource !== true &&
       video.webCodecsCanvas !== true
     )) continue;
-    const resolved = await resolveBlobVideoUrl(
+    const resolved = await resolveOpaqueVideoUrl(
       tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
     );
     if (resolved) urls.push(resolved);
