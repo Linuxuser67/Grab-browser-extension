@@ -1004,9 +1004,9 @@ function dedupeVideoUrlsByPath(candidates, finds, { crossFrame = false } = {}) {
 }
 
 
-/// Source-less markers identify active players but are never download URLs.
-/// Resolve them only through same-frame manifests or verified whole-file media
-/// observations, using the same timestamp attribution as blob-backed players.
+/// Direct HTTP(S) sources remain authoritative. Blob and source-less markers
+/// are player identities, never download URLs; resolve them only through
+/// same-frame manifests or verified whole-file media, with timing attribution.
 async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
   pruneExpiredAdaptiveQueryMarkers(finds, frameId);
   if (finds.retiredFrames instanceof Map && finds.retiredFrames.has(frameId)) return [];
