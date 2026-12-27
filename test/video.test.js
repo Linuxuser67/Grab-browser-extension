@@ -764,6 +764,11 @@ describe("classifyStream", () => {
       "manifest",
     );
     assert.equal(
+      bg.classifyStream("https://cdn.example.com/get?FORMAT=M3U8", "application/octet-stream"),
+      "manifest",
+      "format query keys and values are matched case-insensitively",
+    );
+    assert.equal(
       bg.classifyStream("https://cdn.example.com/get?format=mpd", "text/plain"),
       "manifest",
     );

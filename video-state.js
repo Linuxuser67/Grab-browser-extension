@@ -123,7 +123,7 @@ const GENERIC_RESPONSE_MIME_TYPES = new Set([
   "binary/octet-stream",
 ]);
 
-const NON_MANIFEST_RESOURCE_PATH = /\.(?:aac|apng|ass|avi|avif|bmp|cjs|css|dfxp|flac|gif|heic|heif|ico|jpe?g|js|m2ts|m4a|m4s|m4v|mkv|mjs|mov|mp2t|mp3|mp4|ogg|ogv|png|scc|scss|smi|srt|ssa|sub|svg|ts|ttml|tif|tiff|ttxt|vtt|wav|webm|webp)$/i;
+const NON_MANIFEST_RESOURCE_PATH = /\.(?:aac|apng|ass|avi|avif|bmp|cjs|css|dfxp|flac|gif|heic|heif|ico|jpe?g|js|json5?|jsonl|m2ts|m4a|m4s|m4v|mkv|mjs|mov|mp2t|mp3|mp4|ogg|ogv|png|scc|scss|smi|srt|ssa|sub|svg|ts|ttml|tif|tiff|ttxt|vtt|wav|webm|webp)$/i;
 
 const PROGRESSIVE_VIDEO_MIME_TYPES = new Set([
   "video/mp4",
@@ -143,7 +143,7 @@ const PROGRESSIVE_VIDEO_MIME_TYPES = new Set([
 function isExtensionlessMediaSegmentUrl(url) {
   try {
     const basename = new URL(url).pathname.split("/").filter(Boolean).pop() || "";
-    return /^(?:seg(?:ment)?|chunk(?:list)?|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\d+)?$/i.test(basename);
+    return /^(?:seg(?:ment)?|chunk(?!list)|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\d+)?$/i.test(basename);
   } catch {
     return true;
   }
@@ -157,6 +157,24 @@ function isStoryboardCaptionPath(path) {
   // directory (/assets/thumbs/en.vtt) is still a caption.
   const base = String(path || "").toLowerCase().split("/").pop() || "";
   return /(?:^|[^a-z])(?:thumbs?|storyboard|sprite)(?:[^a-z]|$)/.test(base);
+}
+
+/// Only extension-shaped query values are strong enough to classify an
+/// otherwise opaque URL. Generic labels such as type=hls/dash often describe
+/// an API operation or payload rather than the response resource itself.
+function hasExplicitManifestFormatHint(url) {
+  try {
+    const parsed = new URL(url);
+    for (const [rawKey, rawValue] of parsed.searchParams) {
+      const key = rawKey.toLowerCase();
+      if (!["format", "ext", "manifest"].includes(key)) continue;
+      const value = rawValue.trim().toLowerCase();
+      if (value === "m3u8" || value === "m3u" || value === "mpd") return true;
+    }
+  } catch {
+    // Invalid URLs are rejected by the caller.
+  }
+  return false;
 }
 
 /// Classify a sniffed response URL: "manifest" for HLS/DASH playlists,
@@ -211,7 +229,7 @@ function classifyStream(url, contentType, responseDetails = null) {
     GENERIC_RESPONSE_MIME_TYPES.has(ct) &&
     !isExtensionlessMediaSegmentUrl(url) &&
     !NON_MANIFEST_RESOURCE_PATH.test(path) &&
-    manifestProtocolHint(url, "")
+    hasExplicitManifestFormatHint(url)
   ) return "manifest";
   return null;
 }
