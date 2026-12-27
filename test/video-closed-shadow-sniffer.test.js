@@ -1377,6 +1377,14 @@ describe("closed Shadow DOM observer", () => {
       "drawing the same decoded frame repeatedly is not new playback activity",
     );
 
+    await bridgeRequestSnapshot();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(
+      reports.at(-1).videos.some((video) => video.webCodecsCanvas === true),
+      false,
+      "an unrelated snapshot cannot publish a canvas before three distinct frames",
+    );
+
     for (let index = 0; index < 3; index += 1) {
       const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
       decoder.output(frame);
