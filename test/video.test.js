@@ -10739,6 +10739,20 @@ describe("video item normalization bounds", () => {
     assert.equal(capped[1].loadStartedAt, now + 30_000, "loadStartedAt within +60s is kept");
   });
 
+  test("retains source-less MediaStream items but rejects untyped source-less reports", () => {
+    const bg = loadBackground(makeChrome());
+    const videos = bg.normalizeVideoReport([
+      { src: null, blob: false, mediaStream: true },
+      { src: null, blob: false, mediaStream: false },
+      { src: null, blob: true, blobUrl: "blob:https://player.example/session" },
+    ]);
+
+    assert.equal(videos.length, 2);
+    assert.equal(videos[0].mediaStream, true);
+    assert.equal(videos[0].src, null);
+    assert.equal(videos[1].blob, true);
+  });
+
   test("strict child-key validation requires canonical path-only keys", () => {
     const bg = loadBackground(makeChrome());
     assert.equal(bg.hlsChildKeysAreValid(["https://cdn.example.com/a.m3u8"], true), true);
