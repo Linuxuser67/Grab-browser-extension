@@ -36,6 +36,7 @@ const VIDEO_SNIFFER_BRIDGE_SCRIPT_DEFINITION = Object.freeze({
   allFrames: true,
   runAt: "document_start",
   persistAcrossSessions: true,
+  ...VIDEO_SCRIPT_MATCH_ORIGIN_FALLBACK,
 });
 const VIDEO_PAGE_SNIFFER_SCRIPT_DEFINITION = Object.freeze({
   id: VIDEO_PAGE_SNIFFER_SCRIPT_ID,
