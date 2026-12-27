@@ -1247,6 +1247,71 @@ describe("closed Shadow DOM observer", () => {
     );
   });
 
+  test("identifies MediaSource object URLs but leaves ordinary Blob URLs unclassified", async () => {
+    const page = createPage();
+    const reports = [];
+    class FakeMediaSource {}
+    class FakeURL extends URL {
+      static createObjectURL(value) {
+        return value instanceof FakeMediaSource
+          ? "blob:https://player.example/media-source"
+          : "blob:https://player.example/ordinary-blob";
+      }
+      static revokeObjectURL() {}
+    }
+    page.URL = FakeURL;
+    page.MediaSource = FakeMediaSource;
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    const mediaSourceUrl = page.URL.createObjectURL(new page.MediaSource());
+    const ordinaryBlobUrl = page.URL.createObjectURL({});
+    connectClosedShadowReportBridge(page, reports);
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const mediaSourceVideo = makeVideo(mediaSourceUrl);
+    const ordinaryBlobVideo = makeVideo(ordinaryBlobUrl);
+    root.videos.push(mediaSourceVideo, ordinaryBlobVideo);
+    root.dispatch("playing", mediaSourceVideo);
+    root.dispatch("playing", ordinaryBlobVideo);
+    const report = await waitForReport(reports, (next) => next.videos.length === 2);
+
+    const mediaSourceEntry = report.videos.find((video) => video.blobUrl === mediaSourceUrl);
+    const ordinaryBlobEntry = report.videos.find((video) => video.blobUrl === ordinaryBlobUrl);
+    assert.equal(mediaSourceEntry.mediaSource, true);
+    assert.equal(ordinaryBlobEntry.mediaSource, undefined);
+  });
+
+  test("reports and retires closed-root MediaSource srcObject players", async () => {
+    const page = createPage();
+    const reports = [];
+    class FakeMediaSource {
+      addSourceBuffer() {}
+      endOfStream() {}
+    }
+    page.MediaSource = FakeMediaSource;
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, reports);
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("", {
+      currentSrc: "",
+      src: "",
+      srcObject: new FakeMediaSource(),
+    });
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    const report = await waitForReport(reports, (next) => next.videos.length === 1);
+
+    assert.equal(report.videos[0].mediaSource, true);
+    assert.equal(report.videos[0].src, null);
+    assert.equal(report.videos[0].blob, false);
+
+    video.paused = true;
+    root.dispatch("pause", video);
+    const retired = await waitForReport(reports, (next) => next.videos.length === 0);
+    assert.deepEqual(retired.videos, []);
+  });
+
   test("reports closed-root MediaStream videos without inventing a media URL", async () => {
     const page = createPage();
     const reports = [];
