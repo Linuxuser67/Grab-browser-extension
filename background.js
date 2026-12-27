@@ -193,6 +193,7 @@ if (typeof module !== "undefined" && module.exports) {
     KEEPALIVE_INTERVAL_MS,
     registerSniffer,
     syncVideoScript,
+    matchOriginAsFallbackSupported,
     hasVideoAccess,
     hasCookiePermission,
     cookiePermissionAllowsRead,
