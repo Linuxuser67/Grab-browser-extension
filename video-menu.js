@@ -1715,6 +1715,8 @@ async function doRefreshVideoMenu(tabId) {
   // suspends the worker; a click after a restart must still resolve.
   persistMenuSnapshot(videoUi.menuTabId, videoUi.menuUrls, videoUi.menuFrames);
   if (entries.length === 0) {
+    lastMenuSignatureTabId = tabId;
+    lastMenuSignature = signature;
     clearUnwarnedVideoMenuBadge(tabId);
     return;
   }
