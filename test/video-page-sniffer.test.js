@@ -1576,7 +1576,7 @@ describe("JSON API manifest URL discovery", () => {
   test("does not parse an incomplete JSON response prefix as a manifest list", async () => {
     const body = JSON.stringify({
       hls_url: "https://cdn.example.com/live/master",
-    }) + " ".repeat(20 * 1024);
+    }) + " ".repeat(600 * 1024);
     const page = createPage(async () => new Response(body, {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -1594,4 +1594,226 @@ describe("JSON API manifest URL discovery", () => {
 
     assert.deepEqual(candidates, []);
   });
+
+describe("manifests hidden by response MIME and JSON shape", () => {
+  async function candidatesFor(body, contentType, url = "https://player.example/api/opaque") {
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": contentType },
+    }));
+    const found = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch(url);
+    await flushTasks();
+    return found;
+  }
+
+  const HLS = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n";
+  const HLS_URL = "https://cdn.example.com/v/master.m3u8";
+
+  for (const contentType of [
+    "text/html",
+    "text/javascript",
+    "application/javascript",
+    "application/x-javascript",
+    "image/jpeg",
+    "image/png",
+    "video/x-mpegurl",
+  ]) {
+    test("finds a body-verified HLS manifest served as " + contentType, async () => {
+      assert.deepEqual(
+        await candidatesFor(HLS, contentType),
+        ["https://player.example/api/opaque"],
+      );
+    });
+  }
+
+  test("does not treat an ordinary HTML document containing manifest text as HLS", async () => {
+    assert.deepEqual(
+      await candidatesFor("<!doctype html><p>#EXTM3U</p>", "text/html"),
+      [],
+    );
+  });
+
+  test("finds manifest URLs under unknown JSON keys and in string arrays", async () => {
+    assert.deepEqual(
+      await candidatesFor(JSON.stringify({ hd: HLS_URL }), "application/json"),
+      [HLS_URL],
+    );
+    assert.deepEqual(
+      await candidatesFor(JSON.stringify({ sources: [HLS_URL] }), "application/json"),
+      [HLS_URL],
+    );
+  });
+
+  test("decodes a base64-wrapped manifest URL in JSON", async () => {
+    const encoded = Buffer.from(HLS_URL, "utf8").toString("base64");
+    assert.deepEqual(
+      await candidatesFor(JSON.stringify({ opaque: encoded }), "application/json"),
+      [HLS_URL],
+    );
+  });
+
+  test("does not let loose JSON URLs override a recognised manifest field", async () => {
+    const dashUrl = "https://cdn.example.com/v/alternate.mpd";
+    assert.deepEqual(
+      await candidatesFor(JSON.stringify({
+        hls_url: HLS_URL,
+        opaque: dashUrl,
+      }), "application/json"),
+      [HLS_URL],
+    );
+  });
+
+  test("does not use loose fallback for a recognised field with a conflicting manifest suffix", async () => {
+    const mismatched = "https://cdn.example.com/v/not-dash.m3u8";
+    assert.deepEqual(
+      await candidatesFor(JSON.stringify({ dash_url: mismatched }), "application/json"),
+      [],
+    );
+  });
+
+  test("reads a JSON playback config larger than the signature prefix", async () => {
+    const body = JSON.stringify({
+      pad: "a".repeat(100 * 1024),
+      hls_url: HLS_URL,
+    });
+    assert.ok(Buffer.byteLength(body) > 16 * 1024);
+    assert.ok(Buffer.byteLength(body) < 512 * 1024);
+    assert.deepEqual(
+      await candidatesFor(body, "application/json"),
+      [HLS_URL],
+    );
+  });
+
+  test("accepts a complete JSON response exactly at the 512 KiB limit", async () => {
+    const prefix = `{"hls_url":${JSON.stringify(HLS_URL)},"pad":"`;
+    const suffix = '"}';
+    const paddingLength = 512 * 1024 - Buffer.byteLength(prefix) - Buffer.byteLength(suffix);
+    const body = prefix + "x".repeat(paddingLength) + suffix;
+    assert.equal(Buffer.byteLength(body), 512 * 1024);
+    assert.deepEqual(
+      await candidatesFor(body, "application/json"),
+      [HLS_URL],
+    );
+  });
+
+  test("finds a DASH manifest body served with an image MIME type", async () => {
+    const body = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
+    assert.deepEqual(
+      await candidatesFor(body, "image/png"),
+      ["https://player.example/api/opaque"],
+    );
+  });
+
+  test("inspects XHR responseType blob manifest bodies", async () => {
+    class BlobXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "blob";
+        this.response = new Blob([HLS]);
+        this.responseURL = "https://player.example/api/blob";
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
+      }
+      open() {}
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, {
+            isTrusted: true,
+            loaded: this.response.size,
+          });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = BlobXhr;
+    const found = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://player.example/api/blob");
+    xhr.send();
+    await flushTasks();
+    assert.deepEqual(found, ["https://player.example/api/blob"]);
+  });
+
+  test("bounds concurrent asynchronous blob XHR inspections", async () => {
+    let activeReads = 0;
+    let peakReads = 0;
+    const releases = [];
+    class BlobXhr {
+      constructor(index) {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "blob";
+        this.responseURL = "https://player.example/api/blob/" + index;
+        this.response = {
+          size: HLS.length,
+          slice() {
+            return {
+              text() {
+                activeReads += 1;
+                peakReads = Math.max(peakReads, activeReads);
+                return new Promise((resolve) => {
+                  releases.push(() => {
+                    activeReads -= 1;
+                    resolve(HLS);
+                  });
+                });
+              },
+            };
+          },
+        };
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
+      }
+      open() {}
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: this.response.size });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = BlobXhr;
+    const found = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    for (let index = 0; index < 5; index += 1) {
+      const xhr = new page.XMLHttpRequest(index);
+      xhr.open("GET", xhr.responseURL);
+      xhr.send();
+    }
+    assert.equal(peakReads, 4, "the fifth response must be skipped while four reads are active");
+    for (const release of releases) release();
+    await flushTasks();
+    assert.equal(activeReads, 0);
+    assert.equal(found.length, 4);
+  });
+});
+
 });

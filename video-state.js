@@ -101,6 +101,30 @@ function isTextHlsManifestCandidate(url) {
   }
 }
 
+const MANIFEST_MIME_TYPES = new Set([
+  "application/vnd.apple.mpegurl",
+  "application/x-mpegurl",
+  "application/mpegurl",
+  "audio/x-mpegurl",
+  "audio/mpegurl",
+  "video/mpegurl",
+  "video/x-mpegurl",
+  "application/dash+xml",
+  "video/vnd.mpeg.dash.mpd",
+]);
+
+const GENERIC_RESPONSE_MIME_TYPES = new Set([
+  "",
+  "text/plain",
+  "text/xml",
+  "application/xml",
+  "application/octet-stream",
+  "application/x-octet-stream",
+  "binary/octet-stream",
+]);
+
+const NON_MANIFEST_RESOURCE_PATH = /\.(?:aac|apng|ass|avi|avif|bmp|cjs|css|dfxp|flac|gif|heic|heif|ico|jpe?g|js|m2ts|m4a|m4s|m4v|mkv|mjs|mov|mp2t|mp3|mp4|ogg|ogv|png|scc|scss|smi|srt|ssa|sub|svg|ts|ttml|tif|tiff|ttxt|vtt|wav|webm|webp)$/i;
+
 const PROGRESSIVE_VIDEO_MIME_TYPES = new Set([
   "video/mp4",
   "video/webm",
@@ -162,16 +186,7 @@ function classifyStream(url, contentType, responseDetails = null) {
   // text/plain is not generally evidence of media. Only the named HLS
   // endpoints are surfaced, and the body is deliberately not fetched here.
   if (ct === "text/plain" && isTextHlsManifestCandidate(url)) return "manifest";
-  if (
-    ct === "application/vnd.apple.mpegurl" ||
-    ct === "application/x-mpegurl" ||
-    ct === "application/mpegurl" ||
-    ct === "audio/x-mpegurl" ||
-    ct === "audio/mpegurl" ||
-    ct === "application/dash+xml"
-  ) {
-    return "manifest";
-  }
+  if (MANIFEST_MIME_TYPES.has(ct)) return "manifest";
   if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(path)) return "media";
   // MIME alone is insufficient: DASH/fMP4 fragments often use video/mp4.
   // Require a proven full-object response before treating an opaque URL as
@@ -190,6 +205,14 @@ function classifyStream(url, contentType, responseDetails = null) {
   if (ct === "text/vtt" || ct === "text/webvtt" || ct === "application/x-subrip") {
     return "caption";
   }
+  // Query hints are only trusted for generic response types and opaque
+  // resource paths. They must not reclassify known segments, files or tracks.
+  if (
+    GENERIC_RESPONSE_MIME_TYPES.has(ct) &&
+    !isExtensionlessMediaSegmentUrl(url) &&
+    !NON_MANIFEST_RESOURCE_PATH.test(path) &&
+    manifestProtocolHint(url, "")
+  ) return "manifest";
   return null;
 }
 
@@ -244,13 +267,18 @@ function manifestProtocolHint(url, contentType) {
     .toLowerCase()
     .split(";")[0]
     .trim();
-  if (contentTypeValue === "application/dash+xml") return "dash";
+  if (
+    contentTypeValue === "application/dash+xml" ||
+    contentTypeValue === "video/vnd.mpeg.dash.mpd"
+  ) return "dash";
   if (
     contentTypeValue === "application/vnd.apple.mpegurl" ||
     contentTypeValue === "application/x-mpegurl" ||
     contentTypeValue === "application/mpegurl" ||
     contentTypeValue === "audio/x-mpegurl" ||
-    contentTypeValue === "audio/mpegurl"
+    contentTypeValue === "audio/mpegurl" ||
+    contentTypeValue === "video/mpegurl" ||
+    contentTypeValue === "video/x-mpegurl"
   ) return "hls";
   if (contentTypeValue === "text/plain" && isTextHlsManifestCandidate(url)) return "hls";
   return null;
