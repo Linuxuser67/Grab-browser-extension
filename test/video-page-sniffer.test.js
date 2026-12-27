@@ -256,6 +256,46 @@ describe("page response observation", () => {
     assert.deepEqual(candidates, []);
   });
 
+  test("accepts body-verified HLS and DASH manifest suffixes without webRequest access", async () => {
+    const fixtures = [
+      {
+        url: "https://cdn.example.com/video/master.m3u8",
+        body: "#EXTM3U",
+        kind: "hls",
+      },
+      {
+        url: "https://cdn.example.com/video/manifest.mpd",
+        body: '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>',
+        kind: "dash",
+      },
+    ];
+    const detected = [];
+
+    for (const fixture of fixtures) {
+      const response = new Response(fixture.body, {
+        status: 200,
+        headers: { "content-type": "text/plain" },
+      });
+      const page = createPage(async () => response);
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data && event.data.type === "candidate") {
+          detected.push({ url: event.data.url, kind: event.data.kind });
+        }
+      });
+
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      await page.fetch(fixture.url);
+      await flushTasks();
+    }
+
+    assert.deepEqual(
+      detected,
+      fixtures.map(({ url, kind }) => ({ url, kind })),
+      "a verified manifest response must remain a candidate even when its URL has a standard manifest suffix",
+    );
+  });
+
   test("fetch prefix sniffing keeps using intrinsics captured at install", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
       status: 200,
