@@ -152,6 +152,110 @@ describe("page response observation", () => {
     assert.equal(candidates[0].kind, "hls");
   });
 
+  test("sniffs HLS playlists delivered through XHR with standard MIME types", async () => {
+    for (const contentType of [
+      "application/vnd.apple.mpegurl; charset=utf-8",
+      "application/x-mpegurl",
+    ]) {
+      const url = "https://cdn.example.com/api/hls?token=opaque";
+      class FakeXhr {
+        constructor() {
+          this.listeners = new Map();
+          this.status = 200;
+          this.responseType = "";
+          this.responseText = "#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n";
+          this.responseURL = url;
+        }
+        addEventListener(type, listener) {
+          const entries = this.listeners.get(type) || [];
+          entries.push(listener);
+          this.listeners.set(type, entries);
+        }
+        getResponseHeader(name) {
+          return name.toLowerCase() === "content-type" ? contentType : null;
+        }
+        open(method, requestUrl) { this.method = method; this.url = requestUrl; }
+        send() {
+          for (const listener of this.listeners.get("load") || []) {
+            listener.call(this, {
+              loaded: this.responseText.length,
+              isTrusted: true,
+            });
+          }
+        }
+      }
+
+      const page = createPage();
+      page.XMLHttpRequest = FakeXhr;
+      const candidates = [];
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data && event.data.type === "candidate") {
+          candidates.push(event.data);
+        }
+      });
+
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      const xhr = new page.XMLHttpRequest();
+      xhr.open("GET", url);
+      xhr.send();
+      await flushTasks();
+
+      assert.equal(candidates.length, 1, contentType + " HLS response should be detected");
+      assert.equal(candidates[0].url, url);
+      assert.equal(candidates[0].kind, "hls");
+    }
+  });
+
+  test("sniffs DASH fetch responses with the standard manifest MIME type", async () => {
+    const url = "https://cdn.example.com/api/dash?token=opaque";
+    const response = new Response(
+      '<?xml version="1.0"?>\\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"></MPD>',
+      {
+        status: 200,
+        headers: { "content-type": "application/dash+xml; charset=utf-8" },
+      },
+    );
+    const page = createPage(async () => response);
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch(url);
+    await flushTasks();
+
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].url, url);
+    assert.equal(candidates[0].kind, "dash");
+  });
+
+  test("requires a manifest body signature even when the response MIME is a manifest type", async () => {
+    const url = "https://cdn.example.com/api/not-a-manifest";
+    const response = new Response("<html><body>not a playlist</body></html>", {
+      status: 200,
+      headers: { "content-type": "application/vnd.apple.mpegurl" },
+    });
+    const page = createPage(async () => response);
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data && event.data.type === "candidate") {
+        candidates.push(event.data);
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch(url);
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
+  });
+
   test("fetch prefix sniffing keeps using intrinsics captured at install", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
       status: 200,
