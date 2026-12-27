@@ -1748,7 +1748,7 @@ describe("manifests hidden by response MIME and JSON shape", () => {
       HLS,
       "--grab-boundary--",
       "",
-    ].join("\\r\\n");
+    ].join("\r\n");
     assert.deepEqual(
       await candidatesFor(body, "multipart/mixed; boundary=grab-boundary"),
       ["https://player.example/api/opaque"],
