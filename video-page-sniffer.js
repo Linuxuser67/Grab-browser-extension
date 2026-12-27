@@ -429,8 +429,9 @@
       try {
         wrappedFetch = function (...args) {
           const originalPromise = nativeReflectApply(originalFetch, this, args);
+          const method = requestMethod(args[0], args[1]);
           if (
-            requestMethod(args[0], args[1]) !== "GET" ||
+            (method !== "GET" && method !== "POST") ||
             !originalPromise ||
             typeof originalPromise.then !== "function"
           ) return originalPromise;
@@ -482,7 +483,8 @@
         wrappedOpen = function (method, url, ...args) {
           const result = nativeReflectApply(originalOpen, this, [method, url, ...args]);
           const requestedUrl = requestUrl(url);
-          if (requestMethod(null, { method }) === "GET" && requestedUrl) {
+          const requestType = requestMethod(null, { method });
+          if ((requestType === "GET" || requestType === "POST") && requestedUrl) {
             requestUrls.set(this, requestedUrl);
           } else {
             requestUrls.delete(this);
