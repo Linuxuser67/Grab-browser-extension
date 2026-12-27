@@ -1786,6 +1786,24 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     await page.fetch("https://player.example/api/opaque-image.jpg");
     await flushTasks();
     assert.deepEqual(found, ["https://player.example/api/opaque-image.jpg"]);
+
+    const svgPage = createPage(async () => new Response(HLS, {
+      status: 200,
+      headers: { "content-type": "image/svg+xml" },
+    }));
+    svgPage.document = page.document;
+    const svgFound = [];
+    svgPage.addEventListener("message", (event) => {
+      if (event.source === svgPage && event.data?.type === "candidate") svgFound.push(event.data.url);
+    });
+    installPageSniffer(svgPage);
+    svgPage.postMessage({ channel: CHANNEL, type: "ready" });
+    for (const listener of documentListeners.get("loadstart") || []) {
+      listener({ target: { tagName: "VIDEO" } });
+    }
+    await svgPage.fetch("https://player.example/api/opaque-svg");
+    await flushTasks();
+    assert.deepEqual(svgFound, ["https://player.example/api/opaque-svg"]);
   });
 
   test("does not inspect image MIME responses as manifests without video activity", async () => {
