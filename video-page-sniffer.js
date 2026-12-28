@@ -1,5 +1,4 @@
-// Main-world response-prefix detector for opaque streaming manifests.
-// It observes bounded fetch/XHR responses with inspectable MIME types.
+// Main-world detector for manifests hidden in bounded playback responses.
 // The original fetch/XHR response is never consumed or replaced.
 (function installVideoPageSniffer(page) {
   "use strict";
@@ -18,6 +17,11 @@
   const nativeTextDecoder = TextDecoder;
   const nativeTextDecode = nativeTextDecoder && nativeTextDecoder.prototype &&
     nativeTextDecoder.prototype.decode;
+  const nativeJsonParse = JSON.parse;
+  const nativeObjectKeys = Object.keys;
+  const nativeArrayIsArray = Array.isArray;
+  const nativeWeakSet = WeakSet;
+  const nativeSet = Set;
   const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
   const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
   const INSTALL_FLAG = "__grabVideoResponseSnifferV1";
@@ -70,6 +74,13 @@
     "application/x-javascript",
   ]);
   const MAX_CONCURRENT_TEXT_BODY_READS = 2;
+  // Inspect JSON playback metadata only during active video playback.
+  const MAX_JSON_RESPONSE_BYTES = 256 * 1024;
+  const MAX_JSON_INSPECTION_DEPTH = 8;
+  const MAX_JSON_INSPECTION_NODES = 2048;
+  const MAX_JSON_MANIFEST_CANDIDATES = 8;
+  const MAX_JSON_INSPECTIONS_PER_ACTIVITY_WINDOW = 12;
+  const JSON_TYPE_FIELDS = Object.freeze(["type", "mimeType", "contentType", "protocol", "format"]);
   const MEDIA_SEGMENT_DIRECTORY_NAMES = new Set([
     "segment", "segments", "chunk", "chunks",
     "fragment", "fragments", "part", "parts", "init", "initialization",
@@ -119,9 +130,17 @@
     return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
   }
 
+  function jsonContentType(value) {
+    const type = normalizedContentType(value);
+    return type === "application/json" ||
+      type === "text/json" ||
+      /^(?:application|text)\/[a-z0-9!#$&^_.+-]+\+json$/.test(type);
+  }
+
   function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
     if (TEXT_MANIFEST_CONTENT_TYPES.has(normalizedContentType(contentType))) return "text-manifest";
+    if (jsonContentType(contentType)) return videoActive ? "json" : null;
     if (!genericContentType(contentType)) return null;
     try {
       const pathname = new nativeUrl(
@@ -151,6 +170,11 @@
   function declaredLengthExceedsLimit(value) {
     if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) return false;
     return Number(value) > MAX_XHR_INSPECTION_BYTES;
+  }
+
+  function declaredLengthExceedsJsonLimit(value) {
+    if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) return false;
+    return Number(value) > MAX_JSON_RESPONSE_BYTES;
   }
 
   // URL-only candidacy rejects named text endpoints and playlist
@@ -192,6 +216,9 @@
     let activeManifestBodyReads = 0;
     let activeTextBodyReads = 0;
     let activeBinaryBodyReads = 0;
+    let activeJsonBodyReads = 0;
+    let jsonInspectionCount = 0;
+    let jsonInspectionWindowStartedAt = 0;
     let lastBinaryReadAt = 0;
     let lastVideoActivityAt = 0;
     const videoActivityListeners = [];
@@ -248,6 +275,26 @@
 
     function releaseBinaryRead() {
       activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
+    }
+
+    function reserveJsonInspection() {
+      if (!hasRecentVideoActivity() || activeJsonBodyReads >= 1) return false;
+      const now = Date.now();
+      if (
+        jsonInspectionWindowStartedAt === 0 ||
+        now - jsonInspectionWindowStartedAt >= VIDEO_ACTIVITY_WINDOW_MS
+      ) {
+        jsonInspectionWindowStartedAt = now;
+        jsonInspectionCount = 0;
+      }
+      if (jsonInspectionCount >= MAX_JSON_INSPECTIONS_PER_ACTIVITY_WINDOW) return false;
+      jsonInspectionCount += 1;
+      activeJsonBodyReads += 1;
+      return true;
+    }
+
+    function releaseJsonInspection() {
+      activeJsonBodyReads = Math.max(0, activeJsonBodyReads - 1);
     }
 
     function hasRecentVideoActivity() {
@@ -395,6 +442,149 @@
       if (kind) postCandidate(url, kind, true);
     }
 
+    function manifestKindFromHint(value) {
+      if (typeof value !== "string") return null;
+      const hint = value.toLowerCase();
+      if (hint.includes("hls") || hint.includes("m3u8") || hint.includes("mpegurl")) return "hls";
+      if (hint.includes("dash") || hint.includes("mpd")) return "dash";
+      return null;
+    }
+
+    function manifestKindFromUrl(url, hint) {
+      const pathname = url.pathname.toLowerCase();
+      if (/\.m3u8?$/.test(pathname)) return "hls";
+      if (/\.mpd$/.test(pathname)) return "dash";
+      return hint || null;
+    }
+
+    // Only accept explicit manifest URLs or URL values under HLS/DASH fields.
+    // Generic API, website, image and segment URLs are not promoted.
+    function inspectJsonValue(responseUrl, rootValue) {
+      const visitedObjects = new nativeWeakSet();
+      const reported = new nativeSet();
+      let visitedNodes = 0;
+
+      function inspectString(value, hint) {
+        if (
+          typeof value !== "string" ||
+          value.length === 0 ||
+          value.length > 8192 ||
+          reported.size >= MAX_JSON_MANIFEST_CANDIDATES
+        ) return;
+
+        const trimmed = value.trim();
+        const candidates = [];
+        if (trimmed && (!/\s/.test(trimmed) || hint)) candidates.push(trimmed);
+        const embedded = value.match(/(?:https?:)?\/\/[^\s"'<>]+/gi) || [];
+        candidates.push(...embedded);
+
+        for (const raw of candidates) {
+          if (reported.size >= MAX_JSON_MANIFEST_CANDIDATES) return;
+          const candidate = raw.replace(/[),.;\]}]+$/, "");
+          if (!candidate) continue;
+          try {
+            const parsed = new nativeUrl(candidate, responseUrl);
+            if (
+              (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+              parsed.username ||
+              parsed.password
+            ) continue;
+            const kind = manifestKindFromUrl(parsed, hint);
+            if (!kind) continue;
+            const normalized = normalizeHttpUrl(parsed.href, target, true, true);
+            if (!normalized) continue;
+            const key = kind + "\u0000" + normalized;
+            if (reported.has(key)) continue;
+            reported.add(key);
+            postCandidate(normalized, kind, true);
+          } catch {
+            // Malformed page-controlled URL strings are ignored.
+          }
+        }
+      }
+
+      function visit(value, depth, keyHint, contextHint) {
+        if (
+          visitedNodes >= MAX_JSON_INSPECTION_NODES ||
+          depth > MAX_JSON_INSPECTION_DEPTH ||
+          reported.size >= MAX_JSON_MANIFEST_CANDIDATES
+        ) return;
+        visitedNodes += 1;
+        if (typeof value === "string") {
+          inspectString(value, keyHint);
+          return;
+        }
+        if (!value || typeof value !== "object") return;
+        try {
+          if (visitedObjects.has(value)) return;
+          visitedObjects.add(value);
+        } catch {
+          return;
+        }
+
+        let localHint = contextHint;
+        for (const field of JSON_TYPE_FIELDS) {
+          try {
+            const typeHint = manifestKindFromHint(value[field]);
+            if (typeHint) {
+              localHint = typeHint;
+              break;
+            }
+          } catch {
+            // An accessor failure must not interrupt the rest of the response.
+          }
+        }
+
+        if (nativeArrayIsArray(value)) {
+          let length = 0;
+          try {
+            length = nativeMathMin(value.length, MAX_JSON_INSPECTION_NODES - visitedNodes);
+          } catch {}
+          for (let index = 0; index < length; index += 1) {
+            let item;
+            try { item = value[index]; } catch { continue; }
+            visit(item, depth + 1, keyHint, localHint);
+            if (
+              visitedNodes >= MAX_JSON_INSPECTION_NODES ||
+              reported.size >= MAX_JSON_MANIFEST_CANDIDATES
+            ) return;
+          }
+          return;
+        }
+
+        let keys;
+        try { keys = nativeObjectKeys(value); } catch { return; }
+        for (const key of keys) {
+          if (
+            visitedNodes >= MAX_JSON_INSPECTION_NODES ||
+            reported.size >= MAX_JSON_MANIFEST_CANDIDATES
+          ) return;
+          let child;
+          try { child = value[key]; } catch { continue; }
+          const keyHintForValue = manifestKindFromHint(key) ||
+            (/(?:url|uri|src|link|file|path)$/i.test(key) ? localHint : null);
+          const containerHint = manifestKindFromHint(key) ||
+            (/(?:sources?|manifests?|playlists?|streams?|playback|formats?)$/i.test(key)
+              ? localHint
+              : null);
+          visit(child, depth + 1, keyHintForValue, containerHint);
+        }
+      }
+
+      try { visit(rootValue, 0, null, null); } catch {
+        // Page-provided XHR objects may be unusual; sniffing is optional.
+      }
+    }
+
+    function inspectJsonText(responseUrl, value) {
+      if (typeof value !== "string" || value.length > MAX_JSON_RESPONSE_BYTES) return;
+      try {
+        inspectJsonValue(responseUrl, nativeJsonParse(value));
+      } catch {
+        // Non-JSON or truncated response text is not manifest evidence.
+      }
+    }
+
     function mayContainManifestPrefix(bytes) {
       let offset = 0;
       if (
@@ -480,6 +670,57 @@
       }
     }
 
+    async function readBoundedJson(response) {
+      let reader;
+      let timeout;
+      try {
+        const clone = response.clone();
+        if (!clone.body || typeof clone.body.getReader !== "function") return null;
+        reader = clone.body.getReader();
+        activeReaders.add(reader);
+        const chunks = [];
+        let length = 0;
+        timeout = nativeSetTimeout(() => {
+          if (reader) {
+            const cancelled = reader.cancel();
+            if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
+          }
+        }, RESPONSE_READ_TIMEOUT_MS);
+
+        while (true) {
+          const result = await reader.read();
+          if (!result) return null;
+          if (result.done) break;
+          if (!result.value) continue;
+          length += result.value.byteLength;
+          if (length > MAX_JSON_RESPONSE_BYTES) return null;
+          chunks.push(result.value);
+        }
+
+        const bytes = new nativeUint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        const text = nativeReflectApply(
+          nativeTextDecode,
+          new nativeTextDecoder("utf-8", { fatal: true }),
+          [bytes],
+        );
+        return nativeJsonParse(text);
+      } catch {
+        return null;
+      } finally {
+        if (timeout) nativeClearTimeout(timeout);
+        if (reader) {
+          activeReaders.delete(reader);
+          const cancelled = reader.cancel();
+          if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
+        }
+      }
+    }
+
     function requestUrl(input) {
       if (typeof input === "string") return input;
       try {
@@ -535,6 +776,19 @@
               contentType, url, hasRecentVideoActivity(), target,
             );
             if (!inspectionClass) return;
+            if (inspectionClass === "json") {
+              const contentLength = response.headers && response.headers.get
+                ? response.headers.get("content-length")
+                : null;
+              if (declaredLengthExceedsJsonLimit(contentLength) || !reserveJsonInspection()) return;
+              readBoundedJson(response)
+                .then((value) => {
+                  if (value !== null) inspectJsonValue(url, value);
+                })
+                .catch(() => {})
+                .finally(releaseJsonInspection);
+              return;
+            }
             if (inspectionClass === "text-manifest") {
               if (activeTextBodyReads >= MAX_CONCURRENT_TEXT_BODY_READS) return;
               activeTextBodyReads += 1;
@@ -612,26 +866,73 @@
                   this.status !== 200 ||
                   (this.responseType !== "" &&
                    this.responseType !== "text" &&
-                   this.responseType !== "arraybuffer")
+                   this.responseType !== "arraybuffer" &&
+                   this.responseType !== "json")
                 ) return;
                 if (
                   nativeNumberIsFinite(event && event.loaded) &&
                   event.loaded > MAX_XHR_INSPECTION_BYTES
                 ) return;
+                const responseType = this.responseType;
+                const isJsonObjectResponse = responseType === "json";
+                if (isJsonObjectResponse && !nativeNumberIsFinite(event.loaded)) return;
+                if (isJsonObjectResponse && event.loaded > MAX_JSON_RESPONSE_BYTES) return;
+
                 const contentType = this.getResponseHeader("content-type") || "";
-                if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
+                const contentLength = this.getResponseHeader("content-length");
+                if (declaredLengthExceedsLimit(contentLength)) return;
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
-                const inspectionClass = responseInspectionClass(
-                  contentType, url, hasRecentVideoActivity(), target,
-                );
+                const inspectionClass = isJsonObjectResponse
+                  ? "json"
+                  : responseInspectionClass(contentType, url, hasRecentVideoActivity(), target);
                 if (!inspectionClass) return;
+
+                if (inspectionClass === "json") {
+                  if (
+                    !nativeNumberIsFinite(event.loaded) ||
+                    event.loaded > MAX_JSON_RESPONSE_BYTES ||
+                    declaredLengthExceedsJsonLimit(contentLength) ||
+                    !reserveJsonInspection()
+                  ) return;
+                  try {
+                    if (isJsonObjectResponse) {
+                      inspectJsonValue(url, this.response);
+                    } else if (responseType === "arraybuffer") {
+                      const response = this.response;
+                      const byteLength = response && response.byteLength;
+                      if (
+                        !nativeNumberIsFinite(byteLength) ||
+                        byteLength < 0 ||
+                        byteLength > MAX_JSON_RESPONSE_BYTES
+                      ) return;
+                      const bytes = new nativeUint8Array(response, 0, byteLength);
+                      const responseText = nativeReflectApply(
+                        nativeTextDecode,
+                        new nativeTextDecoder("utf-8", { fatal: true }),
+                        [bytes],
+                      );
+                      inspectJsonText(url, responseText);
+                    } else {
+                      const responseText = this.responseText;
+                      if (
+                        typeof responseText !== "string" ||
+                        responseText.length > MAX_JSON_RESPONSE_BYTES
+                      ) return;
+                      inspectJsonText(url, responseText);
+                    }
+                  } finally {
+                    releaseJsonInspection();
+                  }
+                  return;
+                }
+
                 const isTextManifestResponse = inspectionClass === "text-manifest";
                 const isBinaryResponse = inspectionClass === "binary";
                 if (isBinaryResponse && !reserveBinaryRead()) return;
                 try {
                   let responseText;
-                  if (this.responseType === "arraybuffer") {
+                  if (responseType === "arraybuffer") {
                     const response = this.response;
                     const byteLength = response && response.byteLength;
                     if (
