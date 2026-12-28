@@ -85,8 +85,10 @@
   ]);
   const MEDIA_SEGMENT_DIRECTORY_NAMES = new Set([
     "segment", "segments", "chunk", "chunks",
-    "fragment", "fragments", "part", "parts",
+    "fragment", "fragments", "part", "parts", "init", "initialization",
   ]);
+  const MEDIA_SEGMENT_ID = /^(?:\d{1,20}|[a-f0-9]{16,64}|[a-z0-9_-]{1,96}[-_]\d{1,20}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
+  const NAMED_MEDIA_SEGMENT = /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)[._-]?(?:\d{1,20}|[a-f0-9]{16,64})$/i;
 
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -191,14 +193,10 @@
       const parent = segments[segments.length - 2] || "";
       if (
         MEDIA_SEGMENT_DIRECTORY_NAMES.has(parent) &&
-        basename.length > 0 &&
-        !basename.includes(".") &&
-        /^[a-z0-9_-]{1,128}$/.test(basename)
+        MEDIA_SEGMENT_ID.test(basename)
       ) return true;
 
-      return !basename.includes(".") &&
-        /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\d+)?$/i
-          .test(basename);
+      return NAMED_MEDIA_SEGMENT.test(basename);
     } catch {
       return true;
     }
@@ -1397,8 +1395,15 @@
                   const inspectBlob = () => {
                     if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
                     else activeXhrBlobReads += 1;
-                    return Promise.resolve()
-                      .then(() => prefixBlob.text())
+                    let textPromise;
+                    try {
+                      textPromise = Promise.resolve(prefixBlob.text());
+                    } catch (error) {
+                      if (isDisguisedResponse) activeXhrDisguisedBlobReads -= 1;
+                      else activeXhrBlobReads -= 1;
+                      return Promise.reject(error);
+                    }
+                    return textPromise
                       .then((text) => {
                         if (typeof text === "string") {
                           inspectText(url, contentType, text, blobSize <= limit);
