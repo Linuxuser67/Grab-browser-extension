@@ -598,6 +598,44 @@ describe("page response observation", () => {
     assert.equal(candidates[0].playlist, playlist);
   });
 
+  test("a URL-only candidate is upgraded when its playlist body arrives later", async () => {
+    const masterUrl = "https://cdn.example.com/hls/master.m3u8";
+    const playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n";
+    const page = createPage(async () =>
+      new Response(playlist, {
+        status: 200,
+        headers: { "content-type": "application/vnd.apple.mpegurl" },
+      }));
+    const video = { tagName: "VIDEO" };
+    const script = {
+      tagName: "SCRIPT",
+      textContent: `window.player = {"file":"${masterUrl}"};`,
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video] : [script];
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: video });
+    await waitForCandidates(candidates, 1);
+    assert.equal(candidates[0].url, masterUrl);
+    assert.equal(candidates[0].playlist, undefined, "the config scan has no body yet");
+
+    await page.fetch(masterUrl);
+    await waitForCandidates(candidates, 2);
+    assert.equal(candidates[1].url, masterUrl);
+    assert.equal(candidates[1].playlist, playlist, "the body upgrades the earlier candidate");
+
+    await page.fetch(masterUrl);
+    await flushTasks();
+    assert.equal(candidates.length, 2, "the upgraded candidate is not sent again");
+    snifferChannel.onControl("disable");
+  });
+
   test("caps the captured playlist prefix and keeps only #EXTM3U bodies", async () => {
     const oversized = "#EXTM3U\n" + "x".repeat(40 * 1024);
     const page = createPage(async () =>
