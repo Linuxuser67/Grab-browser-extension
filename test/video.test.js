@@ -6997,6 +6997,33 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("playlist fetches send no referrer and keep the response policies", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      requests.push({ url, opts });
+      return {
+        ok: true,
+        headers: { get: () => null },
+        text: async () => "#EXTM3U\n#EXT-X-TARGETDURATION:4\n",
+      };
+    };
+    try {
+      const bg = loadBackground(makeChrome());
+      await bg.fetchHlsPlaylistText("https://cdn.example.com/live/master.m3u8");
+      assert.equal(requests.length, 1);
+      assert.equal(
+        requests[0].opts.referrerPolicy,
+        "no-referrer",
+        "the extension origin must not be sent as Referer to playlist hosts",
+      );
+      assert.equal(requests[0].opts.credentials, "omit");
+      assert.equal(requests[0].opts.redirect, "error");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("HLS playlist fallback rejects declared-oversize bodies without reading them", async () => {
     const originalFetch = globalThis.fetch;
     let textCalls = 0;
