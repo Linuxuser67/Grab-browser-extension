@@ -248,6 +248,44 @@ describe("opaque manifest body signatures", () => {
     );
   });
 
+  test("captures opaque manifest URLs from Shaka after MIME resolution", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const loadResult = Promise.resolve("loaded");
+    class FakeShakaPlayer {
+      load(source, startTime, mimeType) {
+        this.mimeType = mimeType || "application/x-mpegurl";
+        return loadResult;
+      }
+      getMimeType() {
+        return this.mimeType;
+      }
+    }
+    page.shaka = { Player: FakeShakaPlayer };
+
+    const player = new page.shaka.Player();
+    const source = "https://cdn.example.com/api/opaque-manifest?session=player";
+    assert.strictEqual(player.load(source, null), loadResult);
+    await loadResult;
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source: discoverySource }) => ({
+        url,
+        kind,
+        source: discoverySource,
+      })),
+      [{ url: source, kind: "hls", source: "player-api" }],
+    );
+  });
+
   test("identifies DASH XML after declarations and leading comments", () => {
     assert.equal(
       detectManifestKind('<?xml version="1.0"?>\n<!-- generated -->\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'),
