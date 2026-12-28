@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: "Git ref to check out (default: the triggering ref)"
+        description: "The release workflow's tag ref to check out (default: the triggering ref)"
         type: string
         default: ""
 permissions:
