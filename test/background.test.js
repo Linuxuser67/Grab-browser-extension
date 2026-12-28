@@ -6662,7 +6662,7 @@ describe("one-shot page stream references", () => {
     };
     const scanned = await bg.scanPageForStreams(tabId);
     assert.equal(scanned.ok, true);
-    const sent = await bg.sendPageScanCandidate(tabId, 0);
+    const sent = await bg.sendPageScanCandidate(tabId, "https://player.example/watch", 0);
     assert.deepEqual(sent, { ok: true });
     const handoff = chrome._calls.find(([name]) => name === "handoff");
     assert.ok(handoff);
