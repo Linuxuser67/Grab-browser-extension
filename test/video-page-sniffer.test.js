@@ -633,7 +633,7 @@ describe("page response observation", () => {
     );
   });
 
-  test("keeps ambiguous response scheduling bounded and preserves FIFO order", async () => {
+  test("samples ambiguous playback responses without retaining pending clones", async () => {
     const inspectedUrls = [];
     const page = createPage(async (url) => {
       const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
@@ -698,7 +698,7 @@ describe("page response observation", () => {
     );
   });
 
-  test("inspects queued ambiguous octet-stream responses in arrival order", async () => {
+  test("samples ambiguous octet-stream responses without queuing", async () => {
     let cloneCalls = 0;
     const page = createPage(async () => {
       const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
@@ -2040,7 +2040,8 @@ describe("response inspection stays limited to manifest evidence", () => {
         if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
       });
 
-      activateVideo(page);
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
       await page.fetch("https://player.example/api/unrelated/" + index);
       await flushTasks();
 
