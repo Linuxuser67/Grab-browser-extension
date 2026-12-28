@@ -9,6 +9,10 @@
   // document_start install and can replace any global (hostile or just a
   // polyfill), so the originals are captured once here.
   const nativeReflectApply = Reflect.apply;
+  const nativeReflectConstruct = Reflect.construct;
+  const nativeProxy = Proxy;
+  const nativeObjectDefineProperty = Object.defineProperty;
+  const nativeObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const nativeString = String;
   const nativeNumberIsFinite = Number.isFinite;
   const nativeMathMin = Math.min;
@@ -528,6 +532,246 @@
       if (normalized) postCandidate(normalized.url, normalized.kind, true);
     }
 
+
+    // HLS.js exposes playlist URLs through public loading events. This hook is
+    // supplemental: bounded fetch/XHR response inspection remains the fallback
+    // for bundled, module-scoped, or otherwise hidden HLS.js.
+    const MAX_HLS_EVENT_SUBSCRIPTIONS = 32;
+    const hlsConstructorWrappers = new WeakMap();
+    const hlsEventSubscriptions = new Set();
+    let hlsHookGeneration = 0;
+    let restoreHlsJsHook = null;
+    let hlsScriptLoadListener = null;
+
+    function hlsLoadingEvents(constructor) {
+      try {
+        const events = constructor && constructor.Events;
+        const manifestLoading = events && events.MANIFEST_LOADING;
+        const levelLoading = events && events.LEVEL_LOADING;
+        if (
+          typeof manifestLoading !== "string" || manifestLoading.length === 0 ||
+          typeof levelLoading !== "string" || levelLoading.length === 0
+        ) return null;
+        const destroying = events.DESTROYING;
+        return {
+          manifestLoading,
+          levelLoading,
+          destroying: typeof destroying === "string" && destroying.length > 0
+            ? destroying
+            : null,
+        };
+      } catch {
+        // Page-owned static properties are untrusted and optional.
+        return null;
+      }
+    }
+
+    function subscribeHlsInstance(instance, constructor, generation) {
+      if (
+        !active ||
+        generation !== hlsHookGeneration ||
+        !instance ||
+        (typeof instance !== "object" && typeof instance !== "function") ||
+        hlsEventSubscriptions.size >= MAX_HLS_EVENT_SUBSCRIPTIONS
+      ) return;
+
+      const events = hlsLoadingEvents(constructor);
+      if (!events) return;
+
+      let on;
+      let off;
+      try {
+        on = instance.on;
+        off = instance.off;
+      } catch {
+        return;
+      }
+      if (typeof on !== "function" || typeof off !== "function") return;
+
+      const subscription = {
+        listeners: [],
+        disposed: false,
+        dispose() {
+          if (subscription.disposed) return;
+          subscription.disposed = true;
+          for (const [name, listener] of subscription.listeners) {
+            try { nativeReflectApply(off, instance, [name, listener]); } catch {}
+          }
+          subscription.listeners.length = 0;
+          hlsEventSubscriptions.delete(subscription);
+        },
+      };
+      hlsEventSubscriptions.add(subscription);
+
+      const onPlaylistLoading = (_event, data) => {
+        if (!active || generation !== hlsHookGeneration) return;
+        try {
+          const url = data && data.url;
+          if (typeof url === "string") {
+            postManifestCandidate(url, "hls", target.location && target.location.href);
+          }
+        } catch {
+          // Page-owned event payloads must never affect playback.
+        }
+      };
+
+      function addListener(name, listener) {
+        try {
+          nativeReflectApply(on, instance, [name, listener]);
+          subscription.listeners.push([name, listener]);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      if (
+        !addListener(events.manifestLoading, onPlaylistLoading) ||
+        !addListener(events.levelLoading, onPlaylistLoading)
+      ) {
+        subscription.dispose();
+        return;
+      }
+
+      if (events.destroying) {
+        addListener(events.destroying, () => subscription.dispose());
+      }
+    }
+
+    function wrapHlsConstructor(constructor) {
+      if (typeof constructor !== "function") return constructor;
+      if (hlsConstructorWrappers.has(constructor)) {
+        return hlsConstructorWrappers.get(constructor);
+      }
+      if (!hlsLoadingEvents(constructor)) return constructor;
+
+      let wrapper;
+      try {
+        wrapper = new nativeProxy(constructor, {
+          construct(original, args, newTarget) {
+            const instance = nativeReflectConstruct(
+              original,
+              args,
+              newTarget === wrapper ? original : newTarget,
+            );
+            // Optional instrumentation must never change HLS constructor behavior.
+            try {
+              subscribeHlsInstance(instance, original, hlsHookGeneration);
+            } catch {}
+            return instance;
+          },
+        });
+      } catch {
+        return constructor;
+      }
+
+      hlsConstructorWrappers.set(constructor, wrapper);
+      return wrapper;
+    }
+
+    function installHlsJsHook() {
+      if (restoreHlsJsHook) return;
+
+      let descriptor;
+      try {
+        descriptor = nativeObjectGetOwnPropertyDescriptor(target, "Hls");
+        // Only wrap a real, already-exposed data global. Never create a
+        // placeholder Hls global on pages that do not load HLS.js.
+        if (
+          !descriptor ||
+          !descriptor.configurable ||
+          !("value" in descriptor) ||
+          descriptor.writable !== true
+        ) return;
+      } catch {
+        return;
+      }
+
+      let currentConstructor = descriptor.value;
+      let exposedConstructor = currentConstructor;
+      const getter = () => exposedConstructor;
+      const setter = (value) => {
+        currentConstructor = value;
+        try {
+          exposedConstructor = wrapHlsConstructor(value);
+        } catch {
+          exposedConstructor = value;
+        }
+      };
+
+      try {
+        nativeObjectDefineProperty(target, "Hls", {
+          configurable: true,
+          enumerable: descriptor.enumerable,
+          get: getter,
+          set: setter,
+        });
+        setter(currentConstructor);
+      } catch {
+        return;
+      }
+
+      const restore = () => {
+        hlsHookGeneration += 1;
+        try {
+          for (const subscription of [...hlsEventSubscriptions]) {
+            try { subscription.dispose(); } catch {}
+          }
+        } catch {
+          // Set iteration may be affected by page code; never disrupt teardown.
+        }
+
+        try {
+          const current = nativeObjectGetOwnPropertyDescriptor(target, "Hls");
+          // A page may replace the property descriptor after installation.
+          // Never overwrite that page-owned replacement during cleanup.
+          if (current && current.get === getter && current.set === setter) {
+            nativeObjectDefineProperty(target, "Hls", {
+              ...descriptor,
+              value: currentConstructor,
+            });
+          }
+        } catch {
+          // Hook removal is best effort and must not interfere with playback.
+        }
+        if (restoreHlsJsHook === restore) restoreHlsJsHook = null;
+      };
+
+      restoreHlsJsHook = restore;
+    }
+
+    function installHlsScriptLoadListener() {
+      if (hlsScriptLoadListener) return;
+      const listener = (event) => {
+        if (!active) return;
+        try {
+          const targetElement = event && event.target;
+          const tagName = targetElement && (targetElement.tagName || targetElement.nodeName);
+          if (typeof tagName === "string" && tagName.toUpperCase() === "SCRIPT") {
+            installHlsJsHook();
+          }
+        } catch {
+          // Script load observation is optional and page-owned.
+        }
+      };
+      try {
+        target.addEventListener("load", listener, true);
+        hlsScriptLoadListener = listener;
+      } catch {
+        // Response inspection remains available without script load events.
+      }
+    }
+
+    function removeHlsScriptLoadListener() {
+      if (!hlsScriptLoadListener) return;
+      try {
+        target.removeEventListener("load", hlsScriptLoadListener, true);
+      } catch {
+        // The MAIN-world hook must still restore the Hls global if possible.
+      }
+      hlsScriptLoadListener = null;
+    }
+
     // Permit manifest suffixes for response inspection only. inspectText()
     // still requires a matching HLS/DASH body signature before forwarding.
     function normalizeObservedResponseUrl(rawUrl) {
@@ -541,10 +785,14 @@
       if (active) lastVideoActivityAt = Date.now();
     };
     installVideoActivityListeners();
+    installHlsJsHook();
+    installHlsScriptLoadListener();
 
     snifferChannel.onControl = (type) => {
       if (type === "disable") {
         active = false;
+        removeHlsScriptLoadListener();
+        if (restoreHlsJsHook) restoreHlsJsHook();
         removeVideoActivityListeners();
         snifferChannel.onVideoActivity = null;
         for (const reader of activeReaders) {
@@ -560,6 +808,8 @@
       if (type !== "enable") return;
       if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
       active = true;
+      installHlsJsHook();
+      installHlsScriptLoadListener();
       snifferChannel.onVideoActivity = () => {
         if (active) lastVideoActivityAt = Date.now();
       };

@@ -24,6 +24,14 @@ function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
       entries.push(listener);
       listeners.set(type, entries);
     },
+    removeEventListener(type, listener) {
+      const remaining = (listeners.get(type) || []).filter((entry) => entry !== listener);
+      if (remaining.length > 0) listeners.set(type, remaining);
+      else listeners.delete(type);
+    },
+    listenerCount(type) {
+      return (listeners.get(type) || []).length;
+    },
     postMessage(data, _origin, transfer) {
       // Legacy "ready" handshake: deliver queued candidates through a
       // fake bridge port so candidate listeners observe the same events.
@@ -2159,9 +2167,18 @@ describe("HLS.js playlist loading events", () => {
       false,
       "installing the sniffer must not create an Hls global on unrelated pages",
     );
+    assert.equal(page.listenerCount("load"), 1);
 
     // A UMD HLS.js script exposes window.Hls before its script load event.
     page.Hls = FakeHls;
+    page.dispatchEvent("load", { target: { tagName: "IMG" } });
+    const unhooked = new page.Hls();
+    unhooked.emit(FakeHls.Events.MANIFEST_LOADING, {
+      url: "https://cdn.example.com/player/not-a-script-load",
+    });
+    await flushTasks();
+    assert.deepEqual(candidates, [], "non-script load events do not install the HLS hook");
+
     page.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
     const hls = new page.Hls();
     assert.ok(hls instanceof FakeHls);
@@ -2186,6 +2203,7 @@ describe("HLS.js playlist loading events", () => {
     ]);
 
     snifferChannel.onControl("disable");
+    assert.equal(page.listenerCount("load"), 0, "disabling removes the script-load listener");
     assert.equal(hls.listenerCount(), 0, "disabling removes all HLS.js listeners");
     assert.strictEqual(page.Hls, FakeHls,
       "disabling restores the original global constructor");
@@ -2202,6 +2220,7 @@ describe("HLS.js playlist loading events", () => {
     assert.equal(candidates.length, 2, "disabled instances do not emit candidates");
 
     snifferChannel.onControl("enable");
+    assert.equal(page.listenerCount("load"), 1, "re-enabling restores the script-load listener");
     const reenabledInstance = new page.Hls();
     reenabledInstance.emit(FakeHls.Events.MANIFEST_LOADING, {
       url: "https://cdn.example.com/player/reenabled",
