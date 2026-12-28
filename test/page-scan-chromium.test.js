@@ -242,6 +242,17 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     targetId: workerTarget.targetId,
     flatten: true,
   })).sessionId;
+  await browserCdp.send("Runtime.enable", {}, workerSessionId);
+  await waitFor(
+    () => evaluate(
+      browserCdp,
+      'typeof chrome === "object" && typeof chrome.tabs?.create === "function" && typeof scanPageForStreams === "function"',
+      workerSessionId,
+    ),
+    Boolean,
+    5_000,
+    "Grab service worker APIs",
+  );
 
   const createdTab = await evaluate(
     browserCdp,
