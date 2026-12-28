@@ -476,7 +476,7 @@
       const pathname = url.pathname.toLowerCase();
       if (
         MEDIA_SEGMENT_SUFFIXES.some((suffix) => pathname.endsWith(suffix)) ||
-        /\.(?:apng|avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp|ass|srt|ssa|sub|ttml|vtt|css|js|mjs|woff2?|ttf|otf|eot)$/i.test(pathname)
+        /\.(?:3gp|asf|avi|f4v|flv|m4v|mov|ogv|wmv|apng|avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp|ass|srt|ssa|sub|ttml|vtt|css|js|mjs|woff2?|ttf|otf|eot)$/i.test(pathname)
       ) return null;
       let urlKind = null;
       if (/\.m3u8?$/.test(pathname)) urlKind = "hls";
