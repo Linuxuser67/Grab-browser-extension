@@ -731,13 +731,13 @@ describe("page response observation", () => {
   });
 
 
-  test("inspects XHR responseType json objects even with a generic MIME type", async () => {
+  test("finds XHR JSON playback objects before video start with generic MIME", async () => {
     class JsonXhr {
       constructor(index) {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "json";
-        this.responseURL = "https://player.example/api/opaque/" + index;
+        this.responseURL = "https://player.example/api/playback/session/" + index;
         this.response = {
           playback: {
             hls_url: "https://cdn.example.com/xhr/master-" + index,
@@ -769,7 +769,6 @@ describe("page response observation", () => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
 
-    activateVideo(page);
     for (let index = 0; index < 4; index += 1) {
       const xhr = new page.XMLHttpRequest(index);
       xhr.open("GET", xhr.responseURL);
@@ -1716,7 +1715,7 @@ describe("isolated response-sniffer bridge", () => {
 
 
 describe("JSON response bodies are not inspected", () => {
-  test("does not clone or parse Fetch JSON playback responses", async () => {
+  test("does not inspect unrelated Fetch JSON without video activity", async () => {
     let cloneCalls = 0;
     const body = JSON.stringify({
       playback: { hls_url: "https://cdn.example.com/live/master.m3u8" },
@@ -1740,7 +1739,7 @@ describe("JSON response bodies are not inspected", () => {
 
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
-    const response = await page.fetch("https://player.example/api/playback");
+    const response = await page.fetch("https://player.example/api/account/settings");
     assert.equal(await response.text(), body, "the page receives the unmodified response");
     await flushTasks();
 
@@ -1748,14 +1747,14 @@ describe("JSON response bodies are not inspected", () => {
     assert.deepEqual(candidates, []);
   });
 
-  test("does not read XHR responseType json playback objects", async () => {
+  test("does not read XHR JSON from unrelated endpoints without video activity", async () => {
     let responseReads = 0;
     class JsonXhr {
       constructor() {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "json";
-        this.responseURL = "https://player.example/api/playback";
+        this.responseURL = "https://player.example/api/account/settings";
         Object.defineProperty(this, "response", {
           get() {
             responseReads += 1;
@@ -1786,7 +1785,7 @@ describe("JSON response bodies are not inspected", () => {
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
     const xhr = new page.XMLHttpRequest();
-    xhr.open("GET", "https://player.example/api/playback");
+    xhr.open("GET", "https://player.example/api/account/settings");
     xhr.send();
     await flushTasks();
 

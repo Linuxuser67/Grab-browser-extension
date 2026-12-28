@@ -71,7 +71,7 @@ async function flushTasks() {
 }
 
 describe("bounded JSON playback manifest discovery", () => {
-  test("finds nested HLS and DASH URL values in active fetch JSON", async () => {
+  test("finds nested HLS and DASH URLs before a video element is created", async () => {
     const endpoint = "https://player.example/api/playback/session";
     const body = JSON.stringify({
       playback: {
@@ -88,7 +88,6 @@ describe("bounded JSON playback manifest discovery", () => {
     }));
     const candidates = listenForCandidates(page);
 
-    activateVideo(page);
     const response = await page.fetch(endpoint);
     assert.equal(await response.text(), body, "the page retains its original response body");
     await flushTasks();
@@ -114,7 +113,6 @@ describe("bounded JSON playback manifest discovery", () => {
     }));
     const candidates = listenForCandidates(page);
 
-    activateVideo(page);
     await page.fetch("https://player.example/api/playback");
     await flushTasks();
 
@@ -142,7 +140,7 @@ describe("bounded JSON playback manifest discovery", () => {
     assert.deepEqual(candidates, []);
   });
 
-  test("bounds traversal of already-parsed XHR JSON objects", async () => {
+  test("bounds XHR JSON traversal on a playback endpoint before video start", async () => {
     const response = {};
     for (let index = 0; index < 2200; index += 1) response["field" + index] = "ordinary value";
     response.hls_url = "https://cdn.example.com/live/master.m3u8";
@@ -176,7 +174,6 @@ describe("bounded JSON playback manifest discovery", () => {
     page.XMLHttpRequest = JsonXhr;
     const candidates = listenForCandidates(page);
 
-    activateVideo(page);
     const xhr = new page.XMLHttpRequest();
     xhr.open("GET", xhr.responseURL);
     xhr.send();
@@ -186,7 +183,7 @@ describe("bounded JSON playback manifest discovery", () => {
   });
 
 
-  test("finds manifest URLs in default text XHR JSON responses during playback", async () => {
+  test("finds manifest URLs in default text XHR JSON before video start", async () => {
     const body = JSON.stringify({
       playback: {
         dash: {
@@ -224,7 +221,6 @@ describe("bounded JSON playback manifest discovery", () => {
     page.XMLHttpRequest = TextXhr;
     const candidates = listenForCandidates(page);
 
-    activateVideo(page);
     const xhr = new page.XMLHttpRequest();
     xhr.open("GET", xhr.responseURL);
     xhr.send();
