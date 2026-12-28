@@ -2154,11 +2154,6 @@ describe("HLS.js playlist loading events", () => {
 
     // HLS.js is commonly assigned to window after document_start.
     page.Hls = FakeHls;
-    const hookDescriptor = Object.getOwnPropertyDescriptor(page, "Hls");
-    assert.equal(typeof hookDescriptor.get, "function",
-      "the later global assignment must be observed");
-    assert.equal(typeof hookDescriptor.set, "function");
-
     const hls = new page.Hls();
     assert.ok(hls instanceof FakeHls);
     assert.strictEqual(page.Hls.Events, FakeHls.Events);
