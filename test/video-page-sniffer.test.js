@@ -2257,8 +2257,8 @@ describe("response inspection stays limited to manifest evidence", () => {
 });
 
 
-describe("HLS.js playback APIs are not wrapped", () => {
-  test("does not wrap the page Hls global or observe script load events", () => {
+describe("adaptive player API observation", () => {
+  test("observes script load boundaries without changing player globals", () => {
     class FakeHls {
       static Events = {
         MANIFEST_LOADING: "manifestLoading",
@@ -2274,9 +2274,12 @@ describe("HLS.js playback APIs are not wrapped", () => {
     installPageSniffer(page);
 
     assert.strictEqual(page.Hls, FakeHls);
-    assert.equal(page.document.listenerCount("load"), 0);
-    assert.deepEqual(page.document.listenerCaptureFlags("load"), []);
+    assert.equal(page.document.listenerCount("load"), 1);
+    assert.deepEqual(page.document.listenerCaptureFlags("load"), [true]);
+    assert.equal(page.document.listenerCount("DOMContentLoaded"), 1);
     snifferChannel.onControl("disable");
+    assert.equal(page.document.listenerCount("load"), 0);
+    assert.equal(page.document.listenerCount("DOMContentLoaded"), 0);
   });
 });
 
