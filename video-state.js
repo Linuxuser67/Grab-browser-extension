@@ -1560,11 +1560,13 @@ function normalizeVideoItem(video, seen) {
       video.elementId > 0 && video.elementId <= MAX_VIDEO_ELEMENT_ID
     ? video.elementId
     : null;
-  const blob = !src && video.blob === true && blobUrl !== null;
+  const blob = !src && video.blob === true;
   if (!src && !blob) return null;
-  const identity = src || blobUrl;
-  if (!identity || seen.has(identity)) return null;
-  seen.add(identity);
+  const identity = src || blobUrl || (
+    blob && elementId !== null ? `blob:${elementId}` : null
+  );
+  if (identity && seen.has(identity)) return null;
+  if (identity) seen.add(identity);
   const item = { src, blob };
   const title = boundedVideoTitle(video.title);
   if (title) item.title = title;
