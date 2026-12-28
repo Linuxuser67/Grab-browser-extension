@@ -40,58 +40,58 @@ async function waitFor(read, predicate, timeoutMs, label) {
   throw new Error("Timed out waiting for " + label + (last ? ": " + JSON.stringify(last) : ""));
 }
 
-function openCdp(url) {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url);
-    let nextId = 0;
-    const pending = new Map();
-    let opened = false;
-
-    socket.addEventListener("open", () => {
-      opened = true;
-      resolve({
-        send(method, params = {}, sessionId) {
-          const id = ++nextId;
-          return new Promise((sendResolve, sendReject) => {
-            pending.set(id, { resolve: sendResolve, reject: sendReject });
-            socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-          });
-        },
-        close() {
-          for (const entry of pending.values()) entry.reject(new Error("CDP connection closed"));
-          pending.clear();
-          socket.close();
-        },
-      });
-    }, { once: true });
-    socket.addEventListener("message", (event) => {
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
+function openCdpPipe(browser) {
+  let nextId = 0;
+  let buffered = Buffer.alloc(0);
+  const pending = new Map();
+  browser.stdout.on("data", (chunk) => {
+    buffered = Buffer.concat([buffered, chunk]);
+    while (buffered.length >= 4) {
+      const length = buffered.readUInt32LE(0);
+      if (length > 16 * 1024 * 1024) {
+        for (const entry of pending.values()) entry.reject(new Error("Invalid CDP pipe frame"));
+        pending.clear();
+        browser.kill("SIGKILL");
         return;
       }
-      if (!message || !Number.isSafeInteger(message.id)) return;
+      if (buffered.length < length + 4) return;
+      const payload = buffered.subarray(4, 4 + length).toString("utf8");
+      buffered = buffered.subarray(4 + length);
+      let message;
+      try { message = JSON.parse(payload); } catch { continue; }
+      if (!message || !Number.isSafeInteger(message.id)) continue;
       const entry = pending.get(message.id);
-      if (!entry) return;
+      if (!entry) continue;
       pending.delete(message.id);
       if (message.error) entry.reject(new Error(message.error.message || "CDP error"));
       else entry.resolve(message.result);
-    });
-    socket.addEventListener("error", () => {
-      if (!opened) reject(new Error("Could not connect to Chromium DevTools"));
-    });
-    socket.addEventListener("close", () => {
-      for (const entry of pending.values()) entry.reject(new Error("CDP connection closed"));
-      pending.clear();
-    });
+    }
   });
-}
-
-async function devtoolsTargets(port) {
-  const response = await fetch("http://127.0.0.1:" + port + "/json/list");
-  if (!response.ok) throw new Error("DevTools target list returned HTTP " + response.status);
-  return response.json();
+  browser.on("exit", (code, signal) => {
+    for (const entry of pending.values()) entry.reject(new Error("Chromium exited (" + code + ", " + signal + ")"));
+    pending.clear();
+  });
+  return {
+    send(method, params = {}, sessionId) {
+      const id = ++nextId;
+      const payload = Buffer.from(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      const frame = Buffer.allocUnsafe(payload.length + 4);
+      frame.writeUInt32LE(payload.length, 0);
+      payload.copy(frame, 4);
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        browser.stdin.write(frame, (error) => {
+          if (!error) return;
+          pending.delete(id);
+          reject(error);
+        });
+      });
+    },
+    close() {
+      for (const entry of pending.values()) entry.reject(new Error("CDP pipe closed"));
+      pending.clear();
+    },
+  };
 }
 
 async function evaluate(cdp, expression, sessionId) {
@@ -183,12 +183,10 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   const pageUrl = "http://example.com:" + port + "/";
   let browser;
   let browserCdp;
-  let workerCdp;
-  let pageCdp;
+  let workerSessionId;
+  let pageSessionId;
 
   t.after(async () => {
-    pageCdp?.close();
-    workerCdp?.close();
     browserCdp?.close();
     if (browser && browser.exitCode === null) {
       browser.kill("SIGTERM");
@@ -209,8 +207,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "--disable-dev-shm-usage",
     "--no-first-run",
     "--no-default-browser-check",
-    "--remote-debugging-port=0",
-    "--remote-allow-origins=*",
+    "--remote-debugging-pipe",
     "--host-resolver-rules=MAP example.com 127.0.0.1",
     "--user-data-dir=" + profileDir,
     "--disable-extensions-except=" + extensionDir,
@@ -218,59 +215,50 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "about:blank",
   ], { stdio: "ignore" });
 
-  const activePortPath = path.join(profileDir, "DevToolsActivePort");
-  const activePort = await waitFor(
-    () => fs.existsSync(activePortPath) ? fs.readFileSync(activePortPath, "utf8") : "",
-    (value) => /^\d+\n/.test(value),
-    20_000,
-    "Chromium DevTools port",
-  );
-  const debugPort = Number(activePort.split("\n")[0]);
-  browserCdp = await openCdp(
-    "ws://127.0.0.1:" + debugPort + activePort.trim().split("\n")[1],
-  );
+  browserCdp = openCdpPipe(browser);
 
   const created = await browserCdp.send("Target.createTarget", { url: pageUrl });
   const pageTarget = await waitFor(
-    () => devtoolsTargets(debugPort),
-    (targets) => targets.find((target) => target.id === created.targetId && target.type === "page"),
+    () => browserCdp.send("Target.getTargets"),
+    (targets) => targets.targetInfos.find((target) =>
+      target.targetId === created.targetId && target.type === "page"
+    ),
     10_000,
     "test page target",
   );
-  pageCdp = await openCdp(pageTarget.webSocketDebuggerUrl);
-  await pageCdp.send("Page.enable");
-  await pageCdp.send("Runtime.enable");
+  pageSessionId = (await browserCdp.send("Target.attachToTarget", {
+    targetId: pageTarget.targetId,
+    flatten: true,
+  })).sessionId;
+  await browserCdp.send("Page.enable", {}, pageSessionId);
+  await browserCdp.send("Runtime.enable", {}, pageSessionId);
   await waitFor(
-    () => evaluate(pageCdp, "document.readyState === 'complete' && !!document.querySelector('iframe') && !!document.querySelector('#timing')"),
+    () => evaluate(browserCdp, "document.readyState === 'complete' && !!document.querySelector('iframe') && !!document.querySelector('#timing')", pageSessionId),
     Boolean,
     10_000,
     "page load",
   );
   await waitFor(
-    () => evaluate(pageCdp, "performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/timing/master.m3u8'))"),
+    () => evaluate(browserCdp, "performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/timing/master.m3u8'))", pageSessionId),
     Boolean,
     5_000,
     "Resource Timing entry",
   );
 
   const workerTarget = await waitFor(
-    async () => {
-      const targets = await devtoolsTargets(debugPort);
-      return targets.find((target) =>
-        target.type === "service_worker" &&
-        target.url.startsWith("chrome-extension://") &&
-        target.url.endsWith("/background.js")
-      );
-    },
-    Boolean,
+    () => browserCdp.send("Target.getTargets"),
+    (targets) => targets.targetInfos.find((target) =>
+      target.type === "service_worker" &&
+      target.url.startsWith("chrome-extension://") &&
+      target.url.endsWith("/background.js")
+    ),
     15_000,
     "Grab service worker",
   );
-  const attached = await browserCdp.send("Target.attachToTarget", {
-    targetId: workerTarget.id,
+  workerSessionId = (await browserCdp.send("Target.attachToTarget", {
+    targetId: workerTarget.targetId,
     flatten: true,
-  });
-  const sessionId = attached.sessionId;
+  })).sessionId;
 
   const workerExpression =
     "(async () => {" +
@@ -283,7 +271,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "const scan = await scanPageForStreams(tab.id, tab.url);" +
     "return { tabId: tab.id, raw, scan };" +
     "})()";
-  const workerResult = await evaluate(browserCdp, workerExpression, sessionId);
+  const workerResult = await evaluate(browserCdp, workerExpression, workerSessionId);
 
   assert.equal(workerResult.scan.ok, true, JSON.stringify(workerResult.scan));
   const rawFrames = workerResult.raw || [];
@@ -307,12 +295,12 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   assert.ok(results.some((item) => item.frameId > 0), "iframe candidates retain frame provenance");
   assert.ok(results.every((item) => item.pageUrl === pageUrl || item.pageUrl.endsWith("/frame")));
 
-  await pageCdp.send("Page.navigate", { url: "http://127.0.0.1:" + port + "/next" });
+  await browserCdp.send("Page.navigate", { url: "http://example.com:" + port + "/next" }, pageSessionId);
   const cleanupExpression =
     "chrome.storage.session.get(" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + ")" +
     ".then((value) => !value[" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + "])";
   await waitFor(
-    () => evaluate(browserCdp, cleanupExpression, sessionId),
+    () => evaluate(browserCdp, cleanupExpression, workerSessionId),
     Boolean,
     5_000,
     "page scan cleanup after navigation",
