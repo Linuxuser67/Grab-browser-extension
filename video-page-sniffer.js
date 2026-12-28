@@ -651,7 +651,7 @@
         !PAGE_DISCOVERY_HINT.test(value)
       ) return 0;
 
-      const text = value.replace(/\\\//g, "/");
+      const text = value.replace(/\\+(?=\/)/g, "");
       PAGE_MANIFEST_URL_REFERENCE.lastIndex = 0;
       let matches = 0;
       let match;
