@@ -392,15 +392,13 @@
         } catch {
           continue;
         }
-        const pathname = parsed.pathname.toLowerCase();
-        const kind = /\.(?:m3u8?|m3u)$/.test(pathname)
-          ? "hls"
-          : /\.mpd$/.test(pathname)
-            ? "dash"
-            : null;
+        const kindHint = manifestKindFromHint(entry.contentType);
+        const kind = manifestKindFromUrl(parsed, kindHint);
         if (!kind) continue;
         const normalized = normalizeObservedResponseUrl(parsed.href);
         if (!normalized) continue;
+        const candidateKey = kind + "\u0000" + normalized;
+        if (seen.has(candidateKey)) continue;
         postCandidate(normalized, kind, true);
         reported += 1;
       }

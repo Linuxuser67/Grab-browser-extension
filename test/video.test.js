@@ -1860,6 +1860,17 @@ describe("per-video menu candidates", () => {
     }
 
     const completeVideo = "https://cdn.example.com/video/feature.mp4";
+    const completeTransportStream = "https://cdn.example.com/video/feature.ts";
+    const transportStreamFinds = makeFinds(
+      [{ src: completeTransportStream, blob: false, elementId: 4, loadStartedAt: 2_000 }],
+      [],
+      new Map(),
+    );
+    assert.deepEqual(
+      await bg.menuVideoCandidatesForFrame(transportStreamFinds, 0),
+      [completeTransportStream],
+      "a complete MPEG-TS file is not necessarily an HLS segment",
+    );
     const findings = makeFinds(
       [{ src: completeVideo, blob: false, elementId: 2, loadStartedAt: 2_000 }],
       [],

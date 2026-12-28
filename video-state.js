@@ -717,7 +717,7 @@ function isSegmentLikeVideoUrl(url) {
     // These suffixes identify HLS/CMAF media fragments rather than a
     // complete progressive video. Apply the same rule to DOM and network
     // observations so a video element cannot promote a fragment.
-    if (/\.(?:ts|m4s|m4f|cmfv|cmfa|cmft)$/i.test(path)) return true;
+    if (/\.(?:m4s|m4f|cmfv|cmfa|cmft)$/i.test(path)) return true;
     if (/(?:^|\/)(?:segments?|chunks?|fragments?|previews?|pre[-_]rolls?|prerolls?|mid[-_]rolls?|midrolls?|post[-_]rolls?|postrolls?|thumbnails?|storyboards?|sprites?|subtitles?|captions?|audio[-_]only|audioonly|prefetch(?:es)?)(?:\/|$)/.test(path)) {
       return true;
     }

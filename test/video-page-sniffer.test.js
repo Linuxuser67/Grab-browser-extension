@@ -230,6 +230,14 @@ describe("opaque adaptive manifest discovery", () => {
       { name: "https://cdn.example.com/video/manifest.mpd?session=xyz" },
       { name: "https://cdn.example.com/video/segment-0001.ts" },
       { name: "https://cdn.example.com/video/segment-0002.m4s" },
+      {
+        name: "https://cdn.example.com/video/opaque-hls?token=abc",
+        contentType: "application/vnd.apple.mpegurl",
+      },
+      {
+        name: "https://cdn.example.com/video/opaque-dash?session=xyz",
+        contentType: "application/dash+xml",
+      },
       { name: "https://cdn.example.com/video/failed.m3u8", responseStatus: 403 },
       { name: "https://cdn.example.com/video/beacon.mpd", initiatorType: "beacon", responseStatus: 200 },
     ];
@@ -255,6 +263,8 @@ describe("opaque adaptive manifest discovery", () => {
       [
         { url: "https://cdn.example.com/video/master.m3u8?token=abc", kind: "hls" },
         { url: "https://cdn.example.com/video/manifest.mpd?session=xyz", kind: "dash" },
+        { url: "https://cdn.example.com/video/opaque-hls?token=abc", kind: "hls" },
+        { url: "https://cdn.example.com/video/opaque-dash?session=xyz", kind: "dash" },
       ],
     );
     snifferChannel.onControl("disable");
