@@ -259,7 +259,7 @@ describe("page response observation", () => {
         headers: { "content-type": "application/json" },
       });
     });
-    const candidates = const candidates = [];
+    const candidates = [];
     page.addEventListener("message", (event) => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
