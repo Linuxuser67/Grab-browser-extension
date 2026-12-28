@@ -6642,8 +6642,28 @@ describe("one-shot page stream references", () => {
     };
     const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
-    await bg.scanPageForStreams(tabId);
-    await bg.sendPageScanCandidate(tabId, 0);
+    const secret = "ab".repeat(32);
+    await chrome.storage.local.set({ pairingCode: secret, forwardCookies: true });
+    globalThis.fetch = async (url, opts = {}) => {
+      if (String(url).includes("/hello")) {
+        const hello = createStatelessHello(
+          secret,
+          opts.headers?.["X-Grab-Client-Nonce"],
+        );
+        return {
+          status: 200,
+          ok: true,
+          json: async () => hello,
+        };
+      }
+      const body = JSON.parse(opts.body);
+      chrome._calls.push(["handoff", body.url, body]);
+      return { status: 200, ok: true, headers: { get: () => null } };
+    };
+    const scanned = await bg.scanPageForStreams(tabId);
+    assert.equal(scanned.ok, true);
+    const sent = await bg.sendPageScanCandidate(tabId, 0);
+    assert.deepEqual(sent, { ok: true });
     const handoff = chrome._calls.find(([name]) => name === "handoff");
     assert.ok(handoff);
     assert.equal(handoff[2].url, "https://cdn.example.com/referenced/playlist.m3u8");
