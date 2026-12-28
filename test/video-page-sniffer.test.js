@@ -115,7 +115,7 @@ describe("opaque manifest body signatures", () => {
     assert.equal(detectManifestKind("\uFEFF  \n#EXTM3U\n#EXT-X-TARGETDURATION:6"), "hls");
   });
 
-  test("recognizes exact playback endpoint path tokens", () => {
+  test("recognizes playback endpoint path tokens including player config APIs", () => {
     const target = { location: { href: "https://player.example/watch" } };
     assert.equal(
       isPlaybackJsonEndpoint("https://player.example/api/playback/session", target),
@@ -131,6 +131,10 @@ describe("opaque manifest body signatures", () => {
     );
     assert.equal(
       isPlaybackJsonEndpoint("https://player.example/graphql", target),
+      true,
+    );
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/api/v1/config?client=web", target),
       true,
     );
   });

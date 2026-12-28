@@ -75,7 +75,7 @@
     "application/x-javascript",
   ]);
   const MAX_CONCURRENT_TEXT_BODY_READS = 2;
-  // Inspect JSON playback metadata only during active video playback.
+  // Keep JSON inspection focused on player-related endpoints; reads remain bounded.
   const MAX_JSON_RESPONSE_BYTES = 256 * 1024;
   const MAX_JSON_INSPECTION_DEPTH = 8;
   const MAX_JSON_INSPECTION_NODES = 2048;
@@ -99,7 +99,7 @@
   const JSON_PLAYBACK_PATH_TOKENS = new Set([
     "playback", "player", "video", "videos", "stream", "streams", "live",
     "manifest", "manifests", "playlist", "playlists", "master", "chunklist",
-    "hls", "dash", "media", "graphql",
+    "hls", "dash", "media", "graphql", "config",
   ]);
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
