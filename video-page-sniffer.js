@@ -410,6 +410,8 @@
     let playerSourceRestorers = [];
     let playerSourceHooksInstalled = false;
     let wrappedPlayerMethods = new WeakMap();
+    let playerSourceMethodWrapperCount = 0;
+    const MAX_PLAYER_SOURCE_METHOD_WRAPPERS = 128;
     const hookedHlsInstances = new WeakSet();
 
     function wrapPlayerMethod(targetObject, methodName, makeWrapper) {
@@ -432,6 +434,7 @@
       let names = wrappedPlayerMethods.get(owner);
       if (!names) wrappedPlayerMethods.set(owner, names = new Set());
       if (names.has(methodName)) return true;
+      if (playerSourceMethodWrapperCount >= MAX_PLAYER_SOURCE_METHOD_WRAPPERS) return false;
       let wrapped;
       try {
         wrapped = makeWrapper(descriptor.value);
@@ -441,6 +444,7 @@
         return false;
       }
       names.add(methodName);
+      playerSourceMethodWrapperCount += 1;
       playerSourceRestorers.push(() => {
         try {
           if (Object.getOwnPropertyDescriptor(owner, methodName)?.value === wrapped) {
@@ -448,6 +452,7 @@
           }
         } catch {}
         names.delete(methodName);
+        playerSourceMethodWrapperCount = Math.max(0, playerSourceMethodWrapperCount - 1);
         if (names.size === 0) wrappedPlayerMethods.delete(owner);
       });
       return true;
@@ -670,6 +675,7 @@
       }
       playerSourceRestorers = [];
       wrappedPlayerMethods = new WeakMap();
+      playerSourceMethodWrapperCount = 0;
       playerSourceHooksInstalled = false;
     }
 
