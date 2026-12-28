@@ -1868,6 +1868,21 @@ describe("per-video menu candidates", () => {
     assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [completeVideo]);
   });
 
+  test("a segment-valued video source resolves to its same-frame playlist", async () => {
+    const segment = "https://cdn.example.com/video/segment-0001.ts";
+    const playlist = "https://cdn.example.com/video/master.m3u8";
+    const findings = makeFinds(
+      [{ src: segment, blob: false, elementId: 3, loadStartedAt: 2_000 }],
+      [playlist],
+      new Map([[pathKey(playlist), 1_900]]),
+    );
+
+    assert.deepEqual(
+      await bg.menuVideoCandidatesForFrame(findings, 0),
+      [playlist],
+    );
+  });
+
   test("a blob video falls back only to one complete large MP4 response", async () => {
     const media = "https://cdn.example.com/video/full-file.mp4?token=ok";
     const findings = makeFinds(
