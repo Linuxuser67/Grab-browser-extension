@@ -40,29 +40,11 @@
     portTarget: null,
     onPortReady: null,
     onControl: null,
-    onVideoActivity: null,
   };
   const MAX_SEEN_CANDIDATES = 128;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
-  const MAX_BINARY_BODY_READS = 1;
-  const MAX_PENDING_BINARY_INSPECTIONS = 8;
-  const BINARY_READ_MIN_INTERVAL_MS = 250;
-  const VIDEO_ACTIVITY_WINDOW_MS = 30_000;
-  const MAX_MULTIPART_PARTS = 8;
-  const MAX_MULTIPART_BOUNDARY_LENGTH = 200;
-  const MAX_JSON_BYTES = 512 * 1024;
-  const DISGUISE_CONTENT_TYPES = new Set([
-    "text/html",
-    "text/javascript",
-    "application/javascript",
-    "application/x-javascript",
-    "application/ecmascript",
-    "text/ecmascript",
-  ]);
-  const nativeAtob = typeof globalThis.atob === "function"
-    ? globalThis.atob.bind(globalThis)
-    : null;
+  const MAX_JSON_BYTES = MAX_PREFIX_BYTES;
   const GENERIC_CONTENT_TYPES = new Set([
     "",
     "text/plain",
@@ -89,18 +71,6 @@
   ]);
   const MEDIA_SEGMENT_ID = /^(?:\d{1,20}|[a-f0-9]{16,64}|[a-z0-9_-]{1,96}[-_]\d{1,20}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
   const NAMED_MEDIA_SEGMENT = /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)[._-]?(?:\d{1,20}|[a-f0-9]{16,64})$/i;
-  // Page-derived discovery is deliberately URL-only: no recording, response-body export or
-  // player-buffer capture. It recovers HLS/DASH URLs that the page has already exposed.
-  const PAGE_MANIFEST_URL_REFERENCE = /(?:https?:\/\/|\/\/|\/|\.\.\/|\.\/)?[^\s"'<>\\]+?\.(?:m3u8?|mpd)(?=$|[\s"'<>\\?#&])(?:\?[^\s"'<>\\]*)?/gi;
-  const PAGE_DISCOVERY_HINT = /(?:m3u8?|mpd|hls|playlist|manifest)/i;
-  const MAX_PAGE_DISCOVERY_CANDIDATES = 64;
-  const MAX_RESOURCE_TIMING_ENTRIES = 512;
-  const MAX_INLINE_SCRIPT_CHARS = 512 * 1024;
-  const MAX_INLINE_SCRIPT_TOTAL_CHARS = 2 * 1024 * 1024;
-  const MAX_INLINE_SCRIPT_CANDIDATES = 64;
-  const MAX_PAGE_STRING_SCAN_CHARS = 512 * 1024;
-  const MAX_PAGE_DISCOVERY_HOOK_SCANS = 128;
-
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
     while (text.startsWith("<?") || text.startsWith("<!--")) {
@@ -141,35 +111,6 @@
 
   function streamingManifestContentType(value) {
     return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
-  }
-
-  function isTextualContentType(value) {
-    const contentType = normalizedContentType(value);
-    return contentType.startsWith("text/") ||
-      contentType === "application/xml" ||
-      contentType === "application/xhtml+xml" ||
-      contentType === "application/javascript" ||
-      contentType === "application/x-javascript" ||
-      contentType === "application/ecmascript" ||
-      (contentType.startsWith("application/") && contentType.endsWith("+xml")) ||
-      DISGUISE_CONTENT_TYPES.has(contentType);
-  }
-
-  function isBinaryContentType(value) {
-    const contentType = normalizedContentType(value);
-    if (genericContentType(contentType) ||
-        jsonContentType(contentType) || streamingManifestContentType(contentType)) return false;
-    return contentType.startsWith("image/") ||
-      contentType.startsWith("audio/") ||
-      contentType.startsWith("video/") ||
-      contentType.startsWith("font/") ||
-      contentType === "application/pdf" ||
-      contentType === "application/zip" ||
-      contentType === "application/x-zip-compressed" ||
-      contentType === "application/x-protobuf" ||
-      contentType === "application/protobuf" ||
-      contentType === "application/wasm" ||
-      contentType === "application/octet-stream;binary";
   }
 
   function isManifestLikeUrl(value, target) {
@@ -213,49 +154,11 @@
     }
   }
 
-  function isLikelyStaticImageUrl(value, target) {
-    try {
-      const segments = new nativeUrl(value, target && target.location && target.location.href)
-        .pathname.toLowerCase().split("/");
-      const staticNames = ["image", "images", "poster", "posters", "thumbnail",
-        "thumbnails", "avatar", "avatars", "logo", "logos", "cover", "covers",
-        "sprite", "sprites"];
-      return segments.some((segment) =>
-        staticNames.includes(segment) ||
-        staticNames.some((name) => segment.startsWith(name + "-") || segment.startsWith(name + "_"))
-      );
-    } catch {
-      return true;
-    }
-  }
-
-  function responseInspectionClass(contentType, url, videoActive, target) {
-    // Explicit manifest MIME and JSON responses identify their representation
-    // independently of a CDN's path naming. Keep them ahead of segment hints.
+  function responseInspectionClass(contentType, url, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
     if (jsonContentType(contentType)) return "json";
-
-    // Do not spend body-inspection work on media segments, including extensionless
-    // segment endpoints. HLS/DASH-looking endpoint names then bypass binary sampling.
     if (isLikelyMediaSegmentUrl(url, target)) return null;
-    if (isManifestLikeUrl(url, target)) return "manifest";
-
-    if (genericContentType(contentType)) {
-      if (!videoActive) return "manifest";
-      return isLikelyStaticImageUrl(url, target) ? null : "binary";
-    }
-    if (
-      isTextualContentType(contentType) ||
-      normalizedContentType(contentType).startsWith("multipart/")
-    ) return "manifest";
-    if (isBinaryContentType(contentType)) {
-      if (videoActive && !isLikelyStaticImageUrl(url, target)) return "binary";
-      return null;
-    }
-    // Unknown labels remain detectable, with active-playback responses
-    // sampled rather than inspected as an unrestricted manifest pool.
-    if (!videoActive) return "manifest";
-    return isLikelyStaticImageUrl(url, target) ? null : "binary";
+    return genericContentType(contentType) ? "manifest" : null;
   }
 
   const MAX_JSON_MANIFEST_DEPTH = 8;
@@ -351,28 +254,8 @@
 
   function manifestUrlsFromParsedJson(parsed, baseUrl) {
     const candidates = [];
-    const loose = new Map();
     const seen = new Set();
     let visited = 0;
-
-    function unwrap(value) {
-      if (!/^aHR0c(?:Dov|HM6)[A-Za-z0-9+/]*={0,2}$/.test(value) || value.length > 16384) {
-        return value;
-      }
-      try {
-        return nativeAtob(value);
-      } catch {
-        return value;
-      }
-    }
-
-    function addLoose(value) {
-      if (loose.size >= MAX_JSON_MANIFEST_CANDIDATES) return;
-      const url = unwrap(value);
-      if (!/^https?:\/\//i.test(url) || !/\.(?:m3u8|m3u|mpd)(?:[?#]|$)/i.test(url)) return;
-      const candidate = normalizeManifestUrl(url, baseUrl);
-      if (candidate) loose.set(candidate.url, candidate);
-    }
 
     function addCandidate(rawUrl, expectedKind, inheritedKind) {
       if (
@@ -401,8 +284,7 @@
 
       if (Array.isArray(node)) {
         for (const child of node.slice(0, 64)) {
-          if (typeof child === "string") addLoose(child);
-          else walk(child, depth + 1, inheritedKind);
+          walk(child, depth + 1, inheritedKind);
           if (candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
               visited >= MAX_JSON_MANIFEST_NODES) break;
         }
@@ -420,9 +302,7 @@
           typeof child === "string" &&
           (keyKind || GENERIC_JSON_URL_KEYS.has(normalizedKey))
         ) {
-          addCandidate(unwrap(child), keyKind || objectKind, !keyKind && objectKind !== null);
-        } else if (typeof child === "string") {
-          addLoose(child);
+          addCandidate(child, keyKind || objectKind, !keyKind && objectKind !== null);
         } else if (child && typeof child === "object") {
           walk(child, depth + 1, keyKind || objectKind);
         }
@@ -432,7 +312,7 @@
     }
 
     walk(parsed, 0, null);
-    return candidates.length > 0 ? candidates : [...loose.values()];
+    return candidates;
   }
 
   function declaredLengthExceedsLimit(value) {
@@ -478,119 +358,9 @@
     let snifferPort = null;
     let activeManifestBodyReads = 0;
     let activeJsonBodyReads = 0;
-    let activeDisguisedBodyReads = 0;
-    let activeXhrBlobReads = 0;
-    let activeXhrDisguisedBlobReads = 0;
-    let activeBinaryBodyReads = 0;
-    let lastBinaryReadAt = 0;
-    let binaryInspectionTimer = null;
-    const pendingBinaryInspections = [];
-    let lastVideoActivityAt = 0;
-    let videoActivityListeners = [];
-    let removeVideoActivityListeners = () => {};
     const activeReaders = new Set();
     const pending = [];
     const seen = new Map();
-    let pageDiscoveryCandidateCount = 0;
-    let pageDiscoveryHookScans = 0;
-    const pageDiscoveryHooks = [];
-    const scannedInlineScripts = new WeakMap();
-    let inlineScriptScannedCharacters = 0;
-    let inlineScriptCandidateCount = 0;
-    let inlineScriptObserver = null;
-    let inlineScriptDocument = null;
-    let inlineScriptReadyListener = null;
-    let resourceTimingNavigation = null;
-    let resourceTimingPageUrl = pageUrlWithoutHash();
-    let resourceTimingStartTime = 0;
-
-    function noteVideoActivity(event) {
-      try {
-        const video = event && event.target;
-        const tagName = video && (video.tagName || video.nodeName);
-        if (tagName && nativeString(tagName).toUpperCase() === "VIDEO") {
-          lastVideoActivityAt = Date.now();
-        }
-      } catch {
-        // Page-owned event targets are optional evidence only.
-      }
-    }
-
-    function installVideoActivityListeners() {
-      const document = target.document;
-      if (
-        videoActivityListeners.length > 0 ||
-        !document ||
-        typeof document.addEventListener !== "function"
-      ) return;
-      const events = ["loadstart", "play", "playing", "loadedmetadata"];
-      for (const type of events) {
-        const listener = noteVideoActivity;
-        try {
-          document.addEventListener(type, listener, true);
-          videoActivityListeners.push([type, listener]);
-        } catch {
-          // Activity evidence is optional; detection must remain available without it.
-        }
-      }
-      removeVideoActivityListeners = () => {
-        for (const [type, listener] of videoActivityListeners) {
-          try { document.removeEventListener(type, listener, true); } catch {}
-        }
-        videoActivityListeners.length = 0;
-      };
-    }
-
-    function drainBinaryInspectionQueue() {
-      if (
-        !active ||
-        activeBinaryBodyReads >= MAX_BINARY_BODY_READS ||
-        pendingBinaryInspections.length === 0 ||
-        binaryInspectionTimer !== null
-      ) return;
-
-      const waitMs = Math.max(
-        0,
-        BINARY_READ_MIN_INTERVAL_MS - (Date.now() - lastBinaryReadAt),
-      );
-      if (waitMs > 0) {
-        binaryInspectionTimer = nativeSetTimeout(() => {
-          binaryInspectionTimer = null;
-          drainBinaryInspectionQueue();
-        }, waitMs);
-        return;
-      }
-
-      const inspect = pendingBinaryInspections.shift();
-      activeBinaryBodyReads += 1;
-      lastBinaryReadAt = Date.now();
-      Promise.resolve()
-        .then(inspect)
-        .catch(() => {})
-        .finally(() => {
-          activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
-          drainBinaryInspectionQueue();
-        });
-    }
-
-    function scheduleBinaryInspection(inspect) {
-      if (
-        !active ||
-        typeof inspect !== "function" ||
-        pendingBinaryInspections.length >= MAX_PENDING_BINARY_INSPECTIONS
-      ) return false;
-      pendingBinaryInspections.push(inspect);
-      drainBinaryInspectionQueue();
-      return true;
-    }
-
-    function clearBinaryInspectionQueue() {
-      pendingBinaryInspections.length = 0;
-      if (binaryInspectionTimer !== null) {
-        nativeClearTimeout(binaryInspectionTimer);
-        binaryInspectionTimer = null;
-      }
-    }
 
     function postCandidate(rawUrl, kind, allowManifestPath = false) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
@@ -620,318 +390,6 @@
       const normalized = normalizeManifestUrl(rawUrl, baseUrl, kind);
       if (normalized) postCandidate(normalized.url, normalized.kind, true);
     }
-
-    function pageUrlWithoutHash() {
-      try {
-        return nativeString(target.location && target.location.href || "").split("#", 1)[0];
-      } catch {
-        return "";
-      }
-    }
-
-    function postPageManifestCandidate(rawUrl, baseUrl) {
-      if (pageDiscoveryCandidateCount >= MAX_PAGE_DISCOVERY_CANDIDATES) return false;
-      const normalized = normalizeManifestUrl(rawUrl, baseUrl || pageUrlWithoutHash());
-      if (!normalized) return false;
-      const key = normalized.kind + "\u0000" + normalized.url;
-      if (seen.has(key)) return false;
-      postCandidate(normalized.url, normalized.kind, true);
-      pageDiscoveryCandidateCount += 1;
-      return true;
-    }
-
-    // Scan only strings that already contain a manifest hint. Candidates still
-    // pass the same HTTP(S), credential, URL-length and protocol validation.
-    function scanTextForManifestUrls(value, baseUrl) {
-      if (
-        !active ||
-        typeof value !== "string" ||
-        value.length === 0 ||
-        value.length > MAX_PAGE_STRING_SCAN_CHARS ||
-        !PAGE_DISCOVERY_HINT.test(value)
-      ) return 0;
-
-      const text = value.replace(/\\+(?=\/)/g, "");
-      PAGE_MANIFEST_URL_REFERENCE.lastIndex = 0;
-      let matches = 0;
-      let match;
-      while (
-        matches < MAX_PAGE_DISCOVERY_CANDIDATES &&
-        (match = PAGE_MANIFEST_URL_REFERENCE.exec(text)) !== null
-      ) {
-        const candidate = match[0].replace(/[),;}\]]+$/, "");
-        if (postPageManifestCandidate(candidate, baseUrl)) matches += 1;
-      }
-      return matches;
-    }
-
-    function pagePerformanceNow() {
-      try {
-        const performance = target.performance;
-        const now = performance && performance.now;
-        if (typeof now === "function") {
-          const value = nativeReflectApply(now, performance, []);
-          return nativeNumberIsFinite(value) && value >= 0 ? value : null;
-        }
-      } catch {
-        // Resource Timing is optional in hardened or test page contexts.
-      }
-      return null;
-    }
-
-    function onResourceTimingNavigate(event) {
-      try {
-        if (event && event.hashChange === true) return;
-        resourceTimingPageUrl = pageUrlWithoutHash();
-        const eventTime = event && event.timeStamp;
-        const now = nativeNumberIsFinite(eventTime) && eventTime >= 0
-          ? eventTime
-          : pagePerformanceNow();
-        if (now !== null) resourceTimingStartTime = now;
-      } catch {
-        // Same-document navigation tracking must never affect playback.
-      }
-    }
-
-    function installResourceTimingListener() {
-      if (resourceTimingNavigation) return;
-      try {
-        const navigation = target.navigation;
-        if (!navigation || typeof navigation.addEventListener !== "function") return;
-        navigation.addEventListener("navigate", onResourceTimingNavigate);
-        resourceTimingNavigation = navigation;
-      } catch {
-        // Browsers without the Navigation API still get the initial timing scan.
-      }
-    }
-
-    function removeResourceTimingListener() {
-      if (!resourceTimingNavigation) return;
-      try {
-        resourceTimingNavigation.removeEventListener("navigate", onResourceTimingNavigate);
-      } catch {
-        // The listener is supplemental; cleanup is best effort.
-      }
-      resourceTimingNavigation = null;
-    }
-
-    function reportResourceTimingManifestUrls() {
-      if (!active) return;
-      const currentPageUrl = pageUrlWithoutHash();
-      if (currentPageUrl && currentPageUrl !== resourceTimingPageUrl) {
-        resourceTimingPageUrl = currentPageUrl;
-        const now = pagePerformanceNow();
-        if (now !== null) resourceTimingStartTime = now;
-      }
-
-      try {
-        const performance = target.performance;
-        const getEntriesByType = performance && performance.getEntriesByType;
-        if (typeof getEntriesByType !== "function") return;
-        const entries = nativeReflectApply(getEntriesByType, performance, ["resource"]);
-        if (!entries || !nativeNumberIsFinite(entries.length)) return;
-        const limit = nativeMathMin(entries.length, MAX_RESOURCE_TIMING_ENTRIES);
-        let emitted = 0;
-        for (let index = 0; index < limit; index += 1) {
-          const entry = entries[index];
-          if (!entry || typeof entry.name !== "string") continue;
-          if (
-            nativeNumberIsFinite(entry.startTime) &&
-            entry.startTime < resourceTimingStartTime
-          ) continue;
-          if (postPageManifestCandidate(entry.name, currentPageUrl)) emitted += 1;
-          if (emitted >= MAX_PAGE_DISCOVERY_CANDIDATES) break;
-        }
-      } catch {
-        // Resource Timing is an optional backfill, never a playback dependency.
-      }
-    }
-
-    function scanInlineScript(script) {
-      if (
-        !active ||
-        inlineScriptCandidateCount >= MAX_INLINE_SCRIPT_CANDIDATES ||
-        !script
-      ) return;
-      try {
-        const tagName = nativeString(script.tagName || script.nodeName || "").toUpperCase();
-        if (tagName !== "SCRIPT") return;
-        const source = typeof script.getAttribute === "function"
-          ? script.getAttribute("src")
-          : script.src;
-        if (source) return;
-        const text = typeof script.textContent === "string" ? script.textContent : "";
-        if (!text || scannedInlineScripts.get(script) === text) return;
-        if (
-          text.length > MAX_INLINE_SCRIPT_CHARS ||
-          inlineScriptScannedCharacters + text.length > MAX_INLINE_SCRIPT_TOTAL_CHARS
-        ) return;
-        scannedInlineScripts.set(script, text);
-        inlineScriptScannedCharacters += text.length;
-        inlineScriptCandidateCount += scanTextForManifestUrls(
-          text,
-          pageUrlWithoutHash(),
-        );
-      } catch {
-        // Inline script nodes are page-owned and optional.
-      }
-    }
-
-    function scanInlineScriptTree(root) {
-      if (!active || !root) return;
-      scanInlineScript(root);
-      try {
-        const scripts = typeof root.querySelectorAll === "function"
-          ? root.querySelectorAll("script:not([src])")
-          : [];
-        if (!scripts || !nativeNumberIsFinite(scripts.length)) return;
-        const limit = nativeMathMin(
-          scripts.length,
-          MAX_INLINE_SCRIPT_CANDIDATES - inlineScriptCandidateCount,
-        );
-        for (let index = 0; index < limit; index += 1) {
-          scanInlineScript(scripts[index]);
-        }
-      } catch {
-        // A page may replace DOM query methods; response sniffing remains active.
-      }
-    }
-
-    function startInlineScriptObserver() {
-      if (!active) return;
-      const document = target.document;
-      if (!document) return;
-      inlineScriptDocument = document;
-      scanInlineScriptTree(document);
-
-      if (inlineScriptObserver) return;
-      const Observer = target.MutationObserver;
-      const root = document.documentElement;
-      if (typeof Observer === "function" && root) {
-        try {
-          const observer = new Observer((records) => {
-            if (!active || !records) return;
-            for (const record of records) {
-              if (record.type === "characterData") {
-                scanInlineScript(record.target && (
-                  record.target.parentElement || record.target.parentNode
-                ));
-              }
-              for (const node of record.addedNodes || []) {
-                scanInlineScriptTree(node);
-              }
-            }
-          });
-          observer.observe(root, { childList: true, characterData: true, subtree: true });
-          inlineScriptObserver = observer;
-        } catch {
-          inlineScriptObserver = null;
-        }
-      }
-
-      if (!root && typeof document.addEventListener === "function" &&
-          !inlineScriptReadyListener) {
-        inlineScriptReadyListener = () => {
-          inlineScriptReadyListener = null;
-          startInlineScriptObserver();
-        };
-        try {
-          document.addEventListener("DOMContentLoaded", inlineScriptReadyListener, { once: true });
-        } catch {
-          inlineScriptReadyListener = null;
-        }
-      }
-    }
-
-    function stopInlineScriptObserver() {
-      if (inlineScriptObserver) {
-        try { inlineScriptObserver.disconnect(); } catch {}
-      }
-      inlineScriptObserver = null;
-      if (inlineScriptReadyListener && inlineScriptDocument) {
-        try {
-          inlineScriptDocument.removeEventListener("DOMContentLoaded", inlineScriptReadyListener);
-        } catch {}
-      }
-      inlineScriptReadyListener = null;
-      inlineScriptDocument = null;
-    }
-
-    function installPageFunctionHook(owner, name, afterCall) {
-      if (!owner || typeof afterCall !== "function") return;
-      try {
-        const descriptor = nativeObjectGetOwnPropertyDescriptor(owner, name);
-        if (!descriptor || typeof descriptor.value !== "function") return;
-        const original = descriptor.value;
-        const wrapper = new nativeProxy(original, {
-          apply(fn, receiver, args) {
-            const result = nativeReflectApply(fn, receiver, args);
-            try {
-              if (active) afterCall(result, args);
-            } catch {
-              // Detection hooks are observational and may not change page behavior.
-            }
-            return result;
-          },
-        });
-        nativeObjectDefineProperty(owner, name, { ...descriptor, value: wrapper });
-        const installed = nativeObjectGetOwnPropertyDescriptor(owner, name);
-        if (installed && installed.value === wrapper) {
-          pageDiscoveryHooks.push({ owner, name, descriptor, wrapper });
-        }
-      } catch {
-        // Non-writable or hardened page APIs simply use the existing sniff paths.
-      }
-    }
-
-    function scanDecodedPageString(value) {
-      if (
-        !active ||
-        typeof value !== "string" ||
-        value.length === 0 ||
-        value.length > MAX_PAGE_STRING_SCAN_CHARS ||
-        !PAGE_DISCOVERY_HINT.test(value) ||
-        pageDiscoveryHookScans >= MAX_PAGE_DISCOVERY_HOOK_SCANS
-      ) return;
-      pageDiscoveryHookScans += 1;
-      scanTextForManifestUrls(value, pageUrlWithoutHash());
-    }
-
-    function installPageDiscoveryHooks() {
-      if (pageDiscoveryHooks.length > 0) return;
-      const pageJson = target.JSON;
-      installPageFunctionHook(pageJson, "parse", (value, args) => {
-        const source = args && args[0];
-        if (
-          typeof source !== "string" ||
-          source.length > MAX_JSON_BYTES ||
-          !PAGE_DISCOVERY_HINT.test(source) ||
-          pageDiscoveryHookScans >= MAX_PAGE_DISCOVERY_HOOK_SCANS
-        ) return;
-        pageDiscoveryHookScans += 1;
-        scanTextForManifestUrls(source, pageUrlWithoutHash());
-        inspectJson(pageUrlWithoutHash(), value);
-      });
-      installPageFunctionHook(target, "atob", (value) => scanDecodedPageString(value));
-      const decoder = target.TextDecoder;
-      if (decoder && decoder.prototype) {
-        installPageFunctionHook(decoder.prototype, "decode", (value) => scanDecodedPageString(value));
-      }
-    }
-
-    function restorePageDiscoveryHooks() {
-      for (const patch of pageDiscoveryHooks.splice(0).reverse()) {
-        try {
-          const current = nativeObjectGetOwnPropertyDescriptor(patch.owner, patch.name);
-          if (current && current.value === patch.wrapper) {
-            nativeObjectDefineProperty(patch.owner, patch.name, patch.descriptor);
-          }
-        } catch {
-          // Never overwrite a page-owned replacement during cleanup.
-        }
-      }
-    }
-
 
     // HLS.js exposes playlist URLs through public loading events. This hook is
     // supplemental: bounded fetch/XHR response inspection remains the fallback
@@ -1190,24 +648,14 @@
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
-    snifferChannel.onVideoActivity = () => {
-      if (active) lastVideoActivityAt = Date.now();
-    };
-    installVideoActivityListeners();
     installHlsJsHook();
     installHlsScriptLoadListener();
 
     snifferChannel.onControl = (type) => {
       if (type === "disable") {
         active = false;
-        clearBinaryInspectionQueue();
-        stopInlineScriptObserver();
-        removeResourceTimingListener();
-        restorePageDiscoveryHooks();
         removeHlsScriptLoadListener();
         if (restoreHlsJsHook) restoreHlsJsHook();
-        removeVideoActivityListeners();
-        snifferChannel.onVideoActivity = null;
         for (const reader of activeReaders) {
           const cancelled = reader.cancel();
           if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -1223,14 +671,6 @@
       active = true;
       installHlsJsHook();
       installHlsScriptLoadListener();
-      installPageDiscoveryHooks();
-      installResourceTimingListener();
-      startInlineScriptObserver();
-      reportResourceTimingManifestUrls();
-      snifferChannel.onVideoActivity = () => {
-        if (active) lastVideoActivityAt = Date.now();
-      };
-      installVideoActivityListeners();
       if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
       if (wrappedOpen && prototype.open === originalOpen) prototype.open = wrappedOpen;
       if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
@@ -1249,11 +689,6 @@
     };
     if (snifferChannel.port && snifferChannel.portTarget === target) {
       snifferChannel.onPortReady(snifferChannel.port);
-    }
-
-    function hasRecentVideoActivity() {
-      return lastVideoActivityAt > 0 &&
-        Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
     }
 
     function findManifestKindInText(value) {
@@ -1289,126 +724,11 @@
               (code >= 48 && code <= 57) ||
               code === 45 || code === 46 || code === 58 || code === 95;
             if (!valid) break;
-            end += 1;
-          }
-          const name = text.slice(cursor + 1, end).split(":").pop();
-          if (name && name.toUpperCase() === "MPD" &&
-              (text[end] === ">" || text[end] === " " ||
-               text[end] === "\n" || text[end] === "\r" || text[end] === "\t")) {
-            return "dash";
-          }
-        }
-        cursor = text.indexOf("<", cursor + 1);
-      }
-      return null;
-    }
-
-    function decodeBase64ManifestPrefix(value) {
-      if (!nativeAtob) return null;
-      const source = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
-      let encoded = "";
-      for (let index = 0; index < source.length; index += 1) {
-        const code = source.charCodeAt(index);
-        if (code === 9 || code === 10 || code === 13 || code === 32) continue;
-        const valid = (code >= 65 && code <= 90) ||
-          (code >= 97 && code <= 122) ||
-          (code >= 48 && code <= 57) ||
-          code === 43 || code === 47 || code === 45 || code === 95 || code === 61;
-        if (!valid) return null;
-        encoded += source[index];
-      }
-      if (encoded.length < 8) return null;
-      encoded = encoded.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
-      if (encoded.length % 4 === 1) encoded = encoded.slice(0, -1);
-      if (encoded.length < 8) return null;
-      const padded = encoded + "=".repeat((4 - encoded.length % 4) % 4);
-      try {
-        const binary = nativeAtob(padded);
-        const bytes = new nativeUint8Array(binary.length);
-        for (let index = 0; index < binary.length; index += 1) {
-          bytes[index] = binary.charCodeAt(index);
-        }
-        return nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"), [bytes]);
-      } catch {
-        return null;
-      }
-    }
-
-    function multipartParts(value, contentType) {
-      const parameters = nativeString(contentType || "").split(";");
-      let boundary = null;
-      for (const parameter of parameters.slice(1)) {
-        const trimmed = parameter.trim();
-        if (trimmed.slice(0, 9).toLowerCase() === "boundary=") {
-          boundary = trimmed.slice(9).trim();
-          if (boundary.startsWith('"') && boundary.endsWith('"')) {
-            boundary = boundary.slice(1, -1);
-          }
-          break;
-        }
-      }
-      if (!boundary || boundary.length > MAX_MULTIPART_BOUNDARY_LENGTH) return [];
-      const marker = "--" + boundary;
-      const text = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);
-      const parts = [];
-      let cursor = text.indexOf(marker);
-      while (cursor >= 0 && parts.length < MAX_MULTIPART_PARTS) {
-        cursor += marker.length;
-        if (text.startsWith("--", cursor)) break;
-        if (text.startsWith("\r\n", cursor)) cursor += 2;
-        else if (text.startsWith("\n", cursor)) cursor += 1;
-        let separator = text.indexOf("\r\n\r\n", cursor);
-        let separatorLength = 4;
-        const lfSeparator = text.indexOf("\n\n", cursor);
-        if (separator < 0 || (lfSeparator >= 0 && lfSeparator < separator)) {
-          separator = lfSeparator;
-          separatorLength = 2;
-        }
-        if (separator < 0) break;
-        const bodyStart = separator + separatorLength;
-        const nextBoundary = text.indexOf(marker, bodyStart);
-        if (nextBoundary < 0) {
-          parts.push(text.slice(bodyStart).replace(/[\r\n]+$/, ""));
-          break;
-        }
-        let bodyEnd = nextBoundary;
-        while (bodyEnd > bodyStart &&
-            (text[bodyEnd - 1] === "\r" || text[bodyEnd - 1] === "\n")) bodyEnd -= 1;
-        parts.push(text.slice(bodyStart, bodyEnd));
-        cursor = nextBoundary;
-      }
-      return parts;
-    }
-
-    function inspectText(url, contentType, value, complete = false) {
-      const isDisguisedResponse =
-        DISGUISE_CONTENT_TYPES.has(normalizedContentType(contentType));
-      const findBodyManifestKind = isDisguisedResponse
-        ? detectManifestKind
-        : findManifestKindInText;
-      const kind = findBodyManifestKind(value);
+            end    function inspectText(url, contentType, value, complete = false) {
+      const kind = findManifestKindInText(value);
       if (kind) {
-        // The verified body signature makes the manifest suffix trustworthy.
         postCandidate(url, kind, true);
         return;
-      }
-      const decoded = decodeBase64ManifestPrefix(value);
-      if (decoded) {
-        const decodedKind = findBodyManifestKind(decoded);
-        if (decodedKind) {
-          postCandidate(url, decodedKind, true);
-          return;
-        }
-      }
-      if (normalizedContentType(contentType).startsWith("multipart/")) {
-        for (const part of multipartParts(value, contentType)) {
-          const partKind = findManifestKindInText(part) ||
-            findManifestKindInText(decodeBase64ManifestPrefix(part) || "");
-          if (partKind) {
-            postCandidate(url, partKind, true);
-            return;
-          }
-        }
       }
       if (!complete || !jsonContentType(contentType)) return;
       for (const candidate of manifestUrlsFromJson(value, url)) {
@@ -1451,23 +771,7 @@
         ) return true;
       }
 
-      // A strict Base64 alphabet check keeps this cheap and avoids decoding
-      // arbitrary binary XHR responses just to test them.
-      let base64Characters = 0;
-      for (const byte of bytes) {
-        if (byte === 9 || byte === 10 || byte === 13 || byte === 32) continue;
-        if (
-          (byte >= 65 && byte <= 90) ||
-          (byte >= 97 && byte <= 122) ||
-          (byte >= 48 && byte <= 57) ||
-          byte === 43 || byte === 47 || byte === 45 || byte === 95 || byte === 61
-        ) {
-          base64Characters += 1;
-          continue;
-        }
-        return false;
-      }
-      return base64Characters >= 16;
+      return false;
     }
 
     async function readPrefix(response, limit = MAX_PREFIX_BYTES, responseIsClone = false) {
@@ -1592,43 +896,18 @@
               : "";
             const url = normalizeObservedResponseUrl(response.url || requestUrl(args[0]));
             if (!url) return;
-            const inspectionClass = responseInspectionClass(
-              contentType, url, hasRecentVideoActivity(), target,
-            );
+            const inspectionClass = responseInspectionClass(contentType, url, target);
             if (!inspectionClass) return;
             const isJsonResponse = inspectionClass === "json";
-            const isBinaryResponse = inspectionClass === "binary";
-            const isDisguisedResponse = DISGUISE_CONTENT_TYPES.has(normalizedContentType(contentType));
-
-            if (isBinaryResponse) {
-              if (pendingBinaryInspections.length >= MAX_PENDING_BINARY_INSPECTIONS) return;
-              let responseClone;
-              try {
-                // Clone while the page's response is still available; queue only
-                // the bounded clone so playback can consume the original normally.
-                responseClone = response.clone();
-              } catch {
-                return;
-              }
-              scheduleBinaryInspection(() =>
-                readPrefix(responseClone, MAX_PREFIX_BYTES, true)
-                  .then(({ text, complete }) => inspectText(url, contentType, text, complete))
-              );
-              return;
-            }
-
-            const activeReads = isJsonResponse ? activeJsonBodyReads
-              : isDisguisedResponse ? activeDisguisedBodyReads : activeManifestBodyReads;
+            const activeReads = isJsonResponse ? activeJsonBodyReads : activeManifestBodyReads;
             if (activeReads >= MAX_CONCURRENT_BODY_READS) return;
             if (isJsonResponse) activeJsonBodyReads += 1;
-            else if (isDisguisedResponse) activeDisguisedBodyReads += 1;
             else activeManifestBodyReads += 1;
             readPrefix(response, isJsonResponse ? MAX_JSON_BYTES : MAX_PREFIX_BYTES)
               .then(({ text, complete }) => inspectText(url, contentType, text, complete))
               .catch(() => {})
               .finally(() => {
                 if (isJsonResponse) activeJsonBodyReads -= 1;
-                else if (isDisguisedResponse) activeDisguisedBodyReads -= 1;
                 else activeManifestBodyReads -= 1;
               });
           }).catch(() => {});
@@ -1681,7 +960,6 @@
                   (this.responseType !== "" &&
                    this.responseType !== "text" &&
                    this.responseType !== "arraybuffer" &&
-                   this.responseType !== "blob" &&
                    this.responseType !== "json")
                 ) return;
                 // Content-Length is not exposed to cross-origin XHR unless the
@@ -1696,41 +974,43 @@
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
-                const inspectionClass = responseInspectionClass(
-                  contentType, url, hasRecentVideoActivity(), target,
-                );
+                const inspectionClass = responseInspectionClass(contentType, url, target);
                 if (!inspectionClass) return;
-                const isBinaryResponse = inspectionClass === "binary";
                 if (this.responseType === "json") {
-                  const responseJson = this.response;
-                  if (isBinaryResponse) {
-                    scheduleBinaryInspection(() => inspectJson(url, responseJson));
-                  } else {
-                    inspectJson(url, responseJson);
-                  }
+                  inspectJson(url, this.response);
                   return;
                 }
                 const limit = inspectionClass === "json" ? MAX_JSON_BYTES : MAX_PREFIX_BYTES;
-                if (this.responseType === "blob") {
-                  const blob = this.response;
-                  const blobSize = blob && blob.size;
-                  const isDisguisedResponse = DISGUISE_CONTENT_TYPES.has(
-                    normalizedContentType(contentType),
-                  );
-                  const activeBlobReads = isDisguisedResponse
-                    ? activeXhrDisguisedBlobReads
-                    : activeXhrBlobReads;
+                let responseText;
+                let complete;
+                if (this.responseType === "arraybuffer") {
+                  const response = this.response;
+                  const byteLength = response && response.byteLength;
                   if (
-                    !nativeNumberIsFinite(blobSize) ||
-                    blobSize < 0 ||
-                    blobSize > MAX_XHR_INSPECTION_BYTES ||
-                    (!isBinaryResponse && activeBlobReads >= MAX_CONCURRENT_BODY_READS)
+                    !nativeNumberIsFinite(byteLength) ||
+                    byteLength < 0 ||
+                    byteLength > MAX_XHR_INSPECTION_BYTES
                   ) return;
-                  let prefixBlob;
-                  try {
-                    prefixBlob = blob.slice(0, limit);
-                    if (!prefixBlob || typeof prefixBlob.text !== "function") return;
-                  } catch {
+                  const prefixBytes = new nativeUint8Array(
+                    response,
+                    0,
+                    nativeMathMin(byteLength, limit),
+                  );
+                  if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
+                  responseText = nativeReflectApply(
+                    nativeTextDecode,
+                    new nativeTextDecoder(),
+                    [prefixBytes],
+                  );
+                  complete = byteLength <= limit;
+                } else {
+                  responseText = this.responseText;
+                  if (typeof responseText !== "string") return;
+                  complete = responseText.length <= limit;
+                  responseText = responseText.slice(0, limit);
+                }
+                inspectText(url, contentType, responseText, complete);
+              } catch {
                     return;
                   }
                   const inspectBlob = () => {
@@ -1815,13 +1095,6 @@
       }
     }
 
-    // Install the optional page-derived discovery paths only after the
-    // response hooks are ready. They emit through the same bounded bridge.
-    installPageDiscoveryHooks();
-    installResourceTimingListener();
-    startInlineScriptObserver();
-    reportResourceTimingManifestUrls();
-
     // Bridge discovery is port-driven now (see snifferChannel.onPortReady);
     // candidates queued before the port connects flush on arrival.
     return true;
@@ -1850,29 +1123,6 @@
     const nativeObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
     const nativeObjectDefineProperty = Object.defineProperty;
     const nativeFetch = target.fetch;
-    function isMediaStreamVideo(video) {
-      try {
-        const source = video && video.srcObject;
-        const getVideoTracks = source && source.getVideoTracks;
-        if (typeof getVideoTracks !== "function") return false;
-        const tracks = nativeReflectApply(getVideoTracks, source, []);
-        if (!tracks || typeof tracks.length !== "number" || tracks.length > 64) return false;
-        for (let index = 0; index < tracks.length; index += 1) {
-          const track = tracks[index];
-          if (track && track.kind === "video") return true;
-        }
-      } catch {
-        // Page-owned MediaStream wrappers are optional metadata.
-      }
-      return false;
-    }
-    function isMediaSourceVideo(video) {
-      try {
-        return isMediaSourceObject(video && video.srcObject);
-      } catch {
-        return false;
-      }
-    }
     let nativeShadowRootModeGetter = null;
     try {
       const shadowRootPrototype = target.ShadowRoot && target.ShadowRoot.prototype;
@@ -1934,311 +1184,6 @@
     let active = true;
     let nextId = CLOSED_SHADOW_ID_MIN;
     let reportTimer = null;
-    const MAX_MEDIA_SOURCE_URLS = 50;
-    const mediaSourceObjectUrls = new Set();
-    const mediaSourceUrlConstructor = target.URL || nativeUrl;
-    const nativeCreateObjectURL =
-      mediaSourceUrlConstructor && mediaSourceUrlConstructor.createObjectURL;
-    let wrappedCreateObjectURL = null;
-
-    function isMediaSourceObject(value) {
-      try {
-        // Use the MediaSource API shape instead of instanceof so objects
-        // created in another frame/realm are recognized as well.
-        return Boolean(
-          value &&
-          typeof value.addSourceBuffer === "function" &&
-          typeof value.endOfStream === "function"
-        );
-      } catch {
-        return false;
-      }
-    }
-
-    function installMediaSourceUrlHook() {
-      if (
-        wrappedCreateObjectURL ||
-        typeof nativeCreateObjectURL !== "function" ||
-        mediaSourceUrlConstructor.createObjectURL !== nativeCreateObjectURL
-      ) return;
-      try {
-        const wrapper = function (object, ...args) {
-          const url = nativeReflectApply(nativeCreateObjectURL, this, [object, ...args]);
-          if (
-            active &&
-            isMediaSourceObject(object) &&
-            typeof url === "string" &&
-            url.startsWith("blob:") &&
-            fitsReportUrl(url)
-          ) {
-            mediaSourceObjectUrls.add(url);
-            while (mediaSourceObjectUrls.size > MAX_MEDIA_SOURCE_URLS) {
-              mediaSourceObjectUrls.delete(mediaSourceObjectUrls.values().next().value);
-            }
-            scheduleReport();
-          }
-          return url;
-        };
-        mediaSourceUrlConstructor.createObjectURL = wrapper;
-        if (mediaSourceUrlConstructor.createObjectURL === wrapper) {
-          wrappedCreateObjectURL = wrapper;
-        }
-      } catch {
-        // MediaSource identity is supplemental; do not break object URL creation.
-      }
-    }
-
-    function restoreMediaSourceUrlHook() {
-      if (
-        wrappedCreateObjectURL &&
-        mediaSourceUrlConstructor.createObjectURL === wrappedCreateObjectURL
-      ) {
-        try {
-          mediaSourceUrlConstructor.createObjectURL = nativeCreateObjectURL;
-        } catch {
-          // Do not overwrite a page-owned replacement.
-        }
-      }
-      wrappedCreateObjectURL = null;
-    }
-
-    const MAX_WEBCODECS_CANVASES = 20;
-    const MIN_WEBCODECS_CANVAS_SIZE = 120;
-    const WEBCODECS_DRAW_WINDOW_MS = 2500;
-    const WEBCODECS_CANVAS_IDLE_MS = 3000;
-    const webCodecsFrames = new WeakSet();
-    const webCodecsCanvasFramesDrawn = new WeakMap();
-    const webCodecsCanvases = new Map();
-    const canvasMethodPatches = [];
-    const nativeVideoDecoderDescriptor =
-      nativeObjectGetOwnPropertyDescriptor(target, "VideoDecoder");
-    const nativeVideoDecoder = target.VideoDecoder;
-    const nativeVideoFrame = target.VideoFrame;
-    let wrappedVideoDecoder = null;
-    let webCodecsDecoderSeen = false;
-    let webCodecsExpiryTimer = null;
-    let webCodecsCanvasMethodsInstalled = false;
-
-    function recordWebCodecsCanvasDraw(canvas, frame) {
-      try {
-        // Reject normal canvas activity before reading any canvas properties.
-        if (!canvas || !frame || !webCodecsFrames.has(frame)) return;
-        if (
-          canvas.isConnected !== true ||
-          !Number.isFinite(canvas.width) ||
-          !Number.isFinite(canvas.height) ||
-          canvas.width < MIN_WEBCODECS_CANVAS_SIZE ||
-          canvas.height < MIN_WEBCODECS_CANVAS_SIZE ||
-          !Number.isFinite(frame.codedWidth) ||
-          !Number.isFinite(frame.codedHeight) ||
-          frame.codedWidth < MIN_WEBCODECS_CANVAS_SIZE ||
-          frame.codedHeight < MIN_WEBCODECS_CANVAS_SIZE
-        ) return;
-        if (typeof canvas.getBoundingClientRect === "function") {
-          const rect = canvas.getBoundingClientRect();
-          if (
-            !rect ||
-            rect.width < MIN_WEBCODECS_CANVAS_SIZE ||
-            rect.height < MIN_WEBCODECS_CANVAS_SIZE
-          ) return;
-        }
-
-        const now = Date.now();
-        let record = webCodecsCanvases.get(canvas);
-        if (!record || now - record.lastDrawAt > WEBCODECS_DRAW_WINDOW_MS) {
-          if (!record && webCodecsCanvases.size >= MAX_WEBCODECS_CANVASES) {
-            webCodecsCanvases.delete(webCodecsCanvases.keys().next().value);
-          }
-          let elementId = record && record.elementId;
-          if (!Number.isSafeInteger(elementId)) {
-            if (nextId > CLOSED_SHADOW_ID_MAX) return;
-            elementId = nextId++;
-          }
-          record = {
-            elementId,
-            drawCount: 0,
-            lastDrawAt: now,
-            loadStartedAt: now,
-            height: Math.floor(canvas.height),
-          };
-        }
-        let framesDrawn = webCodecsCanvasFramesDrawn.get(canvas);
-        if (!framesDrawn) {
-          framesDrawn = new WeakSet();
-          webCodecsCanvasFramesDrawn.set(canvas, framesDrawn);
-        }
-        if (framesDrawn.has(frame)) return;
-        framesDrawn.add(frame);
-        record.drawCount = Math.min(record.drawCount + 1, 3);
-        record.lastDrawAt = now;
-        record.height = Math.floor(canvas.height);
-        webCodecsCanvases.delete(canvas);
-        webCodecsCanvases.set(canvas, record);
-        if (record.drawCount >= 3) scheduleReport();
-        scheduleWebCodecsCanvasExpiry();
-      } catch {
-        // Drawing diagnostics are optional and must not break rendering.
-      }
-    }
-
-    function scheduleWebCodecsCanvasExpiry() {
-      if (!active || webCodecsExpiryTimer !== null || webCodecsCanvases.size === 0) return;
-      webCodecsExpiryTimer = nativeReflectApply(nativeSetTimeout, target, [() => {
-        webCodecsExpiryTimer = null;
-        if (!active) return;
-        const now = Date.now();
-        for (const [canvas, record] of webCodecsCanvases) {
-          if (
-            canvas.isConnected !== true ||
-            now - record.lastDrawAt > WEBCODECS_CANVAS_IDLE_MS
-          ) webCodecsCanvases.delete(canvas);
-        }
-        scheduleReport();
-        if (webCodecsCanvases.size > 0) scheduleWebCodecsCanvasExpiry();
-      }, WEBCODECS_CANVAS_IDLE_MS + 50]);
-    }
-
-    function installVideoDecoderHook() {
-      if (
-        wrappedVideoDecoder ||
-        typeof nativeVideoDecoder !== "function" ||
-        target.VideoDecoder !== nativeVideoDecoder
-      ) return;
-      try {
-        let wrapper;
-        wrapper = new Proxy(nativeVideoDecoder, {
-          construct(constructor, args, newTarget) {
-            let forwardedArgs = args;
-            let wrapsOutput = false;
-            try {
-              const init = args[0];
-              const output = init && nativeReflectGet(init, "output", init);
-              if (typeof output === "function") {
-                const wrappedOutput = function (frame, ...callbackArgs) {
-                  try {
-                    if (
-                      typeof nativeVideoFrame === "function" &&
-                      frame instanceof nativeVideoFrame
-                    ) webCodecsFrames.add(frame);
-                  } catch {
-                    // Cross-realm and page-controlled frame values are ignored.
-                  }
-                  return nativeReflectApply(output, this, [frame, ...callbackArgs]);
-                };
-                const wrappedInit = {
-                  output: wrappedOutput,
-                  error: nativeReflectGet(init, "error", init),
-                };
-                forwardedArgs = args.slice();
-                forwardedArgs[0] = wrappedInit;
-                wrapsOutput = true;
-              }
-            } catch {
-              // A page-owned init dictionary must not prevent native creation.
-            }
-            const instance = nativeReflectConstruct(
-              constructor,
-              forwardedArgs,
-              newTarget === wrapper ? constructor : newTarget,
-            );
-            if (wrapsOutput) {
-              webCodecsDecoderSeen = true;
-              installCanvasMethodHooks();
-            }
-            return instance;
-          },
-          get(constructor, property) {
-            const value = nativeReflectGet(constructor, property, constructor);
-            return property === "isConfigSupported" && typeof value === "function"
-              ? value.bind(constructor)
-              : value;
-          },
-        });
-        target.VideoDecoder = wrapper;
-        if (target.VideoDecoder === wrapper) wrappedVideoDecoder = wrapper;
-      } catch {
-        // Native WebCodecs playback continues if the global cannot be wrapped.
-      }
-    }
-
-    function installCanvasMethodHook(constructor, methodName, sourceIndex) {
-      const prototype = constructor && constructor.prototype;
-      if (!prototype) return;
-      let descriptor;
-      try {
-        descriptor = nativeObjectGetOwnPropertyDescriptor(prototype, methodName);
-      } catch {
-        return;
-      }
-      if (!descriptor || typeof descriptor.value !== "function") return;
-      const nativeMethod = descriptor.value;
-      try {
-        const wrapper = new Proxy(nativeMethod, {
-          apply(method, thisArg, args) {
-            const result = nativeReflectApply(method, thisArg, args);
-            try {
-              const source = args[sourceIndex < 0 ? args.length + sourceIndex : sourceIndex];
-              if (source && webCodecsFrames.has(source)) {
-                recordWebCodecsCanvasDraw(thisArg && thisArg.canvas, source);
-              }
-            } catch {
-              // Page-owned rendering contexts are optional diagnostics.
-            }
-            return result;
-          },
-        });
-        nativeObjectDefineProperty(prototype, methodName, { ...descriptor, value: wrapper });
-        if (prototype[methodName] === wrapper) {
-          canvasMethodPatches.push({ prototype, methodName, descriptor, wrapper });
-        }
-      } catch {
-        // Some native rendering methods are non-configurable in hardened realms.
-      }
-    }
-
-    function installCanvasMethodHooks() {
-      if (webCodecsCanvasMethodsInstalled) return;
-      webCodecsCanvasMethodsInstalled = true;
-      installCanvasMethodHook(target.CanvasRenderingContext2D, "drawImage", 0);
-      for (const constructor of [
-        target.WebGLRenderingContext,
-        target.WebGL2RenderingContext,
-      ]) {
-        installCanvasMethodHook(constructor, "texImage2D", -1);
-        installCanvasMethodHook(constructor, "texSubImage2D", -1);
-      }
-    }
-
-    function installWebCodecsCanvasHooks() {
-      installVideoDecoderHook();
-      if (webCodecsDecoderSeen) installCanvasMethodHooks();
-    }
-
-    function restoreWebCodecsCanvasHooks() {
-      if (wrappedVideoDecoder && target.VideoDecoder === wrappedVideoDecoder) {
-        try {
-          if (nativeVideoDecoderDescriptor) {
-            nativeObjectDefineProperty(target, "VideoDecoder", nativeVideoDecoderDescriptor);
-          } else {
-            delete target.VideoDecoder;
-          }
-        } catch {
-          // Do not overwrite a page-owned replacement.
-        }
-      }
-      wrappedVideoDecoder = null;
-      for (const patch of canvasMethodPatches.splice(0)) {
-        try {
-          if (patch.prototype[patch.methodName] === patch.wrapper) {
-            nativeObjectDefineProperty(patch.prototype, patch.methodName, patch.descriptor);
-          }
-        } catch {
-          // Do not overwrite a page-owned replacement.
-        }
-      }
-      webCodecsCanvasMethodsInstalled = false;
-    }
-
     let documentObserver = null;
     let closedShadowPort = null;
     // A promoted port proves itself alive by carrying one message. Until
@@ -2265,8 +1210,6 @@
     let wrappedAttachShadow = null;
 
     function sourceFor(video) {
-      if (isMediaStreamVideo(video)) return { src: null, blobUrl: null, mediaStream: true };
-      if (isMediaSourceVideo(video)) return { src: null, blobUrl: null, mediaSource: true };
       const candidates = [];
       if (typeof video.currentSrc === "string" && video.currentSrc) candidates.push(video.currentSrc);
       if (typeof video.src === "string" && video.src) candidates.push(video.src);
@@ -2302,8 +1245,7 @@
         value.startsWith("blob:") &&
         fitsReportUrl(value)
       ) || null;
-      const mediaSource = Boolean(blobUrl && mediaSourceObjectUrls.has(blobUrl));
-      return { src, blobUrl, mediaStream: false, mediaSource };
+      return { src, blobUrl };
     }
 
     function hasVisibleSize(video) {
@@ -2430,8 +1372,8 @@
           if (!video || video.tagName !== "VIDEO" || video.paused || video.ended) continue;
           if (!hasVisibleSize(video)) continue;
 
-          const { src, blobUrl, mediaStream, mediaSource } = sourceFor(video);
-          if (!src && !blobUrl && !mediaStream && !mediaSource) continue;
+          const { src, blobUrl } = sourceFor(video);
+          if (!src && !blobUrl) continue;
           if (src || blobUrl) lastSources.set(video, src || blobUrl);
 
           let elementId = elementIds.get(video);
@@ -2449,8 +1391,6 @@
             elementId,
             loadStartedAt: loadStartedAt.get(video),
           };
-          if (mediaStream) entry.mediaStream = true;
-          if (mediaSource) entry.mediaSource = true;
           if (blobUrl) entry.blobUrl = blobUrl;
           if (Number.isFinite(video.videoHeight) && video.videoHeight > 0) {
             entry.height = video.videoHeight;
@@ -2461,34 +1401,10 @@
         }
       }
 
-      for (const [canvas, record] of webCodecsCanvases) {
-        if (
-          canvas.isConnected !== true ||
-          Date.now() - record.lastDrawAt > WEBCODECS_CANVAS_IDLE_MS
-        ) {
-          webCodecsCanvases.delete(canvas);
-          continue;
-        }
-        if (record.drawCount < 3) continue;
-        if (videos.length >= CLOSED_SHADOW_MAX_VIDEOS) break;
-        videos.push({
-          src: null,
-          blob: false,
-          webCodecsCanvas: true,
-          elementId: record.elementId,
-          loadStartedAt: record.loadStartedAt,
-          height: record.height,
-        });
-      }
-
       const currentSources = new nativeSet(
         videos.map((video) => {
           const source = video.src || video.blobUrl;
           if (typeof source === "string" && source.length > 0) return source;
-          if (!Number.isSafeInteger(video.elementId)) return null;
-          if (video.mediaStream === true) return `media-stream:${video.elementId}`;
-          if (video.mediaSource === true) return `media-source:${video.elementId}`;
-          if (video.webCodecsCanvas === true) return `webcodecs-canvas:${video.elementId}`;
           return null;
         }).filter((source) => typeof source === "string" && source.length > 0),
       );
@@ -2508,14 +1424,12 @@
       }
 
       if (!closedShadowPort) return;
-      const mediaSourceUrls = [...mediaSourceObjectUrls];
-      const snapshot = nativeJsonStringify([videos, mediaSourceUrls]);
+      const snapshot = nativeJsonStringify(videos);
       if (!force && snapshot === lastSnapshot && pendingLifecycle === null) return;
       const message = {
         channel: CHANNEL,
         type: "closed-shadow-videos",
         videos,
-        mediaSourceUrls,
       };
       if (pendingLifecycle) {
         message.lifecycle = pendingLifecycle;
@@ -2548,9 +1462,6 @@
       record.onMediaEvent = (event) => {
         const video = event && event.target;
         if (!active || !video || video.tagName !== "VIDEO") return;
-        if (typeof snifferChannel.onVideoActivity === "function") {
-          snifferChannel.onVideoActivity();
-        }
         record.hasVideo = true;
         const now = Date.now();
         if (event.type === "loadstart" || !Number.isFinite(loadStartedAt.get(video))) {
@@ -2742,20 +1653,11 @@
       documentObserver = null;
       for (const [root, record] of roots) disconnectRoot(root, record);
       restoreHook();
-      restoreMediaSourceUrlHook();
-      restoreWebCodecsCanvasHooks();
-      if (webCodecsExpiryTimer !== null) {
-        nativeReflectApply(nativeClearTimeout, target, [webCodecsExpiryTimer]);
-      }
-      webCodecsExpiryTimer = null;
-      webCodecsCanvases.clear();
     }
 
     function start() {
       setClosedShadowReady(true);
       installHook();
-      installMediaSourceUrlHook();
-      installWebCodecsCanvasHooks();
       if (roots.size > 0) observeDocument();
       for (const [root, record] of roots) connectRoot(root, record);
       reportSnapshot(true);
