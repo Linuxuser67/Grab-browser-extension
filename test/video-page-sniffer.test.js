@@ -447,6 +447,109 @@ describe("page response observation", () => {
     assert.deepEqual(candidates, []);
   });
 
+  test("skips fetch and XHR bodies for known media-segment URLs", async () => {
+    const segmentUrls = [
+      "https://cdn.example.com/video/segment-001.ts",
+      "https://cdn.example.com/video/segment-002.m4s",
+      "https://cdn.example.com/video/segment-003.mp4",
+    ];
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response("segment bytes", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    for (const url of segmentUrls) await page.fetch(url);
+    await flushTasks();
+
+    assert.equal(cloneCalls, 0, "media-segment fetch responses must not be cloned for inspection");
+    assert.deepEqual(candidates, []);
+
+    let responseTextReads = 0;
+    class SegmentXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://cdn.example.com/video/segment-004.m4s";
+        Object.defineProperty(this, "responseText", {
+          get() {
+            responseTextReads += 1;
+            return "segment bytes";
+          },
+        });
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: 13 });
+        }
+      }
+    }
+    page.XMLHttpRequest = SegmentXhr;
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://cdn.example.com/video/segment-004.m4s");
+    xhr.send();
+    await flushTasks();
+
+    assert.equal(responseTextReads, 0, "media-segment XHR bodies must not be materialized for inspection");
+  });
+
+  test("rate-limits ambiguous octet-stream body inspection", async () => {
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response("#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    for (let index = 0; index < 4; index += 1) {
+      await page.fetch("https://player.example/api/opaque/" + index);
+    }
+    await flushTasks();
+
+    assert.equal(cloneCalls, 1, "ambiguous binary responses share the one-read sampling budget");
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: "https://player.example/api/opaque/0", kind: "hls" }],
+    );
+  });
+
   test("accepts body-verified HLS and DASH manifest suffixes without webRequest access", async () => {
     const fixtures = [
       {
