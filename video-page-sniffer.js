@@ -550,6 +550,15 @@
       });
     }
 
+    function hookDashjs(dashjs) {
+      if (!dashjs || (typeof dashjs !== "object" && typeof dashjs !== "function")) return;
+      wrapPlayerMethod(dashjs, "MediaPlayer", (original) => function (...args) {
+        const factory = nativeReflectApply(original, this, args);
+        hookDashFactory(factory);
+        return factory;
+      });
+    }
+
     function shakaManifestKind(source, mimeType) {
       const mime = typeof mimeType === "string"
         ? mimeType.toLowerCase().split(";")[0].trim()
