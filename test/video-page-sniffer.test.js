@@ -581,6 +581,37 @@ describe("page response observation", () => {
     );
   });
 
+  test("keeps extensionless playlist names under segment directories eligible", async () => {
+    const url = "https://cdn.example.com/hls/segments/playlist";
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    await page.fetch(url);
+    await flushTasks();
+
+    assert.equal(cloneCalls, 1);
+    assert.deepEqual(
+      candidates.map(({ url: candidateUrl, kind }) => ({ url: candidateUrl, kind })),
+      [{ url, kind: "hls" }],
+    );
+  });
+
   test("prioritizes explicit manifest MIME types over segment-like URL suffixes", async () => {
     const url = "https://cdn.example.com/api/playlist/part-0001.m4s";
     const page = createPage(async () => new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
