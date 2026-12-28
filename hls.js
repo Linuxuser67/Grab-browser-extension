@@ -400,6 +400,7 @@ async function fetchHlsPlaylistTextOnce(value, requesterOrigin) {
     const response = await fetch(value, {
       method: "GET",
       credentials: "omit",
+      referrerPolicy: "no-referrer",
       redirect: "error",
       signal: controller.signal,
     });
