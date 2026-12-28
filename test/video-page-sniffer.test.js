@@ -158,6 +158,12 @@ describe("opaque adaptive manifest discovery", () => {
         listeners.push(listener);
         this.listeners.set(eventName, listeners);
       }
+      off(eventName, listener) {
+        this.listeners.set(
+          eventName,
+          (this.listeners.get(eventName) || []).filter((candidate) => candidate !== listener),
+        );
+      }
       loadSource(url) {
         this.source = url;
         this.emit("manifestLoading", { url });
@@ -176,9 +182,11 @@ describe("opaque adaptive manifest discovery", () => {
       LEVEL_LOADED: "levelLoaded",
     };
 
+    const originalLoadSource = FakeHls.prototype.loadSource;
     // Assign after detector installation to cover lazily loaded player libraries.
     page.Hls = FakeHls;
     page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+    assert.notStrictEqual(FakeHls.prototype.loadSource, originalLoadSource);
     const player = new page.Hls();
     const manifestUrl = "/api/playback?session=opaque";
     const levelUrl = "https://cdn.example.com/api/quality?id=720";
@@ -198,6 +206,10 @@ describe("opaque adaptive manifest discovery", () => {
         { url: levelUrl, kind: "hls", source: "player-api" },
       ],
     );
+    snifferChannel.onControl("disable");
+    assert.strictEqual(FakeHls.prototype.loadSource, originalLoadSource);
+    assert.equal(player.listeners.get(FakeHls.Events.MANIFEST_LOADING).length, 0);
+    assert.equal(player.listeners.get(FakeHls.Events.LEVEL_LOADING).length, 0);
   });
 
   test("captures opaque manifest URLs supplied to DASH player APIs", async () => {
