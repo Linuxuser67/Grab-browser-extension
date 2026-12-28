@@ -550,7 +550,7 @@
         ) return;
         visitedNodes += 1;
         if (typeof value === "string") {
-          inspectString(value, keyHint);
+          inspectString(value, keyHint || contextHint);
           return;
         }
         if (!value || typeof value !== "object") return;
