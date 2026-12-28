@@ -200,25 +200,28 @@
   }
 
   function responseInspectionClass(contentType, url, videoActive, target) {
+    // A media-segment URL is not a manifest candidate, regardless of its MIME
+    // label. Check this before the generic/text MIME paths so common
+    // application/octet-stream segments never get cloned or materialized.
+    if (isLikelyMediaSegmentUrl(url, target)) return null;
     if (jsonContentType(contentType)) return "json";
+    if (streamingManifestContentType(contentType)) return "manifest";
+    // Generic MIME labels are ambiguous: keep body-signature detection, but
+    // route them through the single-reader sampling budget rather than the
+    // four concurrent manifest reads.
+    if (genericContentType(contentType)) return "binary";
     if (
-      genericContentType(contentType) ||
-      streamingManifestContentType(contentType) ||
       isTextualContentType(contentType) ||
       normalizedContentType(contentType).startsWith("multipart/")
     ) return "manifest";
     if (isBinaryContentType(contentType)) {
-      // Known segment types are high-volume playback traffic even when their
-      // paths contain words such as "stream" or "chunklist".
-      if (isLikelyMediaSegmentUrl(url, target)) return null;
       if (isManifestLikeUrl(url, target)) return "binary";
       if (videoActive && !isLikelyStaticImageUrl(url, target)) return "binary";
       return null;
     }
-    // Unknown MIME labels are not evidence that a response is binary, but
-    // still avoid known high-volume segment URLs.
-    if (isLikelyMediaSegmentUrl(url, target)) return null;
-    return "manifest";
+    // Unknown MIME labels remain detectable, but are sampled instead of
+    // competing with known manifest responses for multiple concurrent reads.
+    return "binary";
   }
 
   const MAX_JSON_MANIFEST_DEPTH = 8;
@@ -1347,7 +1350,7 @@
                       0,
                       nativeMathMin(byteLength, limit),
                     );
-                    if (!mayContainManifestPrefix(prefixBytes, contentType) && !isBinaryResponse) return;
+                    if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
                     responseText = nativeReflectApply(
                       nativeTextDecode,
                       new nativeTextDecoder(),
