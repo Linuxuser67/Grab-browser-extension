@@ -151,6 +151,53 @@ test("a settings page writes only the preference that changed", async () => {
   assert.equal(state.sync.showContextMenu, false);
 });
 
+test("saving a clamped value reflects what storage kept", async () => {
+  const { state, elements, context, doc } = setup({
+    sync: {
+      interceptDownloads: false,
+      skipTypes: "",
+      showContextMenu: true,
+      detectVideos: false,
+      minSizeMB: 5,
+    },
+  });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  const minSize = elements.get("minSizeMB");
+  minSize.value = "1.5";
+  await minSize.listeners.get("change")();
+
+  assert.equal(state.sync.minSizeMB, 1, "storage keeps the clamped integer");
+  assert.equal(
+    String(minSize.value),
+    "1",
+    "the control shows the value that was actually saved",
+  );
+});
+
+test("a slow settings load does not overwrite text the user is typing", async () => {
+  const { chrome, elements, context, doc } = setup({ sync: { skipTypes: "zip" } });
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const originalGet = chrome.storage.sync.get;
+  chrome.storage.sync.get = async (defaults) => {
+    await gate;
+    return originalGet(defaults);
+  };
+  context.bindSettingsForm(doc);
+  const skip = elements.get("skipTypes");
+  skip.value = "pdf";
+  skip.listeners.get("input")?.();
+  release();
+  await tick();
+  await tick();
+  assert.equal(skip.value, "pdf", "the typed value survives the arriving load");
+});
+
 test("getSettings normalizes corrupted stored skip lists before the worker uses them", async () => {
   const { context } = setup({ sync: { skipTypes: ["zip", "pdf"] } });
   const settings = await context.getSettings();
