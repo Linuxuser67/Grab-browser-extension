@@ -612,8 +612,9 @@
       }
       try {
         const pathname = new nativeUrl(source, target.location && target.location.href).pathname;
-        if (/\\.m3u8?$/i.test(pathname)) return "hls";
-        if (/\\.mpd$/i.test(pathname)) return "dash";
+        const normalizedPath = pathname.toLowerCase();
+        if (normalizedPath.endsWith(".m3u8") || normalizedPath.endsWith(".m3u")) return "hls";
+        if (normalizedPath.endsWith(".mpd")) return "dash";
       } catch {
         // An invalid URL is rejected by the shared candidate validator.
       }
@@ -638,14 +639,18 @@
         ) {
           // Shaka resolves opaque URLs using the loaded response MIME. Observe
           // the settled type without replacing or wrapping its returned promise.
-          result.then(() => {
-            try {
-              const resolvedKind = shakaManifestKind(source, this.getMimeType());
-              if (resolvedKind) capturePlayerManifest(source, resolvedKind);
-            } catch {
-              // Player metadata is optional; never affect its load promise.
-            }
-          }, () => {});
+          try {
+            result.then(() => {
+              try {
+                const resolvedKind = shakaManifestKind(source, this.getMimeType());
+                if (resolvedKind) capturePlayerManifest(source, resolvedKind);
+              } catch {
+                // Player metadata is optional; never affect its load promise.
+              }
+            }, () => {});
+          } catch {
+            // A custom thenable must not alter the player's load behavior.
+          }
         }
         return result;
       });
