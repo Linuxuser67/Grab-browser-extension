@@ -9,10 +9,6 @@
   // document_start install and can replace any global (hostile or just a
   // polyfill), so the originals are captured once here.
   const nativeReflectApply = Reflect.apply;
-  const nativeReflectConstruct = Reflect.construct;
-  const nativeProxy = Proxy;
-  const nativeObjectDefineProperty = Object.defineProperty;
-  const nativeObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const nativeString = String;
   const nativeNumberIsFinite = Number.isFinite;
   const nativeMathMin = Math.min;
@@ -47,7 +43,6 @@
   const VIDEO_ACTIVITY_WINDOW_MS = 30_000;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
-  const MAX_JSON_BYTES = MAX_PREFIX_BYTES;
   const GENERIC_CONTENT_TYPES = new Set([
     "",
     "text/plain",
@@ -105,13 +100,6 @@
     return GENERIC_CONTENT_TYPES.has(normalizedContentType(value));
   }
 
-  function jsonContentType(value) {
-    const contentType = normalizedContentType(value);
-    return contentType === "application/json" ||
-      contentType === "text/json" ||
-      /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(contentType);
-  }
-
   function streamingManifestContentType(value) {
     return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
   }
@@ -159,165 +147,10 @@
 
   function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
-    if (jsonContentType(contentType)) return "json";
     if (isLikelyMediaSegmentUrl(url, target)) return null;
     if (isManifestLikeUrl(url, target)) return "manifest";
     if (!genericContentType(contentType)) return null;
     return videoActive ? "binary" : "manifest";
-  }
-
-  const MAX_JSON_MANIFEST_DEPTH = 8;
-  const MAX_JSON_MANIFEST_NODES = 512;
-  const MAX_JSON_MANIFEST_CANDIDATES = 16;
-  const MAX_MANIFEST_URL_LENGTH = 2048;
-  const GENERIC_JSON_URL_KEYS = new Set([
-    "file", "downloadurl", "manifest", "manifesturl", "media", "mediaurl",
-    "mpd", "mpdurl", "playlist", "playlisturl", "source", "sourceurl",
-    "src", "stream", "streamurl", "url", "video", "videourl",
-  ]);
-
-  function jsonManifestKeyKind(key) {
-    const normalized = nativeString(key || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (["hls", "hlsurl", "hlsmanifest", "hlsmanifesturl", "m3u8", "m3u8url"].includes(normalized)) {
-      return "hls";
-    }
-    if (["dash", "dashurl", "dashmanifest", "dashmanifesturl", "mpd", "mpdurl"].includes(normalized)) {
-      return "dash";
-    }
-    return null;
-  }
-
-  function jsonManifestProtocolKind(value) {
-    if (typeof value !== "string") return null;
-    const normalized = value.trim().toLowerCase();
-    if ([
-      "hls", "m3u8", "m3u8_native", "mpegurl",
-      "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/mpegurl",
-    ].includes(normalized)) return "hls";
-    if ([
-      "dash", "mpd", "http_dash_segments", "application/dash+xml",
-    ].includes(normalized)) return "dash";
-    return null;
-  }
-
-  function manifestKindFromUrl(url) {
-    if (/\.(?:m3u8|m3u)$/i.test(url.pathname)) return "hls";
-    if (/\.mpd$/i.test(url.pathname)) return "dash";
-    for (const key of ["format", "type", "ext", "manifest", "protocol"]) {
-      const kind = jsonManifestProtocolKind(url.searchParams.get(key));
-      if (kind) return kind;
-    }
-    return null;
-  }
-
-  function normalizeManifestUrl(value, baseUrl, expectedKind = null) {
-    if (
-      typeof value !== "string" ||
-      value.length === 0 ||
-      value.length > MAX_MANIFEST_URL_LENGTH
-    ) return null;
-    try {
-      const url = new nativeUrl(value, baseUrl);
-      if (
-        (url.protocol !== "http:" && url.protocol !== "https:") ||
-        !url.hostname ||
-        url.username ||
-        url.password ||
-        url.href.length > MAX_MANIFEST_URL_LENGTH
-      ) return null;
-      const detectedKind = manifestKindFromUrl(url);
-      if (expectedKind && detectedKind && detectedKind !== expectedKind) return null;
-      const kind = detectedKind || expectedKind;
-      return kind === "hls" || kind === "dash"
-        ? { url: url.href, kind }
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
-  // Parse only a complete, small JSON response. Keep parsing separate from
-  // the bounded walker so XHR responseType="json" can use its native object.
-  function manifestUrlsFromJson(value, baseUrl) {
-    let parsed;
-    try {
-      parsed = JSON.parse(value);
-    } catch {
-      return [];
-    }
-    return manifestUrlsFromParsedJson(parsed, baseUrl);
-  }
-
-  function hasNonManifestInheritedUrlExtension(value, baseUrl) {
-    try {
-      const pathname = new nativeUrl(value, baseUrl).pathname;
-      return /\.(?:apng|avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp|ass|dfxp|scc|smi|srt|ssa|sub|ttml|ttxt|vtt|cjs|css|js|mjs|scss|ts)$/i.test(pathname);
-    } catch {
-      return true;
-    }
-  }
-
-  function manifestUrlsFromParsedJson(parsed, baseUrl) {
-    const candidates = [];
-    const seen = new Set();
-    let visited = 0;
-
-    function addCandidate(rawUrl, expectedKind, inheritedKind) {
-      if (
-        candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
-        !/[/?]|\.(?:m3u8|m3u|mpd)(?:[?#]|$)/i.test(rawUrl) ||
-        jsonManifestProtocolKind(rawUrl) ||
-        (inheritedKind && hasNonManifestInheritedUrlExtension(rawUrl, baseUrl))
-      ) return;
-      const candidate = normalizeManifestUrl(rawUrl, baseUrl, expectedKind);
-      if (!candidate) return;
-      const key = candidate.kind + "\\u0000" + candidate.url;
-      if (seen.has(key)) return;
-      seen.add(key);
-      candidates.push(candidate);
-    }
-
-    function walk(node, depth, inheritedKind) {
-      if (
-        candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
-        visited >= MAX_JSON_MANIFEST_NODES ||
-        depth > MAX_JSON_MANIFEST_DEPTH ||
-        !node ||
-        typeof node !== "object"
-      ) return;
-      visited += 1;
-
-      if (Array.isArray(node)) {
-        for (const child of node.slice(0, 64)) {
-          walk(child, depth + 1, inheritedKind);
-          if (candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
-              visited >= MAX_JSON_MANIFEST_NODES) break;
-        }
-        return;
-      }
-
-      let objectKind = inheritedKind;
-      for (const key of ["type", "protocol", "format", "manifest_type", "stream_type"]) {
-        objectKind = jsonManifestProtocolKind(node[key]) || objectKind;
-      }
-      for (const [key, child] of Object.entries(node)) {
-        const keyKind = jsonManifestKeyKind(key);
-        const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-        if (
-          typeof child === "string" &&
-          (keyKind || GENERIC_JSON_URL_KEYS.has(normalizedKey))
-        ) {
-          addCandidate(child, keyKind || objectKind, !keyKind && objectKind !== null);
-        } else if (child && typeof child === "object") {
-          walk(child, depth + 1, keyKind || objectKind);
-        }
-        if (candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
-            visited >= MAX_JSON_MANIFEST_NODES) break;
-      }
-    }
-
-    walk(parsed, 0, null);
-    return candidates;
   }
 
   function declaredLengthExceedsLimit(value) {
@@ -362,7 +195,6 @@
     let bridgeReady = false;
     let snifferPort = null;
     let activeManifestBodyReads = 0;
-    let activeJsonBodyReads = 0;
     let activeBinaryBodyReads = 0;
     let lastBinaryReadAt = 0;
     let lastVideoActivityAt = 0;
@@ -451,259 +283,6 @@
       }
     }
 
-    function postManifestCandidate(rawUrl, kind, baseUrl) {
-      const normalized = normalizeManifestUrl(rawUrl, baseUrl, kind);
-      if (normalized) postCandidate(normalized.url, normalized.kind, true);
-    }
-
-    // HLS.js exposes playlist URLs through public loading events. This hook is
-    // supplemental: bounded fetch/XHR response inspection remains the fallback
-    // for bundled, module-scoped, or otherwise hidden HLS.js.
-    const MAX_HLS_EVENT_SUBSCRIPTIONS = 32;
-    const hlsConstructorWrappers = new WeakMap();
-    const hlsEventSubscriptions = new Set();
-    let hlsHookGeneration = 0;
-    let restoreHlsJsHook = null;
-    let hlsScriptLoadListener = null;
-    let hlsScriptLoadDocument = null;
-
-    function hlsLoadingEvents(constructor) {
-      try {
-        const events = constructor && constructor.Events;
-        const manifestLoading = events && events.MANIFEST_LOADING;
-        const levelLoading = events && events.LEVEL_LOADING;
-        if (
-          typeof manifestLoading !== "string" || manifestLoading.length === 0 ||
-          typeof levelLoading !== "string" || levelLoading.length === 0
-        ) return null;
-        const destroying = events.DESTROYING;
-        return {
-          manifestLoading,
-          levelLoading,
-          destroying: typeof destroying === "string" && destroying.length > 0
-            ? destroying
-            : null,
-        };
-      } catch {
-        // Page-owned static properties are untrusted and optional.
-        return null;
-      }
-    }
-
-    function subscribeHlsInstance(instance, constructor, generation) {
-      if (
-        !active ||
-        generation !== hlsHookGeneration ||
-        !instance ||
-        (typeof instance !== "object" && typeof instance !== "function") ||
-        hlsEventSubscriptions.size >= MAX_HLS_EVENT_SUBSCRIPTIONS
-      ) return;
-
-      const events = hlsLoadingEvents(constructor);
-      if (!events) return;
-
-      let on;
-      let off;
-      try {
-        on = instance.on;
-        off = instance.off;
-      } catch {
-        return;
-      }
-      if (typeof on !== "function" || typeof off !== "function") return;
-
-      const subscription = {
-        listeners: [],
-        disposed: false,
-        dispose() {
-          if (subscription.disposed) return;
-          subscription.disposed = true;
-          for (const [name, listener] of subscription.listeners) {
-            try { nativeReflectApply(off, instance, [name, listener]); } catch {}
-          }
-          subscription.listeners.length = 0;
-          hlsEventSubscriptions.delete(subscription);
-        },
-      };
-      hlsEventSubscriptions.add(subscription);
-
-      const onPlaylistLoading = (_event, data) => {
-        if (!active || generation !== hlsHookGeneration) return;
-        try {
-          const url = data && data.url;
-          if (typeof url === "string") {
-            postManifestCandidate(url, "hls", target.location && target.location.href);
-          }
-        } catch {
-          // Page-owned event payloads must never affect playback.
-        }
-      };
-
-      function addListener(name, listener) {
-        try {
-          nativeReflectApply(on, instance, [name, listener]);
-          subscription.listeners.push([name, listener]);
-          return true;
-        } catch {
-          return false;
-        }
-      }
-
-      if (
-        !addListener(events.manifestLoading, onPlaylistLoading) ||
-        !addListener(events.levelLoading, onPlaylistLoading)
-      ) {
-        subscription.dispose();
-        return;
-      }
-
-      if (events.destroying) {
-        addListener(events.destroying, () => subscription.dispose());
-      }
-    }
-
-    function wrapHlsConstructor(constructor) {
-      if (typeof constructor !== "function") return constructor;
-      if (hlsConstructorWrappers.has(constructor)) {
-        return hlsConstructorWrappers.get(constructor);
-      }
-      if (!hlsLoadingEvents(constructor)) return constructor;
-
-      let wrapper;
-      try {
-        wrapper = new nativeProxy(constructor, {
-          construct(original, args, newTarget) {
-            const instance = nativeReflectConstruct(
-              original,
-              args,
-              newTarget === wrapper ? original : newTarget,
-            );
-            // Optional instrumentation must never change HLS constructor behavior.
-            try {
-              subscribeHlsInstance(instance, original, hlsHookGeneration);
-            } catch {}
-            return instance;
-          },
-        });
-      } catch {
-        return constructor;
-      }
-
-      hlsConstructorWrappers.set(constructor, wrapper);
-      return wrapper;
-    }
-
-    function installHlsJsHook() {
-      if (restoreHlsJsHook) return;
-
-      let descriptor;
-      try {
-        descriptor = nativeObjectGetOwnPropertyDescriptor(target, "Hls");
-        // Only wrap a real, already-exposed data global. Never create a
-        // placeholder Hls global on pages that do not load HLS.js.
-        if (
-          !descriptor ||
-          !descriptor.configurable ||
-          !("value" in descriptor) ||
-          descriptor.writable !== true
-        ) return;
-      } catch {
-        return;
-      }
-
-      let currentConstructor = descriptor.value;
-      let exposedConstructor = currentConstructor;
-      const getter = () => exposedConstructor;
-      const setter = (value) => {
-        currentConstructor = value;
-        try {
-          exposedConstructor = wrapHlsConstructor(value);
-        } catch {
-          exposedConstructor = value;
-        }
-      };
-
-      try {
-        nativeObjectDefineProperty(target, "Hls", {
-          configurable: true,
-          enumerable: descriptor.enumerable,
-          get: getter,
-          set: setter,
-        });
-        setter(currentConstructor);
-      } catch {
-        return;
-      }
-
-      const restore = () => {
-        hlsHookGeneration += 1;
-        try {
-          for (const subscription of [...hlsEventSubscriptions]) {
-            try { subscription.dispose(); } catch {}
-          }
-        } catch {
-          // Set iteration may be affected by page code; never disrupt teardown.
-        }
-
-        try {
-          const current = nativeObjectGetOwnPropertyDescriptor(target, "Hls");
-          // A page may replace the property descriptor after installation.
-          // Never overwrite that page-owned replacement during cleanup.
-          if (current && current.get === getter && current.set === setter) {
-            nativeObjectDefineProperty(target, "Hls", {
-              ...descriptor,
-              value: currentConstructor,
-            });
-          }
-        } catch {
-          // Hook removal is best effort and must not interfere with playback.
-        }
-        if (restoreHlsJsHook === restore) restoreHlsJsHook = null;
-      };
-
-      restoreHlsJsHook = restore;
-    }
-
-    function installHlsScriptLoadListener() {
-      if (hlsScriptLoadListener) return;
-      const listener = (event) => {
-        if (!active) return;
-        try {
-          const targetElement = event && event.target;
-          const tagName = targetElement && (targetElement.tagName || targetElement.nodeName);
-          if (typeof tagName === "string" && tagName.toUpperCase() === "SCRIPT") {
-            installHlsJsHook();
-          }
-        } catch {
-          // Script load observation is optional and page-owned.
-        }
-      };
-      try {
-        const document = target.document;
-        if (!document ||
-            typeof document.addEventListener !== "function" ||
-            typeof document.removeEventListener !== "function") return;
-        document.addEventListener("load", listener, true);
-        hlsScriptLoadDocument = document;
-        hlsScriptLoadListener = listener;
-      } catch {
-        // Response inspection remains available without document load events.
-      }
-    }
-
-    function removeHlsScriptLoadListener() {
-      if (!hlsScriptLoadListener) return;
-      try {
-        if (hlsScriptLoadDocument) {
-          hlsScriptLoadDocument.removeEventListener("load", hlsScriptLoadListener, true);
-        }
-      } catch {
-        // The MAIN-world hook must still restore the Hls global if possible.
-      }
-      hlsScriptLoadListener = null;
-      hlsScriptLoadDocument = null;
-    }
-
     // Permit manifest suffixes for response inspection only. inspectText()
     // still requires a matching HLS/DASH body signature before forwarding.
     function normalizeObservedResponseUrl(rawUrl) {
@@ -717,16 +296,12 @@
       if (active) lastVideoActivityAt = Date.now();
     };
     installVideoActivityListeners();
-    installHlsJsHook();
-    installHlsScriptLoadListener();
 
     snifferChannel.onControl = (type) => {
       if (type === "disable") {
         active = false;
         removeVideoActivityListeners();
         snifferChannel.onVideoActivity = null;
-        removeHlsScriptLoadListener();
-        if (restoreHlsJsHook) restoreHlsJsHook();
         for (const reader of activeReaders) {
           const cancelled = reader.cancel();
           if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -744,8 +319,6 @@
         if (active) lastVideoActivityAt = Date.now();
       };
       installVideoActivityListeners();
-      installHlsJsHook();
-      installHlsScriptLoadListener();
       if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
       if (wrappedOpen && prototype.open === originalOpen) prototype.open = wrappedOpen;
       if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
@@ -819,19 +392,9 @@
         postCandidate(url, kind, true);
         return;
       }
-      if (!complete || !jsonContentType(contentType)) return;
-      for (const candidate of manifestUrlsFromJson(value, url)) {
-        postManifestCandidate(candidate.url, candidate.kind, url);
-      }
     }
 
-    function inspectJson(url, value) {
-      for (const candidate of manifestUrlsFromParsedJson(value, url)) {
-        postManifestCandidate(candidate.url, candidate.kind, url);
-      }
-    }
-
-    function mayContainManifestPrefix(bytes, contentType) {
+    function mayContainManifestPrefix(bytes) {
       let offset = 0;
       if (
         bytes.length >= 3 &&
@@ -845,8 +408,7 @@
          bytes[offset] === 0x0d || bytes[offset] === 0x20)
       ) offset += 1;
       const firstByte = bytes[offset];
-      if (firstByte === 0x23 || firstByte === 0x3c ||
-          (jsonContentType(contentType) && (firstByte === 0x7b || firstByte === 0x5b))) return true;
+      if (firstByte === 0x23 || firstByte === 0x3c) return true;
       if (bytes.length >= 2 && bytes[0] === 0x2d && bytes[1] === 0x2d) return true;
 
       const hls = [0x23, 0x45, 0x58, 0x54, 0x4d, 0x33, 0x55];
@@ -978,7 +540,6 @@
               contentType, url, hasRecentVideoActivity(), target,
             );
             if (!inspectionClass) return;
-            const isJsonResponse = inspectionClass === "json";
             const isBinaryResponse = inspectionClass === "binary";
             if (isBinaryResponse) {
               if (!reserveBinaryRead()) return;
@@ -988,16 +549,13 @@
                 .finally(releaseBinaryRead);
               return;
             }
-            const activeReads = isJsonResponse ? activeJsonBodyReads : activeManifestBodyReads;
-            if (activeReads >= MAX_CONCURRENT_BODY_READS) return;
-            if (isJsonResponse) activeJsonBodyReads += 1;
-            else activeManifestBodyReads += 1;
-            readPrefix(response, isJsonResponse ? MAX_JSON_BYTES : MAX_PREFIX_BYTES)
+            if (activeManifestBodyReads >= MAX_CONCURRENT_BODY_READS) return;
+            activeManifestBodyReads += 1;
+            readPrefix(response, MAX_PREFIX_BYTES)
               .then(({ text, complete }) => inspectText(url, contentType, text, complete))
               .catch(() => {})
               .finally(() => {
-                if (isJsonResponse) activeJsonBodyReads -= 1;
-                else activeManifestBodyReads -= 1;
+                activeManifestBodyReads -= 1;
               });
           }).catch(() => {});
           return originalPromise;
@@ -1048,8 +606,7 @@
                   this.status !== 200 ||
                   (this.responseType !== "" &&
                    this.responseType !== "text" &&
-                   this.responseType !== "arraybuffer" &&
-                   this.responseType !== "json")
+                   this.responseType !== "arraybuffer")
                 ) return;
                 if (
                   nativeNumberIsFinite(event && event.loaded) &&
@@ -1066,11 +623,6 @@
                 const isBinaryResponse = inspectionClass === "binary";
                 if (isBinaryResponse && !reserveBinaryRead()) return;
                 try {
-                  if (this.responseType === "json") {
-                    inspectJson(url, this.response);
-                    return;
-                  }
-
                   let responseText;
                   let complete;
                   if (this.responseType === "arraybuffer") {
@@ -1086,7 +638,7 @@
                       0,
                       nativeMathMin(byteLength, MAX_PREFIX_BYTES),
                     );
-                    if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
+                    if (!mayContainManifestPrefix(prefixBytes)) return;
                     responseText = nativeReflectApply(
                       nativeTextDecode,
                       new nativeTextDecoder(),
