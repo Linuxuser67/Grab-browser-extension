@@ -2043,3 +2043,75 @@ describe("page-wide discovery instrumentation stays disabled", () => {
     snifferChannel.onControl("disable");
   });
 });
+
+
+describe("manifests served as HTML or JavaScript", () => {
+  async function detect(contentType, body) {
+    const page = createPage(async () => new Response(body, {
+      status: 200, headers: { "content-type": contentType },
+    }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+    installPageSniffer(page);
+    await page.fetch("https://cdn.example.com/api/opaque");
+    await flushTasks();
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await flushTasks();
+    return candidates;
+  }
+
+  test("recognizes HLS and DASH signatures at the start of HTML and JavaScript bodies", async () => {
+    const cases = [
+      ["text/html", "#EXTM3U\\n#EXT-X-TARGETDURATION:6", "hls"],
+      ["text/javascript", '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">', "dash"],
+      ["application/javascript", "#EXTM3U\\n#EXT-X-VERSION:3", "hls"],
+      ["application/x-javascript", '<?xml version="1.0"?>\\n<MPD type="static">', "dash"],
+    ];
+    for (const [contentType, body, kind] of cases) {
+      const candidates = await detect(contentType, body);
+      assert.deepEqual(candidates.map(({ kind: actual }) => actual), [kind], contentType);
+    }
+  });
+
+  test("does not search JavaScript strings, comments or ordinary HTML for signatures", async () => {
+    const cases = [
+      ["text/javascript", 'const value = "\\'<MPD type=static>\\'";'],
+      ["application/javascript", "/* #EXTM3U is mentioned here */\\nconst player = true;"],
+      ["application/x-javascript", "// #EXTM3U\\nconst player = true;"],
+      ["text/html", "<!doctype html><html><body>#EXTM3U</body></html>"],
+    ];
+    for (const [contentType, body] of cases) {
+      assert.deepEqual(await detect(contentType, body), [], contentType);
+    }
+  });
+
+  test("reads one response chunk then cancels the clone", async () => {
+    let reads = 0;
+    let cancels = 0;
+    const url = "https://cdn.example.com/api/opaque";
+    const response = {
+      status: 200, type: "basic", bodyUsed: false, url,
+      headers: { get: () => "text/html" },
+      clone() {
+        return { body: { getReader() {
+          return {
+            async read() {
+              reads += 1;
+              return { done: false, value: new TextEncoder().encode("#EXTM3U\\n") };
+            },
+            cancel() { cancels += 1; return Promise.resolve(); },
+          };
+        } } };
+      },
+    };
+    const page = createPage(async () => response);
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch(url);
+    await flushTasks();
+    assert.equal(reads, 1);
+    assert.equal(cancels, 1);
+  });
+});

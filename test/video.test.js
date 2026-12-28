@@ -11409,3 +11409,41 @@ describe("detected-video handoff referer", () => {
     assert.equal(handoff.referer, "https://player.example/");
   });
 });
+
+
+describe("additional direct video formats", () => {
+  let bg;
+  beforeEach(() => {
+    bg = loadBackground(makeChrome());
+  });
+
+  test("classifies FLV, F4V, AVI, WMV, ASF, MPG, MPEG and 3GP files as media", () => {
+    for (const extension of ["flv", "f4v", "avi", "wmv", "asf", "mpg", "mpeg", "3gp"]) {
+      assert.equal(bg.classifyStream(`https://cdn.example.com/video.${extension}`, ""), "media", extension);
+    }
+  });
+
+  test("requires a complete object before classifying opaque video/x-flv", () => {
+    const url = "https://cdn.example.com/api/video?id=1";
+    const headers = [
+      { name: "content-type", value: "video/x-flv" },
+      { name: "content-length", value: String(2 * 1024 * 1024) },
+    ];
+    assert.equal(bg.classifyStream(url, "video/x-flv"), null);
+    assert.equal(bg.classifyStream(url, "video/x-flv", {
+      url, statusCode: 200, responseHeaders: headers,
+    }), "media");
+    assert.equal(bg.classifyStream(url, "video/x-flv", {
+      url, statusCode: 206,
+      responseHeaders: [...headers, { name: "content-range", value: "bytes 0-1048575/2097152" }],
+    }), null);
+    const segmentUrl = "https://cdn.example.com/segments/000001";
+    assert.equal(bg.classifyStream(segmentUrl, "video/x-flv", {
+      url: segmentUrl, statusCode: 200, responseHeaders: headers,
+    }), null);
+    const rangeUrl = "https://cdn.example.com/api/video?range=0-1048575";
+    assert.equal(bg.classifyStream(rangeUrl, "video/x-flv", {
+      url: rangeUrl, statusCode: 200, responseHeaders: headers,
+    }), null);
+  });
+});
