@@ -845,6 +845,46 @@ describe("size-wait interception", () => {
     }
   });
 
+  test("size-wait alarms settle when session storage is unavailable", async () => {
+    // The alarm path is the third async listener on the same storage reads as
+    // onChanged/onAdded. A rejection must be handled, not escape the worker.
+    const originalGet = chrome.storage.session.get;
+    chrome.storage.session.get = async () => {
+      throw new Error("session storage unavailable");
+    };
+    try {
+      const settled = listeners["alarms.onAlarm"]({ name: "size-wait:47" });
+      assert.ok(
+        settled && typeof settled.then === "function",
+        "the alarm handler returns its settled promise",
+      );
+      await settled;
+    } finally {
+      chrome.storage.session.get = originalGet;
+    }
+  });
+
+  test("downloads.onCreated settles when settings storage is unavailable", async () => {
+    const originalGet = chrome.storage.sync.get;
+    chrome.storage.sync.get = async () => {
+      throw new Error("sync storage unavailable");
+    };
+    try {
+      await listeners["downloads.onCreated"]({
+        id: 48,
+        url: "https://example.com/big.iso",
+        fileSize: -1,
+      });
+      assert.equal(
+        cancelled(48),
+        false,
+        "an unreadable settings read leaves the download to the browser",
+      );
+    } finally {
+      chrome.storage.sync.get = originalGet;
+    }
+  });
+
   test("an outcome-unknown attempt marker blocks a direct replay", async () => {
     chrome._session.set("pendingHandoffAttempt:43", true);
     const item = { ...bigItem(43), fileSize: 200 * MiB, filename: "/downloads/big.iso" };
