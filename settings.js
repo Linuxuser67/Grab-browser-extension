@@ -240,12 +240,22 @@ function bindSettingsForm(doc) {
     minSize: ["minSizeMB", "value"],
   };
   for (const [control, [setting, property]] of Object.entries(settingControls)) {
+    // Mark the control touched as soon as the user edits it, so a slow
+    // initial load cannot overwrite typed text before blur fires change.
+    els[control].addEventListener("input", () => touched.add(control));
     els[control].addEventListener("change", async () => {
       touched.add(control);
       const value = els[control][property];
       const saved = await save(setting, value);
       if (saved) {
-        stored[setting] = value;
+        // Record what normalization persisted, not the raw control value, and
+        // show it back so a clamped number cannot misrepresent storage.
+        const normalized = normalizeSettings({ ...SHARED_DEFAULTS, [setting]: value });
+        stored[setting] = normalized[setting];
+        const shown = property === "value" ? String(normalized[setting]) : normalized[setting];
+        if (els[control][property] !== shown) {
+          els[control][property] = shown;
+        }
       } else {
         // The write did not land: show the value storage still has.
         els[control][property] = stored[setting];
