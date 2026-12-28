@@ -104,53 +104,36 @@
     return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
   }
 
-  function isManifestLikeUrl(value, target) {
-    try {
-      const path = new nativeUrl(value, target && target.location && target.location.href)
-        .pathname.toLowerCase();
-      if ([".m3u8", ".m3u", ".mpd"].some((suffix) => path.endsWith(suffix))) return true;
-      const tokens = path.split("/").flatMap((segment) =>
-        segment.split(".").flatMap((part) => part.split("_").flatMap((piece) => piece.split("-")))
-      );
-      return ["manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash"]
-        .some((token) => tokens.includes(token));
-    } catch {
-      return false;
-    }
-  }
-
-  function isLikelyMediaSegmentUrl(value, target) {
-    try {
-      const segments = new nativeUrl(value, target && target.location && target.location.href)
-        .pathname.toLowerCase()
-        .split("/")
-        .filter(Boolean);
-      const path = "/" + segments.join("/");
-      if ([
-        ".ts", ".m4s", ".mp4", ".m4a", ".aac", ".mp3", ".webm", ".mkv",
-        ".mpg", ".mpeg", ".ogg", ".oga", ".opus", ".wav", ".wma", ".flac",
-        ".woff", ".woff2", ".ttf", ".otf", ".eot",
-      ].some((suffix) => path.endsWith(suffix))) return true;
-
-      const basename = segments[segments.length - 1] || "";
-      const parent = segments[segments.length - 2] || "";
-      if (
-        MEDIA_SEGMENT_DIRECTORY_NAMES.has(parent) &&
-        MEDIA_SEGMENT_ID.test(basename)
-      ) return true;
-
-      return NAMED_MEDIA_SEGMENT.test(basename);
-    } catch {
-      return true;
-    }
-  }
-
   function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
     if (!genericContentType(contentType)) return null;
-    if (isLikelyMediaSegmentUrl(url, target)) return null;
-    if (isManifestLikeUrl(url, target)) return "manifest";
-    return videoActive ? "binary" : "manifest";
+    try {
+      const pathname = new nativeUrl(
+        url,
+        target && target.location && target.location.href,
+      ).pathname.toLowerCase();
+      const basename = pathname.slice(pathname.lastIndexOf("/") + 1);
+      const parentPath = pathname.slice(0, pathname.lastIndexOf("/"));
+      const parent = parentPath.slice(parentPath.lastIndexOf("/") + 1);
+      const segmentSuffixes = [
+        ".ts", ".m4s", ".mp4", ".m4a", ".aac", ".mp3", ".webm", ".mkv",
+        ".mpg", ".mpeg", ".ogg", ".oga", ".opus", ".wav", ".wma", ".flac",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+      ];
+      if (
+        segmentSuffixes.some((suffix) => pathname.endsWith(suffix)) ||
+        (MEDIA_SEGMENT_DIRECTORY_NAMES.has(parent) && MEDIA_SEGMENT_ID.test(basename)) ||
+        NAMED_MEDIA_SEGMENT.test(basename)
+      ) return null;
+
+      if (
+        /\\.(?:m3u8?|mpd)$/.test(pathname) ||
+        /(?:^|[\\/._-])(?:manifest|playlist|master|chunklist|stream|live|hls|dash)(?:$|[\\/._-])/.test(pathname)
+      ) return "manifest";
+      return videoActive ? "binary" : "manifest";
+    } catch {
+      return null;
+    }
   }
 
   function declaredLengthExceedsLimit(value) {
@@ -386,7 +369,7 @@
       return null;
     }
 
-    function inspectText(url, contentType, value) {
+    function inspectText(url, value) {
       const kind = findManifestKindInText(value);
       if (kind) postCandidate(url, kind, true);
     }
@@ -535,7 +518,7 @@
             if (isBinaryResponse) {
               if (!reserveBinaryRead()) return;
               readPrefix(response, MAX_PREFIX_BYTES)
-                .then((text) => inspectText(url, contentType, text))
+                .then((text) => inspectText(url, text))
                 .catch(() => {})
                 .finally(releaseBinaryRead);
               return;
@@ -639,7 +622,7 @@
                     if (typeof responseText !== "string") return;
                     responseText = responseText.slice(0, MAX_PREFIX_BYTES);
                   }
-                  inspectText(url, contentType, responseText);
+                  inspectText(url, responseText);
                 } finally {
                   if (isBinaryResponse) releaseBinaryRead();
                 }
