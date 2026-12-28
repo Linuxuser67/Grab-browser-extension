@@ -134,7 +134,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   });
   const manifestPath = path.join(extensionDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.permissions = [...new Set([...manifest.permissions, "scripting"])];
+  manifest.permissions = [...new Set([...manifest.permissions, "scripting", "tabs"])];
   manifest.host_permissions = [...new Set([...manifest.host_permissions, "http://example.com/*"])];
   manifest.optional_permissions = manifest.optional_permissions.filter((name) => name !== "scripting");
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
@@ -276,7 +276,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
 
   const workerExpression =
     "(async () => {" +
-    "const tabs = await chrome.tabs.query({ url: " + JSON.stringify("http://example.com/*") + " });" +
+    "const tabs = await chrome.tabs.query({});" +
     "const tab = tabs.find((item) => item.url === " + JSON.stringify(pageUrl) + ");" +
     "if (!tab) throw new Error('The test tab is not visible to the extension');" +
     "const raw = await chrome.scripting.executeScript({" +
