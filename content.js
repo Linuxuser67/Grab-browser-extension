@@ -311,8 +311,7 @@ function accessibleShadowRoot(host) {
 
   try {
     const openRoot = host.shadowRoot;
-    if (openRoot && openRoot.host === host &&
-        typeof openRoot.querySelectorAll === "function") return openRoot;
+    if (openRoot && typeof openRoot.querySelectorAll === "function") return openRoot;
   } catch {
     // A host with an unusual or replaced getter must not stop other discovery.
   }
