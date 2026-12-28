@@ -324,7 +324,7 @@
         Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
     }
 
-    function postCandidate(rawUrl, kind, allowManifestPath = false) {
+    function postCandidate(rawUrl, kind, allowManifestPath = false, source = null) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
       const url = normalizeHttpUrl(rawUrl, target, true, allowManifestPath);
       if (!url) return;
@@ -336,6 +336,7 @@
       }
 
       const candidate = { channel: CHANNEL, type: "candidate", url, kind };
+      if (source === "player-api") candidate.source = source;
       let sent = false;
       if (snifferPort) {
         try {
@@ -366,6 +367,7 @@
       if (type === "disable") {
         active = false;
         removeVideoActivityListeners();
+        restorePlayerSourceHooks();
         snifferChannel.onVideoActivity = null;
         for (const reader of activeReaders) {
           const cancelled = reader.cancel();
@@ -384,6 +386,7 @@
         if (active) lastVideoActivityAt = Date.now();
       };
       installVideoActivityListeners();
+      installPlayerSourceHooks();
       if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
       if (wrappedOpen && prototype.open === originalOpen) prototype.open = wrappedOpen;
       if (wrappedSend && prototype.send === originalSend) prototype.send = wrappedSend;
@@ -403,6 +406,267 @@
     if (snifferChannel.port && snifferChannel.portTarget === target) {
       snifferChannel.onPortReady(snifferChannel.port);
     }
+
+    let playerSourceRestorers = [];
+    let playerSourceHooksInstalled = false;
+    let wrappedPlayerMethods = new WeakMap();
+    let playerSourceMethodWrapperCount = 0;
+    const MAX_PLAYER_SOURCE_METHOD_WRAPPERS = 128;
+    const hookedHlsInstances = new WeakSet();
+    let hookedHlsInstanceCount = 0;
+    const MAX_HLS_PLAYER_INSTANCES = 32;
+
+    function wrapPlayerMethod(targetObject, methodName, makeWrapper) {
+      let owner = targetObject;
+      let descriptor = null;
+      try {
+        while (owner && !descriptor) {
+          descriptor = Object.getOwnPropertyDescriptor(owner, methodName);
+          if (!descriptor) owner = Object.getPrototypeOf(owner);
+        }
+      } catch {
+        return false;
+      }
+      if (
+        !owner ||
+        !descriptor ||
+        typeof descriptor.value !== "function" ||
+        (descriptor.configurable === false && descriptor.writable !== true)
+      ) return false;
+      let names = wrappedPlayerMethods.get(owner);
+      if (!names) wrappedPlayerMethods.set(owner, names = new Set());
+      if (names.has(methodName)) return true;
+      if (playerSourceMethodWrapperCount >= MAX_PLAYER_SOURCE_METHOD_WRAPPERS) return false;
+      let wrapped;
+      try {
+        wrapped = makeWrapper(descriptor.value);
+        if (typeof wrapped !== "function") return false;
+        Object.defineProperty(owner, methodName, { ...descriptor, value: wrapped });
+      } catch {
+        return false;
+      }
+      names.add(methodName);
+      playerSourceMethodWrapperCount += 1;
+      playerSourceRestorers.push(() => {
+        try {
+          if (Object.getOwnPropertyDescriptor(owner, methodName)?.value === wrapped) {
+            Object.defineProperty(owner, methodName, descriptor);
+          }
+        } catch {}
+        names.delete(methodName);
+        playerSourceMethodWrapperCount = Math.max(0, playerSourceMethodWrapperCount - 1);
+        if (names.size === 0) wrappedPlayerMethods.delete(owner);
+      });
+      return true;
+    }
+
+    function captureAvailablePlayerLibraries() {
+      if (!active) return;
+      try { hookHlsConstructor(target.Hls); } catch {}
+      try { hookDashjs(target.dashjs); } catch {}
+      try { hookShakaPlayerLibrary(target.shaka); } catch {}
+    }
+
+    function onPlayerLibraryScriptLoad(event) {
+      const script = event && event.target;
+      const tagName = script && (script.tagName || script.nodeName);
+      if (typeof tagName === "string" && tagName.toUpperCase() === "SCRIPT") {
+        captureAvailablePlayerLibraries();
+      }
+    }
+
+    function onPlayerDocumentReady() {
+      captureAvailablePlayerLibraries();
+    }
+
+    function capturePlayerManifest(rawUrl, kind) {
+      postCandidate(rawUrl, kind, true, "player-api");
+    }
+
+    function hookHlsInstance(instance, events) {
+      if (
+        !instance ||
+        (typeof instance !== "object" && typeof instance !== "function") ||
+        hookedHlsInstances.has(instance) ||
+        hookedHlsInstanceCount >= MAX_HLS_PLAYER_INSTANCES ||
+        typeof instance.on !== "function"
+      ) return;
+      const eventNames = [
+        events?.MANIFEST_LOADING,
+        events?.MANIFEST_LOADED,
+        events?.LEVEL_LOADING,
+        events?.LEVEL_LOADED,
+      ].filter((value, index, all) =>
+        typeof value === "string" && value.length > 0 && all.indexOf(value) === index
+      );
+      if (eventNames.length === 0) return;
+      hookedHlsInstances.add(instance);
+      hookedHlsInstanceCount += 1;
+      const listeners = [];
+      for (const eventName of eventNames) {
+        const listener = (_event, data) => {
+          if (!data || typeof data !== "object") return;
+          const details = data.details && typeof data.details === "object"
+            ? data.details
+            : data;
+          capturePlayerManifest(data.url || details.url, "hls");
+        };
+        try {
+          instance.on(eventName, listener);
+          listeners.push([eventName, listener]);
+        } catch {}
+      }
+      playerSourceRestorers.push(() => {
+        for (const [eventName, listener] of listeners) {
+          try {
+            if (typeof instance.off === "function") {
+              instance.off(eventName, listener);
+            } else if (typeof instance.removeListener === "function") {
+              instance.removeListener(eventName, listener);
+            }
+          } catch {}
+        }
+        hookedHlsInstances.delete(instance);
+        hookedHlsInstanceCount = Math.max(0, hookedHlsInstanceCount - 1);
+      });
+    }
+
+    function hookHlsConstructor(Hls) {
+      if (
+        typeof Hls !== "function" ||
+        !Hls.prototype ||
+        typeof Hls.prototype.loadSource !== "function"
+      ) return;
+      const events = Hls.Events || {};
+      wrapPlayerMethod(Hls.prototype, "loadSource", (original) => function (source, ...args) {
+        try {
+          hookHlsInstance(this, events);
+          capturePlayerManifest(source, "hls");
+        } catch {
+          // Player instrumentation must never change playback behavior.
+        }
+        return nativeReflectApply(original, this, [source, ...args]);
+      });
+    }
+
+    function hookDashPlayer(player) {
+      if (!player || (typeof player !== "object" && typeof player !== "function")) return;
+      wrapPlayerMethod(player, "initialize", (original) => function (view, source, ...args) {
+        try { capturePlayerManifest(source, "dash"); } catch {}
+        return nativeReflectApply(original, this, [view, source, ...args]);
+      });
+      wrapPlayerMethod(player, "attachSource", (original) => function (source, ...args) {
+        try { capturePlayerManifest(source, "dash"); } catch {}
+        return nativeReflectApply(original, this, [source, ...args]);
+      });
+    }
+
+    function hookDashFactory(factory) {
+      if (!factory || (typeof factory !== "object" && typeof factory !== "function")) return;
+      wrapPlayerMethod(factory, "create", (original) => function (...args) {
+        const player = nativeReflectApply(original, this, args);
+        hookDashPlayer(player);
+        return player;
+      });
+    }
+
+    function hookDashjs(dashjs) {
+      if (!dashjs || (typeof dashjs !== "object" && typeof dashjs !== "function")) return;
+      wrapPlayerMethod(dashjs, "MediaPlayer", (original) => function (...args) {
+        const factory = nativeReflectApply(original, this, args);
+        hookDashFactory(factory);
+        return factory;
+      });
+    }
+
+    function shakaManifestKind(source, mimeType) {
+      const mime = typeof mimeType === "string"
+        ? mimeType.toLowerCase().split(";")[0].trim()
+        : "";
+      if ([
+        "application/vnd.apple.mpegurl",
+        "application/x-mpegurl",
+        "application/mpegurl",
+        "audio/x-mpegurl",
+        "audio/mpegurl",
+      ].includes(mime)) return "hls";
+      if (mime === "application/dash+xml" || mime === "video/vnd.mpeg.dash.mpd") {
+        return "dash";
+      }
+      try {
+        const pathname = new nativeUrl(source, target.location && target.location.href).pathname;
+        const normalizedPath = pathname.toLowerCase();
+        if (normalizedPath.endsWith(".m3u8") || normalizedPath.endsWith(".m3u")) return "hls";
+        if (normalizedPath.endsWith(".mpd")) return "dash";
+      } catch {
+        // An invalid URL is rejected by the shared candidate validator.
+      }
+      return null;
+    }
+
+    function hookShakaPlayerLibrary(shaka) {
+      const prototype = shaka && shaka.Player && shaka.Player.prototype;
+      if (!prototype || typeof prototype.load !== "function") return;
+      wrapPlayerMethod(prototype, "load", (original) => function (source, ...args) {
+        const kind = typeof source === "string"
+          ? shakaManifestKind(source, args[1])
+          : null;
+        const result = nativeReflectApply(original, this, [source, ...args]);
+        if (kind) {
+          capturePlayerManifest(source, kind);
+        } else if (
+          typeof source === "string" &&
+          result &&
+          typeof result.then === "function" &&
+          typeof this.getMimeType === "function"
+        ) {
+          // Shaka resolves opaque URLs using the loaded response MIME. Observe
+          // the settled type without replacing or wrapping its returned promise.
+          try {
+            result.then(() => {
+              try {
+                const resolvedKind = shakaManifestKind(source, this.getMimeType());
+                if (resolvedKind) capturePlayerManifest(source, resolvedKind);
+              } catch {
+                // Player metadata is optional; never affect its load promise.
+              }
+            }, () => {});
+          } catch {
+            // A custom thenable must not alter the player's load behavior.
+          }
+        }
+        return result;
+      });
+    }
+
+    function installPlayerSourceHooks() {
+      if (!active || playerSourceHooksInstalled) return;
+      const document = target.document;
+      if (!document || typeof document.addEventListener !== "function") return;
+      playerSourceHooksInstalled = true;
+      document.addEventListener("load", onPlayerLibraryScriptLoad, true);
+      document.addEventListener("DOMContentLoaded", onPlayerDocumentReady, { once: true });
+      playerSourceRestorers.push(() => {
+        document.removeEventListener("load", onPlayerLibraryScriptLoad, true);
+        document.removeEventListener("DOMContentLoaded", onPlayerDocumentReady, { once: true });
+      });
+      captureAvailablePlayerLibraries();
+      if (document.readyState && document.readyState !== "loading") {
+        captureAvailablePlayerLibraries();
+      }
+    }
+
+    function restorePlayerSourceHooks() {
+      for (let index = playerSourceRestorers.length - 1; index >= 0; index -= 1) {
+        try { playerSourceRestorers[index](); } catch {}
+      }
+      playerSourceRestorers = [];
+      wrappedPlayerMethods = new WeakMap();
+      playerSourceMethodWrapperCount = 0;
+      playerSourceHooksInstalled = false;
+    }
+
+    installPlayerSourceHooks();
 
     function findManifestKindInText(value) {
       const text = nativeString(value || "").slice(0, MAX_PREFIX_BYTES);

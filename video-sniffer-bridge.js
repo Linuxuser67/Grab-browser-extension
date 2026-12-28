@@ -102,8 +102,13 @@
     // Candidates arrive only over this port (created by the genuine
     // MAIN-world sniffer handshake), never as window messages.
     function forwardCandidate(message) {
-      const { url: rawUrl, kind } = message;
-      if (typeof rawUrl !== "string" || rawUrl.length > 8192 || !ALLOWED_KINDS.has(kind)) return;
+      const { url: rawUrl, kind, source } = message;
+      if (
+        typeof rawUrl !== "string" ||
+        rawUrl.length > 8192 ||
+        !ALLOWED_KINDS.has(kind) ||
+        (source !== undefined && source !== "player-api")
+      ) return;
       let url;
       try {
         url = new URL(rawUrl);
@@ -120,6 +125,7 @@
           type: "grab-manifest-body-detected",
           url: url.href,
           kind,
+          ...(source === "player-api" ? { source } : {}),
         });
         if (result && typeof result.catch === "function") result.catch(() => {});
       } catch {

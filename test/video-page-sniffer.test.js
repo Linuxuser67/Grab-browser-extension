@@ -97,7 +97,7 @@ async function waitForCandidates(candidates, expectedCount, timeoutMs = 3000) {
   await flushTasks();
 }
 
-describe("opaque manifest body signatures", () => {
+describe("opaque adaptive manifest discovery", () => {
   test("matches the shared extension/Grab URL candidate fixture", () => {
     for (const entry of URL_CASES.cases) {
       const candidate = normalizeHttpUrl(entry.url, {
@@ -136,6 +136,169 @@ describe("opaque manifest body signatures", () => {
     assert.equal(
       isPlaybackJsonEndpoint("https://player.example/api/v1/config?client=web", target),
       true,
+    );
+  });
+
+  test("captures opaque manifest URLs exposed by HLS player APIs", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    class FakeHls {
+      constructor() {
+        this.listeners = new Map();
+      }
+      on(eventName, listener) {
+        const listeners = this.listeners.get(eventName) || [];
+        listeners.push(listener);
+        this.listeners.set(eventName, listeners);
+      }
+      off(eventName, listener) {
+        this.listeners.set(
+          eventName,
+          (this.listeners.get(eventName) || []).filter((candidate) => candidate !== listener),
+        );
+      }
+      loadSource(url) {
+        this.source = url;
+        this.emit("manifestLoading", { url });
+        return "load-source-result";
+      }
+      emit(eventName, data) {
+        for (const listener of this.listeners.get(eventName) || []) {
+          listener(eventName, data);
+        }
+      }
+    }
+    FakeHls.Events = {
+      MANIFEST_LOADING: "manifestLoading",
+      MANIFEST_LOADED: "manifestLoaded",
+      LEVEL_LOADING: "levelLoading",
+      LEVEL_LOADED: "levelLoaded",
+    };
+
+    const originalLoadSource = FakeHls.prototype.loadSource;
+    // Assign after detector installation to cover lazily loaded player libraries.
+    page.Hls = FakeHls;
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+    assert.notStrictEqual(FakeHls.prototype.loadSource, originalLoadSource);
+    const player = new page.Hls();
+    const manifestUrl = "/api/playback?session=opaque";
+    const levelUrl = "https://cdn.example.com/api/quality?id=720";
+
+    assert.equal(player.loadSource(manifestUrl), "load-source-result");
+    player.emit(FakeHls.Events.LEVEL_LOADING, { url: levelUrl });
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source }) => ({ url, kind, source })),
+      [
+        {
+          url: "https://player.example/api/playback?session=opaque",
+          kind: "hls",
+          source: "player-api",
+        },
+        { url: levelUrl, kind: "hls", source: "player-api" },
+      ],
+    );
+    snifferChannel.onControl("disable");
+    assert.strictEqual(FakeHls.prototype.loadSource, originalLoadSource);
+    assert.equal(player.listeners.get(FakeHls.Events.MANIFEST_LOADING).length, 0);
+    assert.equal(player.listeners.get(FakeHls.Events.LEVEL_LOADING).length, 0);
+  });
+
+  test("captures opaque manifest URLs supplied to DASH player APIs", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const dashPlayer = {
+      initialize(_view, source) {
+        return this;
+      },
+      attachSource(source) {
+        return "attached";
+      },
+    };
+    page.dashjs = {
+      MediaPlayer() {
+        return {
+          create() {
+            return dashPlayer;
+          },
+        };
+      },
+    };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+
+    const player = page.dashjs.MediaPlayer().create();
+    assert.strictEqual(player.initialize({}, "https://cdn.example.com/api/manifest?id=opaque"), player);
+    assert.equal(player.attachSource("https://cdn.example.com/api/representation?quality=1080"), "attached");
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source }) => ({ url, kind, source })),
+      [
+        {
+          url: "https://cdn.example.com/api/manifest?id=opaque",
+          kind: "dash",
+          source: "player-api",
+        },
+        {
+          url: "https://cdn.example.com/api/representation?quality=1080",
+          kind: "dash",
+          source: "player-api",
+        },
+      ],
+    );
+  });
+
+  test("captures opaque manifest URLs from Shaka after MIME resolution", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const loadResult = Promise.resolve("loaded");
+    class FakeShakaPlayer {
+      load(source, startTime, mimeType) {
+        this.mimeType = mimeType || "application/x-mpegurl";
+        return loadResult;
+      }
+      getMimeType() {
+        return this.mimeType;
+      }
+    }
+    page.shaka = { Player: FakeShakaPlayer };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+
+    const player = new page.shaka.Player();
+    const source = "https://cdn.example.com/api/opaque-manifest?session=player";
+    assert.strictEqual(player.load(source, null), loadResult);
+    await loadResult;
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source: discoverySource }) => ({
+        url,
+        kind,
+        source: discoverySource,
+      })),
+      [{ url: source, kind: "hls", source: "player-api" }],
     );
   });
 
@@ -1781,6 +1944,18 @@ describe("isolated response-sniffer bridge", () => {
       });
       deliver({
         type: "candidate",
+        url: "https://cdn.example.com/api/player-source?token=opaque",
+        kind: "hls",
+        source: "player-api",
+      });
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/api/untrusted-source",
+        kind: "hls",
+        source: "arbitrary",
+      });
+      deliver({
+        type: "candidate",
         url: "https://user:pass@cdn.example.com/opaque",
         kind: "hls",
       });
@@ -1795,11 +1970,17 @@ describe("isolated response-sniffer bridge", () => {
         kind: "auto",
       });
 
-      assert.equal(sent.length, 1);
+      assert.equal(sent.length, 2);
       assert.deepEqual(sent[0], {
         type: "grab-manifest-body-detected",
         url: "https://cdn.example.com/api/opaque?token=abc",
         kind: "dash",
+      });
+      assert.deepEqual(sent[1], {
+        type: "grab-manifest-body-detected",
+        url: "https://cdn.example.com/api/player-source?token=opaque",
+        kind: "hls",
+        source: "player-api",
       });
 
       assert.equal(typeof runtimeListener, "function");
@@ -1813,7 +1994,7 @@ describe("isolated response-sniffer bridge", () => {
         bridgeReceived.some((m) => m.type === "enable"),
         "enable is forwarded over the port",
       );
-      assert.equal(sent.length, 1, "enable/disable is handled locally and never forwarded to the worker");
+      assert.equal(sent.length, 2, "enable/disable is handled locally and never forwarded to the worker");
     } finally {
       globalThis.__grabClosedShadowVideoBridge?.dispose();
     }
@@ -2088,8 +2269,8 @@ describe("response inspection stays limited to manifest evidence", () => {
 });
 
 
-describe("HLS.js playback APIs are not wrapped", () => {
-  test("does not wrap the page Hls global or observe script load events", () => {
+describe("adaptive player API observation", () => {
+  test("observes script load boundaries without changing player globals", () => {
     class FakeHls {
       static Events = {
         MANIFEST_LOADING: "manifestLoading",
@@ -2105,9 +2286,12 @@ describe("HLS.js playback APIs are not wrapped", () => {
     installPageSniffer(page);
 
     assert.strictEqual(page.Hls, FakeHls);
-    assert.equal(page.document.listenerCount("load"), 0);
-    assert.deepEqual(page.document.listenerCaptureFlags("load"), []);
+    assert.equal(page.document.listenerCount("load"), 1);
+    assert.deepEqual(page.document.listenerCaptureFlags("load"), [true]);
+    assert.equal(page.document.listenerCount("DOMContentLoaded"), 1);
     snifferChannel.onControl("disable");
+    assert.equal(page.document.listenerCount("load"), 0);
+    assert.equal(page.document.listenerCount("DOMContentLoaded"), 0);
   });
 });
 

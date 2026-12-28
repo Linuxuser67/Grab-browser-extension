@@ -2268,6 +2268,7 @@ async function onManifestBodyDetection(msg, sender) {
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
   if (msg.kind !== "hls" && msg.kind !== "dash") return;
+  if (msg.source !== undefined && msg.source !== "player-api") return;
   if (typeof msg.url !== "string" || !fitsGrabUrl(msg.url)) return;
 
   let parsed;
@@ -2281,10 +2282,10 @@ async function onManifestBodyDetection(msg, sender) {
     parsed.username ||
     parsed.password
   ) return;
-  // Bridge candidates are page-influenced (the MAIN-world sniffer forwards
-  // them over a port): never let them mint body-verified entries for
-  // non-public literal hosts. The webRequest sniff route still records
-  // genuine LAN streams.
+  // Bridge candidates are page-influenced: they may come from a verified
+  // response body or an explicit adaptive-player source API. Keep both paths
+  // public-only and rate-limited; the webRequest route still records genuine
+  // LAN streams independently.
   if (isPrivateNetworkHost(parsed.hostname)) return;
 
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;
