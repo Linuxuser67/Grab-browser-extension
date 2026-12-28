@@ -633,7 +633,7 @@ describe("page response observation", () => {
     );
   });
 
-  test("keeps ambiguous response scheduling bounded and preserves FIFO order", async () => {
+  test("samples ambiguous playback responses without retaining pending clones", async () => {
     const inspectedUrls = [];
     const page = createPage(async (url) => {
       const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
@@ -656,12 +656,12 @@ describe("page response observation", () => {
     for (let index = 0; index < 12; index += 1) {
       await page.fetch("https://player.example/api/opaque/" + index);
     }
-    await waitForCandidates(candidates, 9, 3000);
+    await flushTasks();
 
     assert.deepEqual(
       inspectedUrls,
-      Array.from({ length: 9 }, (_, index) => "https://player.example/api/opaque/" + index),
-      "one in-flight response plus eight pending responses are processed FIFO",
+      ["https://player.example/api/opaque/0"],
+      "only the immediately eligible response is cloned; later arrivals are dropped",
     );
   });
 
@@ -698,7 +698,7 @@ describe("page response observation", () => {
     );
   });
 
-  test("inspects queued ambiguous octet-stream responses in arrival order", async () => {
+  test("samples ambiguous octet-stream responses without queuing", async () => {
     let cloneCalls = 0;
     const page = createPage(async () => {
       const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
@@ -721,20 +721,17 @@ describe("page response observation", () => {
     for (let index = 0; index < 4; index += 1) {
       await page.fetch("https://player.example/api/opaque/" + index);
     }
-    await waitForCandidates(candidates, 4);
+    await flushTasks();
 
-    assert.equal(cloneCalls, 4, "every queued response is inspected within the bounded queue");
+    assert.equal(cloneCalls, 1, "only one ambiguous response is cloned during the sampling window");
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
-      [0, 1, 2, 3].map((index) => ({
-        url: "https://player.example/api/opaque/" + index,
-        kind: "hls",
-      })),
+      [{ url: "https://player.example/api/opaque/0", kind: "hls" }],
     );
   });
 
 
-  test("rate-limits ambiguous XHR JSON response inspection", async () => {
+  test("does not inspect ambiguous XHR responseType json objects", async () => {
     class JsonXhr {
       constructor(index) {
         this.listeners = new Map();
@@ -778,15 +775,12 @@ describe("page response observation", () => {
       xhr.open("GET", xhr.responseURL);
       xhr.send();
     }
-    await waitForCandidates(candidates, 4);
+    await flushTasks();
 
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
-      [0, 1, 2, 3].map((index) => ({
-        url: "https://cdn.example.com/xhr/master-" + index,
-        kind: "hls",
-      })),
-      "every queued JSON response with an ambiguous binary MIME must be inspected",
+      [],
+      "XHR JSON response objects are not inspected",
     );
   });
 
@@ -1542,7 +1536,7 @@ describe("page response observation", () => {
       }
       getResponseHeader(name) {
         if (name.toLowerCase() === "content-type") {
-          return this.method === "POST" ? "application/json" : "application/xml";
+          return this.method === "POST" ? "application/dash+xml" : "application/xml";
         }
         return null;
       }
@@ -1551,7 +1545,7 @@ describe("page response observation", () => {
         this.url = url;
         this.responseURL = url;
         this.responseText = method === "POST"
-          ? JSON.stringify({ dash_manifest_url: "https://cdn.example.com/post/stream?format=mpd" })
+          ? '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>'
           : "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
       }
       send() {
@@ -1583,7 +1577,7 @@ describe("page response observation", () => {
       candidates.map(({ url, kind }) => ({ url, kind })),
       [
         { url: "https://cdn.example.com/api/opaque", kind: "hls" },
-        { url: "https://cdn.example.com/post/stream?format=mpd", kind: "dash" },
+        { url: "https://player.example/graphql", kind: "dash" },
       ],
     );
   });
@@ -1718,130 +1712,23 @@ describe("isolated response-sniffer bridge", () => {
 });
 
 
-describe("JSON API manifest URL discovery", () => {
-  test("extracts explicit HLS and DASH URLs but ignores unrelated media URLs", async () => {
+describe("JSON response bodies are not inspected", () => {
+  test("does not clone or parse Fetch JSON playback responses", async () => {
+    let cloneCalls = 0;
     const body = JSON.stringify({
-      playback: {
-        hls_url: "/playback/live/master",
-        dash_manifest_url: "https://cdn.example.com/playback/stream?format=mpd&sig=opaque",
-      },
-      poster: { url: "https://cdn.example.com/poster.jpg" },
-      unrelated: { url: "https://cdn.example.com/clip.mp4" },
+      playback: { hls_url: "https://cdn.example.com/live/master.m3u8" },
     });
-    const page = createPage(async () => new Response(body, {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    }));
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
-    installPageSniffer(page);
-    const response = await page.fetch("https://player.example/api/playback");
-    assert.equal(await response.text(), body, "the original response remains readable");
-    await flushTasks();
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    await flushTasks();
-
-    assert.deepEqual(
-      candidates.map(({ url, kind }) => ({ url, kind })),
-      [
-        { url: "https://player.example/playback/live/master", kind: "hls" },
-        { url: "https://cdn.example.com/playback/stream?format=mpd&sig=opaque", kind: "dash" },
-      ],
-    );
-  });
-
-  test("discovers manifest URLs in POST Fetch responses without inspecting the request body", async () => {
-    const body = JSON.stringify({
-      playback: {
-        hls_manifest_url: "https://cdn.example.com/post/master",
-        dash_manifest_url: "https://cdn.example.com/post/stream?format=mpd",
-      },
-    });
-    const page = createPage(async (_url, options) => {
-      assert.equal(options.method, "POST");
-      assert.equal(options.body, JSON.stringify({ operationName: "Playback", token: "request-only-secret" }));
-      return new Response(body, {
+    const page = createPage(async () => {
+      const response = new Response(body, {
         status: 200,
         headers: { "content-type": "application/json" },
       });
-    });
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
-    installPageSniffer(page);
-    const response = await page.fetch("https://player.example/graphql", {
-      method: "POST",
-      body: JSON.stringify({ operationName: "Playback", token: "request-only-secret" }),
-    });
-    assert.equal(await response.text(), body, "the original response remains readable");
-    await flushTasks();
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    await flushTasks();
-
-    assert.deepEqual(
-      candidates.map(({ url, kind }) => ({ url, kind })),
-      [
-        { url: "https://cdn.example.com/post/master", kind: "hls" },
-        { url: "https://cdn.example.com/post/stream?format=mpd", kind: "dash" },
-      ],
-    );
-    assert.ok(
-      candidates.every((candidate) => !JSON.stringify(candidate).includes("request-only-secret")),
-      "request-body values are never inspected or forwarded",
-    );
-  });
-
-
-  test("JSON response reads do not starve HLS manifest inspection", async () => {
-    let startedReads = 0;
-    const stalledJsonResponses = Array.from({ length: 4 }, () => {
-      let signalRead;
-      let releaseRead;
-      const readStarted = new Promise((resolve) => { signalRead = resolve; });
-      const response = {
-        status: 200,
-        type: "basic",
-        bodyUsed: false,
-        url: "https://player.example/api/slow-json",
-        headers: { get: (name) => name.toLowerCase() === "content-type" ? "application/json" : null },
-        clone() {
-          return {
-            body: {
-              getReader() {
-                return {
-                  read() {
-                    startedReads += 1;
-                    signalRead();
-                    return new Promise((resolve) => {
-                      releaseRead = () => resolve({ done: true });
-                    });
-                  },
-                  cancel() { return Promise.resolve(); },
-                };
-              },
-            },
-          };
-        },
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
       };
-      return {
-        response,
-        readStarted,
-        release() { if (releaseRead) releaseRead(); },
-      };
-    });
-
-    const page = createPage(async (url) => {
-      const match = /slow-json\/(\d+)$/.exec(url);
-      if (match) return stalledJsonResponses[Number(match[1])].response;
-      return new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
-        status: 200,
-        headers: { "content-type": "application/octet-stream" },
-      });
+      return response;
     });
     const candidates = [];
     page.addEventListener("message", (event) => {
@@ -1850,70 +1737,28 @@ describe("JSON API manifest URL discovery", () => {
 
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
-    try {
-      await Promise.all(stalledJsonResponses.map((_entry, index) =>
-        page.fetch("https://player.example/api/slow-json/" + index)
-      ));
-      await Promise.all(stalledJsonResponses.map((entry) => entry.readStarted));
-      assert.equal(startedReads, 4, "all four JSON inspections are waiting on their response bodies");
-
-      await page.fetch("https://cdn.example.com/video/master.m3u8");
-      await flushTasks();
-
-      assert.deepEqual(
-        candidates.map(({ url, kind }) => ({ url, kind })),
-        [{ url: "https://cdn.example.com/video/master.m3u8", kind: "hls" }],
-        "JSON body reads must not consume the separate manifest inspection budget",
-      );
-    } finally {
-      for (const entry of stalledJsonResponses) entry.release();
-      await flushTasks();
-    }
-  });
-
-  test("does not inherit a playback protocol onto image, subtitle, script, or style URLs", async () => {
-    const body = JSON.stringify({
-      protocol: "hls",
-      video: { url: "https://cdn.example.com/live" },
-      thumbnail: { url: "https://cdn.example.com/preview.jpg" },
-      captions: { url: "https://cdn.example.com/subtitles.vtt" },
-      player: { url: "https://cdn.example.com/player.js" },
-      styles: { url: "https://cdn.example.com/player.css" },
-    });
-    const page = createPage(async () => new Response(body, {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    }));
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    await page.fetch("https://player.example/api/playback");
+    const response = await page.fetch("https://player.example/api/playback");
+    assert.equal(await response.text(), body, "the page receives the unmodified response");
     await flushTasks();
 
-    assert.deepEqual(
-      candidates.map(({ url, kind }) => ({ url, kind })),
-      [{ url: "https://cdn.example.com/live", kind: "hls" }],
-    );
+    assert.equal(cloneCalls, 0);
+    assert.deepEqual(candidates, []);
   });
 
-  test("discovers JSON playback manifests from XHR with responseType json", async () => {
-    const payload = {
-      playback: {
-        hls_url: "https://cdn.example.com/xhr/master",
-        thumbnail: { url: "https://cdn.example.com/xhr/poster.jpg" },
-      },
-    };
-    class FakeXhr {
+  test("does not read XHR responseType json playback objects", async () => {
+    let responseReads = 0;
+    class JsonXhr {
       constructor() {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "json";
-        this.response = payload;
         this.responseURL = "https://player.example/api/playback";
+        Object.defineProperty(this, "response", {
+          get() {
+            responseReads += 1;
+            return { hls_url: "https://cdn.example.com/live/master.m3u8" };
+          },
+        });
       }
       addEventListener(type, listener) {
         const entries = this.listeners.get(type) || [];
@@ -1921,25 +1766,20 @@ describe("JSON API manifest URL discovery", () => {
         this.listeners.set(type, entries);
       }
       getResponseHeader(name) {
-        return name.toLowerCase() === "content-type" ? "text/plain" : null;
+        return name.toLowerCase() === "content-type" ? "application/json" : null;
       }
       get responseText() {
-        throw new Error("responseText must not be read for responseType json");
+        throw new Error("JSON XHR must not materialize responseText");
       }
-      open(method, url) { this.method = method; this.url = url; }
+      open() {}
       send() {
         for (const listener of this.listeners.get("load") || []) {
-          listener.call(this, { isTrusted: true, loaded: 256 });
+          listener.call(this, { isTrusted: true, loaded: 128 });
         }
       }
     }
     const page = createPage();
-    page.XMLHttpRequest = FakeXhr;
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
+    page.XMLHttpRequest = JsonXhr;
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
     const xhr = new page.XMLHttpRequest();
@@ -1947,35 +1787,11 @@ describe("JSON API manifest URL discovery", () => {
     xhr.send();
     await flushTasks();
 
-    assert.deepEqual(
-      candidates.map(({ url, kind }) => ({ url, kind })),
-      [{ url: "https://cdn.example.com/xhr/master", kind: "hls" }],
-    );
+    assert.equal(responseReads, 0);
   });
+});
 
-  test("does not parse an incomplete JSON response prefix as a manifest list", async () => {
-    const body = JSON.stringify({
-      hls_url: "https://cdn.example.com/live/master",
-    }) + " ".repeat(600 * 1024);
-    const page = createPage(async () => new Response(body, {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    }));
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
-    installPageSniffer(page);
-    await page.fetch("https://player.example/api/playback");
-    await flushTasks();
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    await flushTasks();
-
-    assert.deepEqual(candidates, []);
-  });
-
-describe("manifests hidden by response MIME and JSON shape", () => {
+describe("response inspection stays limited to manifest evidence", () => {
   async function candidatesFor(body, contentType, url = "https://player.example/api/opaque") {
     const page = createPage(async () => new Response(body, {
       status: 200,
@@ -1995,161 +1811,101 @@ describe("manifests hidden by response MIME and JSON shape", () => {
   const HLS = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n";
   const HLS_URL = "https://cdn.example.com/v/master.m3u8";
 
-  for (const contentType of [
-    "text/html",
-    "text/javascript",
-    "application/javascript",
-    "application/x-javascript",
-    "video/x-mpegurl",
-  ]) {
-    test("finds a body-verified HLS manifest served as " + contentType, async () => {
-      assert.deepEqual(
-        await candidatesFor(HLS, contentType),
-        ["https://player.example/api/opaque"],
-      );
-    });
-  }
+  test("keeps explicit manifest MIME detection", async () => {
+    assert.deepEqual(
+      await candidatesFor(HLS, "application/vnd.apple.mpegurl"),
+      ["https://player.example/api/opaque"],
+    );
+    assert.deepEqual(
+      await candidatesFor(
+        '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>',
+        "application/dash+xml",
+      ),
+      ["https://player.example/api/opaque"],
+    );
+  });
 
-  test("does not find manifest signatures embedded in disguised JavaScript or HTML", async () => {
-    const disguisedResponses = [
-      {
-        body: "const template = '<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">';",
-        contentType: "text/javascript",
-      },
-      {
-        body: "// player header: #EXTM3U header",
-        contentType: "application/javascript",
-      },
-      {
-        body: "<!-- player response -->\n<pre>#EXTM3U</pre>",
-        contentType: "text/html",
-      },
+  test("does not inspect HTML, script, multipart or unrelated binary responses", async () => {
+    const contentTypes = [
+      "text/html",
+      "text/css",
+      "text/javascript",
+      "application/javascript",
+      "application/xhtml+xml",
+      "multipart/mixed; boundary=grab-boundary",
+      "video/mp2t",
+      "application/wasm",
+      "application/pdf",
+      "image/jpeg",
+      "application/x-protobuf",
+      "foo/bar",
     ];
 
-    for (const response of disguisedResponses) {
-      assert.deepEqual(
-        await candidatesFor(response.body, response.contentType),
-        [],
-        response.contentType + " must not match a manifest signature embedded in markup or code",
-      );
+    for (let index = 0; index < contentTypes.length; index += 1) {
+      const contentType = contentTypes[index];
+      let cloneCalls = 0;
+      const page = createPage(async () => {
+        const response = new Response(HLS, {
+          status: 200,
+          headers: { "content-type": contentType },
+        });
+        const nativeClone = response.clone.bind(response);
+        response.clone = () => {
+          cloneCalls += 1;
+          return nativeClone();
+        };
+        return response;
+      });
+      const candidates = [];
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+      });
+
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      await page.fetch("https://player.example/api/unrelated/" + index);
+      await flushTasks();
+
+      assert.equal(cloneCalls, 0, contentType + " response bodies are not inspected");
+      assert.deepEqual(candidates, [], contentType + " must not become a manifest candidate");
     }
   });
 
-  test("finds manifest URLs under unknown JSON keys and in string arrays", async () => {
-    assert.deepEqual(
-      await candidatesFor(JSON.stringify({ hd: HLS_URL }), "application/json"),
-      [HLS_URL],
-    );
-    assert.deepEqual(
-      await candidatesFor(JSON.stringify({ sources: [HLS_URL] }), "application/json"),
-      [HLS_URL],
-    );
-  });
-
-  test("does not promote protocol names and version strings into relative manifest URLs", async () => {
+  test("does not inspect even small JSON manifest payloads", async () => {
     assert.deepEqual(
       await candidatesFor(JSON.stringify({
-        hls: "1.5.13",
-        dash: "auto",
-        nested: { hls: "true" },
+        playback: { hls_url: HLS_URL },
+        thumbnail: { url: "https://cdn.example.com/poster.jpg" },
       }), "application/json"),
       [],
     );
   });
 
-  test("decodes a base64-wrapped manifest URL in JSON", async () => {
-    const encoded = Buffer.from(HLS_URL, "utf8").toString("base64");
-    assert.deepEqual(
-      await candidatesFor(JSON.stringify({ opaque: encoded }), "application/json"),
-      [HLS_URL],
-    );
-  });
-
-  test("does not let loose JSON URLs override a recognised manifest field", async () => {
-    const dashUrl = "https://cdn.example.com/v/alternate.mpd";
-    assert.deepEqual(
-      await candidatesFor(JSON.stringify({
-        hls_url: HLS_URL,
-        opaque: dashUrl,
-      }), "application/json"),
-      [HLS_URL],
-    );
-  });
-
-  test("does not use loose fallback for a recognised field with a conflicting manifest suffix", async () => {
-    const mismatched = "https://cdn.example.com/v/not-dash.m3u8";
-    assert.deepEqual(
-      await candidatesFor(JSON.stringify({ dash_url: mismatched }), "application/json"),
-      [],
-    );
-  });
-
-  test("reads a JSON playback config larger than the signature prefix", async () => {
+  test("does not scan large JSON playback payloads", async () => {
     const body = JSON.stringify({
       pad: "a".repeat(100 * 1024),
       hls_url: HLS_URL,
     });
     assert.ok(Buffer.byteLength(body) > 16 * 1024);
-    assert.ok(Buffer.byteLength(body) < 512 * 1024);
+    assert.deepEqual(await candidatesFor(body, "application/json"), []);
+  });
+
+  test("does not scan arbitrary JSON string values or Base64 wrappers", async () => {
+    const encoded = Buffer.from(HLS_URL, "utf8").toString("base64");
     assert.deepEqual(
-      await candidatesFor(body, "application/json"),
-      [HLS_URL],
+      await candidatesFor(JSON.stringify({
+        alternate: HLS_URL,
+        opaque: encoded,
+      }), "application/json"),
+      [],
     );
   });
 
-  test("accepts a complete JSON response exactly at the 512 KiB limit", async () => {
-    const prefix = `{"hls_url":${JSON.stringify(HLS_URL)},"pad":"`;
-    const suffix = '"}';
-    const paddingLength = 512 * 1024 - Buffer.byteLength(prefix) - Buffer.byteLength(suffix);
-    const body = prefix + "x".repeat(paddingLength) + suffix;
-    assert.equal(Buffer.byteLength(body), 512 * 1024);
-    assert.deepEqual(
-      await candidatesFor(body, "application/json"),
-      [HLS_URL],
-    );
-  });
+  test("does not decode Base64 playlist bodies or parse multipart bodies", async () => {
+    const encoded = Buffer.from(HLS, "utf8").toString("base64");
+    assert.deepEqual(await candidatesFor(encoded, "text/plain"), []);
 
-  for (const contentType of [
-    "text/css",
-    "text/csv",
-    "text/vtt",
-    "application/xhtml+xml",
-    "application/ecmascript",
-    "foo/bar",
-  ]) {
-    test("finds a body-verified HLS manifest served as " + contentType, async () => {
-      assert.deepEqual(
-        await candidatesFor(HLS, contentType),
-        ["https://player.example/api/opaque"],
-      );
-    });
-  }
-
-  test("finds an HLS signature after a bounded binary prefix", async () => {
-    const body = Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      Buffer.from(HLS),
-    ]);
-    assert.deepEqual(
-      await candidatesFor(body, "application/octet-stream"),
-      ["https://player.example/api/opaque"],
-    );
-  });
-
-  test("finds a whole Base64-encoded HLS manifest body", async () => {
-    const body = Buffer.from(HLS, "utf8").toString("base64");
-    assert.deepEqual(
-      await candidatesFor(body, "text/plain"),
-      ["https://player.example/api/opaque"],
-    );
-  });
-
-  test("finds an HLS manifest inside a multipart response", async () => {
-    const body = [
-      "--grab-boundary",
-      "Content-Type: image/png",
-      "",
-      "ordinary part",
+    const multipart = [
       "--grab-boundary",
       "Content-Type: application/octet-stream",
       "",
@@ -2158,78 +1914,25 @@ describe("manifests hidden by response MIME and JSON shape", () => {
       "",
     ].join("\r\n");
     assert.deepEqual(
-      await candidatesFor(body, "multipart/mixed; boundary=grab-boundary"),
-      ["https://player.example/api/opaque"],
+      await candidatesFor(multipart, "multipart/mixed; boundary=grab-boundary"),
+      [],
     );
   });
 
-  test("conditionally inspects an opaque image-labelled response during video playback", async () => {
-    const documentListeners = new Map();
-    const page = createPage(async () => new Response(HLS, {
-      status: 200,
-      headers: { "content-type": "image/jpeg" },
-    }));
-    page.document = {
-      addEventListener(type, listener) {
-        const entries = documentListeners.get(type) || [];
-        entries.push(listener);
-        documentListeners.set(type, entries);
-      },
-      removeEventListener(type, listener) {
-        documentListeners.set(
-          type,
-          (documentListeners.get(type) || []).filter((entry) => entry !== listener),
-        );
-      },
-    };
-    const found = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
-    });
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    for (const listener of documentListeners.get("loadstart") || []) {
-      listener({ target: { tagName: "VIDEO" } });
-    }
-    await page.fetch("https://player.example/api/opaque-image.jpg");
-    await flushTasks();
-    assert.deepEqual(found, ["https://player.example/api/opaque-image.jpg"]);
-
-    const svgPage = createPage(async () => new Response(HLS, {
-      status: 200,
-      headers: { "content-type": "image/svg+xml" },
-    }));
-    svgPage.document = page.document;
-    const svgFound = [];
-    svgPage.addEventListener("message", (event) => {
-      if (event.source === svgPage && event.data?.type === "candidate") svgFound.push(event.data.url);
-    });
-    installPageSniffer(svgPage);
-    svgPage.postMessage({ channel: CHANNEL, type: "ready" });
-    for (const listener of documentListeners.get("loadstart") || []) {
-      listener({ target: { tagName: "VIDEO" } });
-    }
-    await svgPage.fetch("https://player.example/api/opaque-svg");
-    await flushTasks();
-    assert.deepEqual(svgFound, ["https://player.example/api/opaque-svg"]);
-  });
-
-  test("does not inspect image MIME responses as manifests without video activity", async () => {
-    const dash = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
-    for (const contentType of ["image/jpeg", "image/png", "image/svg+xml"]) {
-      assert.deepEqual(await candidatesFor(HLS, contentType), []);
-      assert.deepEqual(await candidatesFor(dash, contentType), []);
-    }
-  });
-
-  test("inspects XHR responseType blob manifest bodies", async () => {
+  test("does not materialize XHR Blob response bodies", async () => {
+    let responseReads = 0;
     class BlobXhr {
       constructor() {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "blob";
-        this.response = new Blob([HLS]);
         this.responseURL = "https://player.example/api/blob";
+        Object.defineProperty(this, "response", {
+          get() {
+            responseReads += 1;
+            return new Blob([HLS]);
+          },
+        });
       }
       addEventListener(type, listener) {
         const entries = this.listeners.get(type) || [];
@@ -2242,464 +1945,50 @@ describe("manifests hidden by response MIME and JSON shape", () => {
       open() {}
       send() {
         for (const listener of this.listeners.get("load") || []) {
-          listener.call(this, {
-            isTrusted: true,
-            loaded: this.response.size,
-          });
+          listener.call(this, { isTrusted: true, loaded: HLS.length });
         }
       }
     }
+
     const page = createPage();
     page.XMLHttpRequest = BlobXhr;
-    const found = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
-    });
     installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
     const xhr = new page.XMLHttpRequest();
     xhr.open("GET", "https://player.example/api/blob");
     xhr.send();
     await flushTasks();
-    assert.deepEqual(found, ["https://player.example/api/blob"]);
+
+    assert.equal(responseReads, 0);
   });
-
-  test("bounds concurrent asynchronous blob XHR inspections", async () => {
-    let activeReads = 0;
-    let peakReads = 0;
-    const releases = [];
-    class BlobXhr {
-      constructor(index) {
-        this.listeners = new Map();
-        this.status = 200;
-        this.responseType = "blob";
-        this.responseURL = "https://player.example/api/blob/" + index;
-        this.response = {
-          size: HLS.length,
-          slice() {
-            return {
-              text() {
-                activeReads += 1;
-                peakReads = Math.max(peakReads, activeReads);
-                return new Promise((resolve) => {
-                  releases.push(() => {
-                    activeReads -= 1;
-                    resolve(HLS);
-                  });
-                });
-              },
-            };
-          },
-        };
-      }
-      addEventListener(type, listener) {
-        const entries = this.listeners.get(type) || [];
-        entries.push(listener);
-        this.listeners.set(type, entries);
-      }
-      getResponseHeader(name) {
-        return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
-      }
-      open() {}
-      send() {
-        for (const listener of this.listeners.get("load") || []) {
-          listener.call(this, { isTrusted: true, loaded: this.response.size });
-        }
-      }
-    }
-    const page = createPage();
-    page.XMLHttpRequest = BlobXhr;
-    const found = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
-    });
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    for (let index = 0; index < 5; index += 1) {
-      const xhr = new page.XMLHttpRequest(index);
-      xhr.open("GET", xhr.responseURL);
-      xhr.send();
-    }
-    assert.equal(peakReads, 4, "the fifth response must be skipped while four reads are active");
-    for (const release of releases) release();
-    await flushTasks();
-    assert.equal(activeReads, 0);
-    assert.equal(found.length, 4);
-  });
-
-  test("manifest Blob XHR reads are not starved by disguised HTML reads", async () => {
-    let activeHtmlReads = 0;
-    const releaseHtmlReads = [];
-    class BlobXhr {
-      constructor(url, contentType, body) {
-        this.listeners = new Map();
-        this.status = 200;
-        this.responseType = "blob";
-        this.responseURL = url;
-        this.contentType = contentType;
-        this.response = {
-          size: body.length,
-          slice() {
-            return {
-              text() {
-                if (contentType === "text/html") {
-                  activeHtmlReads += 1;
-                  return new Promise((resolve) => {
-                    releaseHtmlReads.push(() => {
-                      activeHtmlReads -= 1;
-                      resolve(body);
-                    });
-                  });
-                }
-                return Promise.resolve(body);
-              },
-            };
-          },
-        };
-      }
-      addEventListener(type, listener) {
-        const entries = this.listeners.get(type) || [];
-        entries.push(listener);
-        this.listeners.set(type, entries);
-      }
-      getResponseHeader(name) {
-        return name.toLowerCase() === "content-type" ? this.contentType : null;
-      }
-      open() {}
-      send() {
-        for (const listener of this.listeners.get("load") || []) {
-          listener.call(this, { isTrusted: true, loaded: this.response.size });
-        }
-      }
-    }
-
-    const page = createPage();
-    page.XMLHttpRequest = class extends BlobXhr {
-      constructor(url, contentType, body) {
-        super(url, contentType, body);
-      }
-    };
-    const found = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
-    });
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-
-    for (let index = 0; index < 4; index += 1) {
-      const xhr = new page.XMLHttpRequest(
-        "https://player.example/api/html/" + index,
-        "text/html",
-        "ordinary HTML response",
-      );
-      xhr.open("GET", xhr.responseURL);
-      xhr.send();
-    }
-    assert.equal(activeHtmlReads, 4, "four HTML response reads occupy their own pool");
-
-    const manifest = new page.XMLHttpRequest(
-      "https://player.example/api/manifest",
-      "application/octet-stream",
-      HLS,
-    );
-    manifest.open("GET", manifest.responseURL);
-    manifest.send();
-    await flushTasks();
-
-    for (const release of releaseHtmlReads) release();
-    await flushTasks();
-    assert.deepEqual(found, ["https://player.example/api/manifest"]);
-    assert.equal(activeHtmlReads, 0);
-  });
-
-  test("does not inspect image MIME XHR Blob responses as manifests", async () => {
-    let imageBlobReads = 0;
-    class ImageBlobXhr {
-      constructor(url, contentType) {
-        this.listeners = new Map();
-        this.status = 200;
-        this.responseType = "blob";
-        this.responseURL = url;
-        this.contentType = contentType;
-        this.response = {
-          size: HLS.length,
-          slice() {
-            return {
-              text() {
-                imageBlobReads += 1;
-                return Promise.resolve(HLS);
-              },
-            };
-          },
-        };
-      }
-      addEventListener(type, listener) {
-        const entries = this.listeners.get(type) || [];
-        entries.push(listener);
-        this.listeners.set(type, entries);
-      }
-      getResponseHeader(name) {
-        return name.toLowerCase() === "content-type" ? this.contentType : null;
-      }
-      open() {}
-      send() {
-        for (const listener of this.listeners.get("load") || []) {
-          listener.call(this, { isTrusted: true, loaded: this.response.size });
-        }
-      }
-    }
-
-    const page = createPage();
-    page.XMLHttpRequest = ImageBlobXhr;
-    const found = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
-    });
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-
-    for (const contentType of ["image/jpeg", "image/png", "image/svg+xml"]) {
-      const xhr = new page.XMLHttpRequest(
-        "https://player.example/api/image/" + contentType.slice(6),
-        contentType,
-      );
-      xhr.open("GET", xhr.responseURL);
-      xhr.send();
-    }
-    await flushTasks();
-
-    assert.equal(imageBlobReads, 0, "image response Blobs are never read by the video sniffer");
-    assert.deepEqual(found, []);
-  });
-
-  test("small JSON fetches do not allocate the full JSON inspection limit", async () => {
-    const body = JSON.stringify({ hls_url: HLS_URL });
-    const page = createPage(async () => new Response(body, {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    }));
-    const found = [];
-    const allocatedBufferSizes = [];
-    const originalSet = Uint8Array.prototype.set;
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") found.push(event.data.url);
-    });
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    try {
-      Uint8Array.prototype.set = function (source, offset) {
-        allocatedBufferSizes.push(this.byteLength);
-        return Reflect.apply(originalSet, this, [source, offset]);
-      };
-      await page.fetch("https://player.example/api/small-json");
-      await flushTasks();
-    } finally {
-      Uint8Array.prototype.set = originalSet;
-    }
-
-    assert.deepEqual(found, [HLS_URL]);
-    assert.ok(allocatedBufferSizes.length > 0, "the response prefix buffer receives the body bytes");
-    assert.ok(
-      allocatedBufferSizes.every((size) => size < 512 * 1024),
-      "a small response must not allocate the full 512 KiB JSON limit",
-    );
-  });
-
 });
 
-});
 
-describe("HLS.js playlist loading events", () => {
-  test("detects manifest and level URLs after a document script load and restores the hook", async () => {
+describe("HLS.js playback APIs are not wrapped", () => {
+  test("does not wrap the page Hls global or observe script load events", () => {
     class FakeHls {
-      static Events = Object.freeze({
-        MANIFEST_LOADING: "hlsManifestLoading",
-        LEVEL_LOADING: "hlsLevelLoading",
-        DESTROYING: "hlsDestroying",
-      });
-
-      constructor() {
-        this.listeners = new Map();
-      }
-
-      on(name, listener) {
-        const listeners = this.listeners.get(name) || [];
-        listeners.push(listener);
-        this.listeners.set(name, listeners);
-      }
-
-      off(name, listener) {
-        const listeners = (this.listeners.get(name) || []).filter(
-          (candidate) => candidate !== listener,
-        );
-        if (listeners.length > 0) this.listeners.set(name, listeners);
-        else this.listeners.delete(name);
-      }
-
-      emit(name, data) {
-        for (const listener of [...(this.listeners.get(name) || [])]) {
-          listener(name, data);
-        }
-      }
-
-      listenerCount() {
-        return [...this.listeners.values()].reduce(
-          (total, listeners) => total + listeners.length,
-          0,
-        );
-      }
+      static Events = {
+        MANIFEST_LOADING: "manifestLoading",
+        LEVEL_LOADING: "levelLoading",
+        DESTROYING: "destroying",
+      };
+      on() {}
+      off() {}
     }
-
     const page = createPage();
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") {
-        candidates.push({ url: event.data.url, kind: event.data.kind });
-      }
-    });
+    page.Hls = FakeHls;
 
     installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(page, "Hls"),
-      false,
-      "installing the sniffer must not create an Hls global on unrelated pages",
-    );
-    assert.equal(page.listenerCount("load"), 0, "window does not receive resource load events");
-    assert.equal(page.document.listenerCount("load"), 1);
-    assert.deepEqual(page.document.listenerCaptureFlags("load"), [true],
-      "the document listener must capture non-bubbling script load events");
 
-    // A UMD HLS.js script exposes window.Hls before its document load event.
-    page.Hls = FakeHls;
-    page.document.dispatchEvent("load", { target: { tagName: "IMG" } });
-    const unhooked = new page.Hls();
-    unhooked.emit(FakeHls.Events.MANIFEST_LOADING, {
-      url: "https://cdn.example.com/player/not-a-script-load",
-    });
-    await flushTasks();
-    assert.deepEqual(candidates, [], "non-script load events do not install the HLS hook");
-
-    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
-    const hls = new page.Hls();
-    assert.ok(hls instanceof FakeHls);
-    assert.strictEqual(page.Hls.Events, FakeHls.Events);
-    hls.emit(FakeHls.Events.MANIFEST_LOADING, {
-      url: "https://cdn.example.com/player/master?session=one",
-    });
-    hls.emit(FakeHls.Events.LEVEL_LOADING, {
-      url: "/player/level?quality=high",
-    });
-    hls.emit(FakeHls.Events.LEVEL_LOADING, {
-      url: "javascript:alert(1)",
-    });
-    hls.emit(FakeHls.Events.MANIFEST_LOADING, {
-      url: "https://user:secret@cdn.example.com/player/private",
-    });
-    await flushTasks();
-
-    assert.deepEqual(candidates, [
-      { url: "https://cdn.example.com/player/master?session=one", kind: "hls" },
-      { url: "https://player.example/player/level?quality=high", kind: "hls" },
-    ]);
-
-    snifferChannel.onControl("disable");
-    assert.equal(page.document.listenerCount("load"), 0, "disabling removes the script-load listener");
-    assert.equal(hls.listenerCount(), 0, "disabling removes all HLS.js listeners");
-    assert.strictEqual(page.Hls, FakeHls,
-      "disabling restores the original global constructor");
-    assert.strictEqual(
-      Object.getOwnPropertyDescriptor(page, "Hls").value,
-      FakeHls,
-    );
-
-    const disabledInstance = new page.Hls();
-    disabledInstance.emit(FakeHls.Events.MANIFEST_LOADING, {
-      url: "https://cdn.example.com/player/disabled",
-    });
-    await flushTasks();
-    assert.equal(candidates.length, 2, "disabled instances do not emit candidates");
-
-    snifferChannel.onControl("enable");
-    assert.equal(page.document.listenerCount("load"), 1, "re-enabling restores the script-load listener");
-    const reenabledInstance = new page.Hls();
-    reenabledInstance.emit(FakeHls.Events.MANIFEST_LOADING, {
-      url: "https://cdn.example.com/player/reenabled",
-    });
-    await flushTasks();
-    assert.deepEqual(candidates, [
-      { url: "https://cdn.example.com/player/master?session=one", kind: "hls" },
-      { url: "https://player.example/player/level?quality=high", kind: "hls" },
-      { url: "https://cdn.example.com/player/reenabled", kind: "hls" },
-    ]);
+    assert.strictEqual(page.Hls, FakeHls);
+    assert.equal(page.document.listenerCount("load"), 0);
+    assert.deepEqual(page.document.listenerCaptureFlags("load"), []);
     snifferChannel.onControl("disable");
   });
 });
 
 
-describe("additional HLS discovery sources", () => {
-  function collectCandidates(page) {
-    const candidates = [];
-    snifferChannel.onPortReady({
-      postMessage(message) {
-        if (message && message.type === "candidate") {
-          candidates.push({ url: message.url, kind: message.kind });
-        }
-      },
-    });
-    return candidates;
-  }
-
-  test("recovers HLS and DASH URLs already present in Resource Timing", () => {
-    const page = createPage();
-    page.performance = {
-      getEntriesByType(type) {
-        assert.equal(type, "resource");
-        return [
-          { name: "https://cdn.example.com/live/master.m3u8?token=abc", startTime: 25 },
-          { name: "https://cdn.example.com/dash/manifest.mpd?ticket=one", startTime: 30 },
-          { name: "https://cdn.example.com/live/segment-001.ts", startTime: 35 },
-          { name: "https://cdn.example.com/poster.jpg", startTime: 40 },
-        ];
-      },
-      now() { return 100; },
-    };
-
-    installPageSniffer(page);
-    const candidates = collectCandidates(page);
-
-    assert.deepEqual(candidates, [
-      { url: "https://cdn.example.com/live/master.m3u8?token=abc", kind: "hls" },
-      { url: "https://cdn.example.com/dash/manifest.mpd?ticket=one", kind: "dash" },
-    ]);
-    snifferChannel.onControl("disable");
-  });
-
-  test("recovers manifest URLs embedded in inline scripts", () => {
-    const page = createPage();
-    const script = {
-      tagName: "SCRIPT",
-      src: "",
-      textContent: [
-        'const playback = { hls: "https:\\\\/\\\\/cdn.example.com\\\\/video\\\\/master.m3u8?token=abc" };',
-        'const backup = "/fallback/playlist.m3u8?token=def";',
-        'const normal = "/images/poster.jpg";',
-      ].join("\n"),
-    };
-    page.document.querySelectorAll = (selector) =>
-      selector === "script:not([src])" ? [script] : [];
-
-    installPageSniffer(page);
-    const candidates = collectCandidates(page);
-
-    assert.deepEqual(candidates, [
-      { url: "https://cdn.example.com/video/master.m3u8?token=abc", kind: "hls" },
-      { url: "https://player.example/fallback/playlist.m3u8?token=def", kind: "hls" },
-    ]);
-    snifferChannel.onControl("disable");
-  });
-
-  test("observes HLS URLs exposed by JSON.parse, atob and TextDecoder", () => {
+describe("page-wide discovery instrumentation stays disabled", () => {
+  test("does not wrap page APIs, observe the whole document or enumerate Resource Timing", () => {
     const page = createPage();
     page.JSON = { parse: JSON.parse };
     page.atob = globalThis.atob;
@@ -2711,6 +2000,30 @@ describe("additional HLS discovery sources", () => {
     });
     page.TextDecoder = PageTextDecoder;
 
+    let observerCount = 0;
+    page.MutationObserver = class {
+      constructor() { observerCount += 1; }
+      observe() { observerCount += 1; }
+    };
+    let resourceTimingReads = 0;
+    page.performance = {
+      getEntriesByType() {
+        resourceTimingReads += 1;
+        return [];
+      },
+      now() { return 0; },
+    };
+    let navigationListeners = 0;
+    page.navigation = {
+      addEventListener() { navigationListeners += 1; },
+      removeEventListener() { navigationListeners -= 1; },
+    };
+    let inlineScriptScans = 0;
+    page.document.querySelectorAll = () => {
+      inlineScriptScans += 1;
+      return [];
+    };
+
     const originals = {
       parse: page.JSON.parse,
       atob: page.atob,
@@ -2718,28 +2031,15 @@ describe("additional HLS discovery sources", () => {
     };
 
     installPageSniffer(page);
-    const candidates = collectCandidates(page);
 
-    assert.notStrictEqual(
-      page.TextDecoder.prototype.decode,
-      originals.decode,
-      "the page TextDecoder method is wrapped while detection is active",
-    );
-    page.JSON.parse('{"hlsUrl":"/api/session/playlist?token=json"}');
-    page.atob(Buffer.from("https://cdn.example.com/decoded/master.m3u8?token=base64").toString("base64"));
-    new page.TextDecoder().decode(
-      new TextEncoder().encode("https://cdn.example.com/text/playlist.m3u8?token=decoder"),
-    );
-
-    assert.deepEqual(candidates, [
-      { url: "https://player.example/api/session/playlist?token=json", kind: "hls" },
-      { url: "https://cdn.example.com/decoded/master.m3u8?token=base64", kind: "hls" },
-      { url: "https://cdn.example.com/text/playlist.m3u8?token=decoder", kind: "hls" },
-    ]);
-
-    snifferChannel.onControl("disable");
     assert.strictEqual(page.JSON.parse, originals.parse);
     assert.strictEqual(page.atob, originals.atob);
     assert.strictEqual(page.TextDecoder.prototype.decode, originals.decode);
+    assert.equal(observerCount, 0);
+    assert.equal(resourceTimingReads, 0);
+    assert.equal(navigationListeners, 0);
+    assert.equal(inlineScriptScans, 0);
+
+    snifferChannel.onControl("disable");
   });
 });

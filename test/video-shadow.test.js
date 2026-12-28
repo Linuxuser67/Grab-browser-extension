@@ -314,18 +314,27 @@ describe("shadow-root video detection (jsdom)", () => {
     }
   });
 
-  test("detects direct MediaSource srcObject players and retires their stale source", async () => {
+  test("does not inspect srcObject MediaStream or MediaSource APIs during DOM collection", async () => {
     const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
     const { messages, document, window, cleanup } = loadContent(dom);
+    let trackReads = 0;
+    let sourceBufferReads = 0;
     try {
       const video = makeVideo(document, {
         muted: false,
-        src: "https://example.com/old-media.mp4",
+        src: "https://example.com/current.mp4",
       });
       Object.defineProperty(video, "srcObject", {
         configurable: true,
         value: {
-          addSourceBuffer() {},
+          getVideoTracks() {
+            trackReads += 1;
+            return [{ kind: "video" }];
+          },
+          get addSourceBuffer() {
+            sourceBufferReads += 1;
+            return () => {};
+          },
           endOfStream() {},
         },
       });
@@ -333,84 +342,16 @@ describe("shadow-root video detection (jsdom)", () => {
       video.dispatchEvent(new window.Event("play", { bubbles: false }));
       await waitFor(() => messages.some((message) =>
         message.type === "grab-videos-detected" &&
-        message.videos.some((item) => item.mediaSource === true)
+        message.videos.some((item) => item.src === "https://example.com/current.mp4")
       ));
 
       const item = messages.filter((message) => message.type === "grab-videos-detected")
-        .at(-1).videos[0];
-      assert.equal(item.mediaSource, true);
-      assert.equal(item.src, null, "a stale HTTP src is not treated as the MediaSource URL");
-      assert.equal(item.blob, false);
-
-      Object.defineProperty(video, "paused", { value: true, configurable: true });
-      video.dispatchEvent(new window.Event("pause", { bubbles: false }));
-      await waitFor(() => messages.some((message) =>
-        message.type === "grab-videos-detected" &&
-        message.replaceFrame === true &&
-        message.videos.length === 0
-      ));
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("marks ordinary DOM blob players when the page bridge identifies MediaSource URLs", async () => {
-    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
-    let publishSnapshot = null;
-    const bridge = {
-      subscribe(listener) { publishSnapshot = listener; },
-      requestSnapshot() { return true; },
-    };
-    const { messages, document, window, cleanup } = loadContent(dom, bridge);
-    try {
-      const blobUrl = "blob:https://example.com/media-source";
-      const video = makeVideo(document, { muted: false, src: blobUrl });
-      document.body.appendChild(video);
-      video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await waitFor(() => messages.some((message) =>
-        message.type === "grab-videos-detected" &&
-        message.videos.some((item) => item.blobUrl === blobUrl)
-      ));
-      const initialBlobVideo = messages
-        .filter((message) => message.type === "grab-videos-detected")
         .flatMap((message) => message.videos)
-        .find((item) => item.blobUrl === blobUrl);
-      assert.ok(initialBlobVideo, "the ordinary blob player is reported before bridge metadata");
-      assert.equal(initialBlobVideo.mediaSource, undefined);
-
-      publishSnapshot({
-        type: "closed-shadow-videos",
-        videos: [],
-        mediaSourceUrls: [blobUrl],
-      });
-      await waitFor(() => messages.some((message) =>
-        message.type === "grab-videos-detected" &&
-        message.videos.some((item) => item.blobUrl === blobUrl && item.mediaSource === true)
-      ));
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("reports MediaStream-backed video separately from stale source URLs", async () => {
-    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
-    const { messages, document, window, cleanup } = loadContent(dom);
-    try {
-      messages.length = 0;
-      const video = makeVideo(document, { muted: false, src: "https://example.com/old.mp4" });
-      Object.defineProperty(video, "srcObject", {
-        configurable: true,
-        value: { getVideoTracks: () => [{ kind: "video" }] },
-      });
-      document.body.appendChild(video);
-      video.dispatchEvent(new window.Event("play", { bubbles: false }));
-      await waitFor(() => messages.some((message) => message.type === "grab-videos-detected"));
-
-      const report = messages.filter((message) => message.type === "grab-videos-detected").at(-1);
-      assert.equal(report.videos.length, 1);
-      assert.equal(report.videos[0].mediaStream, true);
-      assert.equal(report.videos[0].src, null, "a stale src attribute is not offered as the stream URL");
-      assert.equal(report.videos[0].blob, false);
+        .find((entry) => entry.src === "https://example.com/current.mp4");
+      assert.equal(item.mediaStream, undefined);
+      assert.equal(item.mediaSource, undefined);
+      assert.equal(trackReads, 0);
+      assert.equal(sourceBufferReads, 0);
     } finally {
       cleanup();
     }

@@ -1284,402 +1284,99 @@ describe("closed Shadow DOM observer", () => {
     );
   });
 
-  test("bounds and validates MediaSource object URL identities before marking blob players", () => {
-    const validUrls = Array.from(
-      { length: 51 },
-      (_, index) => `blob:https://player.example/media-source-${index}`,
-    );
-    const urls = normalizeMediaSourceUrls(validUrls);
-    const invalidUrls = normalizeMediaSourceUrls([
-      "https://player.example/not-a-blob.m3u8",
-      "not-a-url",
-    ]);
-
-    assert.equal(urls.size, 50);
-    assert.equal(urls.has(validUrls[0]), true);
-    assert.equal(urls.has(validUrls[49]), true);
-    assert.equal(urls.has(validUrls[50]), false);
-    assert.equal(invalidUrls.size, 0);
-
-    const blobPlayers = [
-      { src: null, blob: true, blobUrl: validUrls[0] },
-      { src: null, blob: true, blobUrl: "blob:https://player.example/ordinary" },
-      { src: "https://cdn.example/video.mp4", blob: false },
-    ];
-    const marked = markMediaSourceVideos(blobPlayers, urls);
-    assert.equal(marked[0].mediaSource, true);
-    assert.equal(marked[1].mediaSource, undefined);
-    assert.equal(marked[2].mediaSource, undefined);
-    assert.equal(marked[1], blobPlayers[1], "unmatched players are left unchanged");
-  });
-
-  test("retires a source-less MediaSource identity without treating it as a URL", () => {
-    assert.deepEqual(
-      emptyVideoSnapshotRetirement(["media-source:42"], [], null),
-      { lifecycle: "reset", source: null },
-    );
-    assert.deepEqual(
-      emptyVideoSnapshotRetirement(["webcodecs-canvas:42"], [], null),
-      { lifecycle: "reset", source: null },
-    );
-  });
-
-  test("reports only repeated WebCodecs VideoFrame draws to a large canvas", async () => {
+  test("does not wrap MediaSource, VideoDecoder or canvas rendering APIs", () => {
     const page = createPage();
-    const reports = [];
-    const outputs = [];
-    class FakeVideoDecoder {
-      constructor(init) {
-        this.output = init.output;
-      }
-    }
-    class FakeVideoFrame {
-      constructor({ codedWidth, codedHeight }) {
-        this.codedWidth = codedWidth;
-        this.codedHeight = codedHeight;
-      }
-      close() {}
-    }
-    class FakeCanvasRenderingContext2D {
-      constructor(canvas) {
-        this.canvas = canvas;
-      }
-      drawImage() {}
-    }
-    page.VideoDecoder = FakeVideoDecoder;
-    page.VideoFrame = FakeVideoFrame;
-    page.CanvasRenderingContext2D = FakeCanvasRenderingContext2D;
-
-    assert.equal(installClosedShadowVideoSniffer(page), true);
-    connectClosedShadowReportBridge(page, reports);
-
-    const smallVisibleCanvas = {
-      width: 640,
-      height: 360,
-      isConnected: true,
-      getBoundingClientRect() { return { width: 80, height: 45 }; },
-    };
-    const smallVisibleContext = new page.CanvasRenderingContext2D(smallVisibleCanvas);
-    const decoder = new page.VideoDecoder({
-      output(frame) { outputs.push(frame); },
-    });
-    for (let index = 0; index < 3; index += 1) {
-      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
-      decoder.output(frame);
-      smallVisibleContext.drawImage(frame, 0, 0);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    assert.equal(
-      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
-      false,
-      "a large backing store displayed below the minimum size is ignored",
-    );
-
-    const canvas = {
-      width: 640,
-      height: 360,
-      isConnected: true,
-      getBoundingClientRect() { return { width: 640, height: 360 }; },
-    };
-    const context = new page.CanvasRenderingContext2D(canvas);
-    context.drawImage({ width: 640, height: 360 }, 0, 0);
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    assert.equal(
-      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
-      false,
-      "ordinary canvas drawing is not sufficient evidence of WebCodecs playback",
-    );
-
-    for (let index = 0; index < 3; index += 1) {
-      const nonVideoFrame = { codedWidth: 640, codedHeight: 360, timestamp: index };
-      decoder.output(nonVideoFrame);
-      context.drawImage(nonVideoFrame, 0, 0);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    assert.equal(
-      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
-      false,
-      "frame-shaped objects that are not native VideoFrames are ignored",
-    );
-
-    const repeatedFrame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
-    decoder.output(repeatedFrame);
-    for (let index = 0; index < 3; index += 1) context.drawImage(repeatedFrame, 0, 0);
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    assert.equal(
-      reports.some((report) => report.videos.some((video) => video.webCodecsCanvas === true)),
-      false,
-      "drawing the same decoded frame repeatedly is not new playback activity",
-    );
-
-    await bridgeRequestSnapshot();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(
-      reports.at(-1).videos.some((video) => video.webCodecsCanvas === true),
-      false,
-      "an unrelated snapshot cannot publish a canvas before three distinct frames",
-    );
-
-    for (let index = 0; index < 3; index += 1) {
-      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
-      decoder.output(frame);
-      context.drawImage(frame, 0, 0);
-    }
-
-    const report = await waitForReport(reports, (next) =>
-      next.videos.some((video) => video.webCodecsCanvas === true)
-    );
-    const player = report.videos.find((video) => video.webCodecsCanvas === true);
-    assert.equal(outputs.length, 10, "the wrapped output callback forwards every decoder frame");
-    assert.equal(player.src, null);
-    assert.equal(player.blob, false);
-    assert.ok(Number.isSafeInteger(player.elementId));
-    assert.ok(Number.isSafeInteger(player.loadStartedAt));
-    assert.equal(player.height, 360);
-  });
-
-
-  test("preserves frozen VideoDecoder init dictionaries while wrapping output", () => {
-    const page = createPage();
-    const outputFrames = [];
-    class FakeVideoDecoder {
-      constructor(init) {
-        this.output = init.output;
-        this.error = init.error;
-      }
-    }
-    class FakeVideoFrame {
-      constructor({ codedWidth, codedHeight }) {
-        this.codedWidth = codedWidth;
-        this.codedHeight = codedHeight;
-      }
-      close() {}
-    }
-    page.VideoDecoder = FakeVideoDecoder;
-    page.VideoFrame = FakeVideoFrame;
-
-    assert.equal(installClosedShadowVideoSniffer(page), true);
-    connectClosedShadowReportBridge(page, []);
-
-    const init = Object.freeze({
-      output(frame) { outputFrames.push(frame); },
-      error() {},
-    });
-    const decoder = new page.VideoDecoder(init);
-    const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
-
-    assert.doesNotThrow(() => decoder.output(frame));
-    assert.deepEqual(outputFrames, [frame]);
-    assert.equal(typeof decoder.error, "function");
-  });
-
-  test("reads private-field VideoDecoder error getters with the original init receiver", () => {
-    const page = createPage();
-    const outputFrames = [];
-    const errorCallback = () => {};
-    class FakeVideoDecoder {
-      constructor(init) {
-        this.output = init.output;
-        this.error = init.error;
-      }
-    }
-    class PrivateInit {
-      #error;
-      constructor() {
-        this.output = (frame) => outputFrames.push(frame);
-        this.#error = errorCallback;
-      }
-      get error() { return this.#error; }
-    }
-    page.VideoDecoder = FakeVideoDecoder;
-    page.VideoFrame = class FakeVideoFrame {
-      constructor({ codedWidth, codedHeight }) {
-        this.codedWidth = codedWidth;
-        this.codedHeight = codedHeight;
-      }
-      close() {}
-    };
-
-    assert.equal(installClosedShadowVideoSniffer(page), true);
-    connectClosedShadowReportBridge(page, []);
-
-    const init = new PrivateInit();
-    const decoder = new page.VideoDecoder(init);
-    const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
-
-    assert.doesNotThrow(() => decoder.output(frame));
-    assert.deepEqual(outputFrames, [frame]);
-    assert.equal(decoder.error, errorCallback);
-  });
-
-  test("keeps a second WebCodecs canvas across snapshots until it reaches three distinct frames", async () => {
-    const page = createPage();
-    const reports = [];
-    class FakeVideoDecoder {
-      constructor(init) {
-        this.output = init.output;
-        this.error = init.error;
-      }
-    }
-    class FakeVideoFrame {
-      constructor({ codedWidth, codedHeight }) {
-        this.codedWidth = codedWidth;
-        this.codedHeight = codedHeight;
-      }
-      close() {}
-    }
-    class FakeCanvasRenderingContext2D {
-      constructor(canvas) {
-        this.canvas = canvas;
-      }
-      drawImage() {}
-    }
-    page.VideoDecoder = FakeVideoDecoder;
-    page.VideoFrame = FakeVideoFrame;
-    page.CanvasRenderingContext2D = FakeCanvasRenderingContext2D;
-
-    assert.equal(installClosedShadowVideoSniffer(page), true);
-    connectClosedShadowReportBridge(page, reports);
-
-    const primaryCanvas = {
-      width: 640,
-      height: 360,
-      isConnected: true,
-      getBoundingClientRect() { return { width: 640, height: 360 }; },
-    };
-    const secondaryCanvas = {
-      width: 640,
-      height: 360,
-      isConnected: true,
-      getBoundingClientRect() { return { width: 640, height: 360 }; },
-    };
-    const primaryContext = new page.CanvasRenderingContext2D(primaryCanvas);
-    const secondaryContext = new page.CanvasRenderingContext2D(secondaryCanvas);
-    const decoder = new page.VideoDecoder({ output() {}, error() {} });
-    const drawFrame = (context) => {
-      const frame = new page.VideoFrame({ codedWidth: 640, codedHeight: 360 });
-      decoder.output(frame);
-      context.drawImage(frame, 0, 0);
-    };
-
-    drawFrame(secondaryContext);
-    drawFrame(primaryContext);
-    drawFrame(primaryContext);
-    drawFrame(primaryContext);
-    await waitForReport(reports, (report) =>
-      report.videos.some((video) => video.webCodecsCanvas === true)
-    );
-
-    drawFrame(secondaryContext);
-    drawFrame(primaryContext);
-    // Force a snapshot while the secondary canvas is still below the report threshold.
-    const intermediateSnapshot = waitForReport(reports);
-    await bridgeRequestSnapshot();
-    await intermediateSnapshot;
-
-    drawFrame(secondaryContext);
-    drawFrame(primaryContext);
-    const report = await waitForReport(reports, (next) =>
-      next.videos.filter((video) => video.webCodecsCanvas === true).length === 2
-    );
-
-    assert.equal(
-      report.videos.filter((video) => video.webCodecsCanvas === true).length,
-      2,
-      "snapshots from the active canvas must not reset the second canvas draw count",
-    );
-  });
-
-  test("identifies MediaSource object URLs but leaves ordinary Blob URLs unclassified", async () => {
-    const page = createPage();
-    const reports = [];
     class FakeMediaSource {
       addSourceBuffer() {}
       endOfStream() {}
     }
-    class FakeURL extends URL {
-      static createObjectURL(value) {
-        return value instanceof FakeMediaSource
-          ? "blob:https://player.example/media-source"
-          : "blob:https://player.example/ordinary-blob";
+    class FakeVideoDecoder {
+      constructor(init) {
+        this.output = init.output;
+        this.error = init.error;
       }
+    }
+    class FakeVideoFrame {}
+    class FakeCanvasRenderingContext2D {
+      drawImage() {}
+    }
+    class FakeWebGLRenderingContext {
+      texImage2D() {}
+      texSubImage2D() {}
+    }
+    class FakeWebGL2RenderingContext extends FakeWebGLRenderingContext {}
+    class FakeURL extends URL {
+      static createObjectURL() { return "blob:https://player.example/media-source"; }
       static revokeObjectURL() {}
     }
+    page.MediaSource = FakeMediaSource;
+    page.VideoDecoder = FakeVideoDecoder;
+    page.VideoFrame = FakeVideoFrame;
+    page.CanvasRenderingContext2D = FakeCanvasRenderingContext2D;
+    page.WebGLRenderingContext = FakeWebGLRenderingContext;
+    page.WebGL2RenderingContext = FakeWebGL2RenderingContext;
     page.URL = FakeURL;
-    page.MediaSource = FakeMediaSource;
+
+    const originals = {
+      createObjectURL: page.URL.createObjectURL,
+      decoder: page.VideoDecoder,
+      drawImage: page.CanvasRenderingContext2D.prototype.drawImage,
+      texImage2D: page.WebGLRenderingContext.prototype.texImage2D,
+      texSubImage2D: page.WebGLRenderingContext.prototype.texSubImage2D,
+      texImage2DWebGL2: page.WebGL2RenderingContext.prototype.texImage2D,
+      texSubImage2DWebGL2: page.WebGL2RenderingContext.prototype.texSubImage2D,
+    };
 
     assert.equal(installClosedShadowVideoSniffer(page), true);
-    const mediaSourceUrl = page.URL.createObjectURL(new page.MediaSource());
-    const ordinaryBlobUrl = page.URL.createObjectURL({});
+
+    assert.strictEqual(page.URL.createObjectURL, originals.createObjectURL);
+    assert.strictEqual(page.VideoDecoder, originals.decoder);
+    assert.strictEqual(page.CanvasRenderingContext2D.prototype.drawImage, originals.drawImage);
+    assert.strictEqual(page.WebGLRenderingContext.prototype.texImage2D, originals.texImage2D);
+    assert.strictEqual(page.WebGLRenderingContext.prototype.texSubImage2D, originals.texSubImage2D);
+    assert.strictEqual(page.WebGL2RenderingContext.prototype.texImage2D, originals.texImage2DWebGL2);
+    assert.strictEqual(page.WebGL2RenderingContext.prototype.texSubImage2D, originals.texSubImage2DWebGL2);
+  });
+
+  test("does not inspect MediaStream tracks or MediaSource objects while reporting videos", async () => {
+    const page = createPage();
+    const reports = [];
+    let trackReads = 0;
+    let sourceBufferReads = 0;
+    const streamObject = {
+      getVideoTracks() {
+        trackReads += 1;
+        return [{ kind: "video" }];
+      },
+    };
+    const sourceObject = {
+      get addSourceBuffer() {
+        sourceBufferReads += 1;
+        return () => {};
+      },
+      endOfStream() {},
+    };
+
+    assert.equal(installClosedShadowVideoSniffer(page), true);
     connectClosedShadowReportBridge(page, reports);
 
     const root = new page.Element().attachShadow({ mode: "closed" });
-    const mediaSourceVideo = makeVideo(mediaSourceUrl);
-    const ordinaryBlobVideo = makeVideo(ordinaryBlobUrl);
-    root.videos.push(mediaSourceVideo, ordinaryBlobVideo);
-    root.dispatch("playing", mediaSourceVideo);
-    root.dispatch("playing", ordinaryBlobVideo);
+    const streamVideo = makeVideo("https://cdn.example.test/stream.mp4", { srcObject: streamObject });
+    const sourceVideo = makeVideo("https://cdn.example.test/source.mp4", { srcObject: sourceObject });
+    root.videos.push(streamVideo, sourceVideo);
+    root.dispatch("playing", streamVideo);
+    root.dispatch("playing", sourceVideo);
+
     const report = await waitForReport(reports, (next) => next.videos.length === 2);
-
-    const mediaSourceEntry = report.videos.find((video) => video.blobUrl === mediaSourceUrl);
-    const ordinaryBlobEntry = report.videos.find((video) => video.blobUrl === ordinaryBlobUrl);
-    assert.equal(mediaSourceEntry.mediaSource, true);
-    assert.equal(ordinaryBlobEntry.mediaSource, undefined);
-  });
-
-  test("reports and retires closed-root MediaSource srcObject players", async () => {
-    const page = createPage();
-    const reports = [];
-    class FakeMediaSource {
-      addSourceBuffer() {}
-      endOfStream() {}
-    }
-    page.MediaSource = FakeMediaSource;
-    assert.equal(installClosedShadowVideoSniffer(page), true);
-    connectClosedShadowReportBridge(page, reports);
-
-    const root = new page.Element().attachShadow({ mode: "closed" });
-    const video = makeVideo("", {
-      currentSrc: "",
-      src: "",
-      srcObject: new FakeMediaSource(),
-    });
-    root.videos.push(video);
-    root.dispatch("playing", video);
-    const report = await waitForReport(reports, (next) => next.videos.length === 1);
-
-    assert.equal(report.videos[0].mediaSource, true);
-    assert.equal(report.videos[0].src, null);
-    assert.equal(report.videos[0].blob, false);
-
-    video.paused = true;
-    root.dispatch("pause", video);
-    const retired = await waitForReport(reports, (next) =>
-      next.videos.length === 0 && next.lifecycle === "reset"
-    );
-    assert.deepEqual(retired.videos, []);
-    assert.equal(retired.lifecycleSource, undefined, "synthetic MSE identities never cross as URLs");
-  });
-
-  test("reports closed-root MediaStream videos without inventing a media URL", async () => {
-    const page = createPage();
-    const reports = [];
-    installClosedShadowVideoSniffer(page);
-    connectClosedShadowReportBridge(page, reports);
-    const root = new page.Element().attachShadow({ mode: "closed" });
-    const video = makeVideo("", {
-      currentSrc: "",
-      src: "",
-      srcObject: { getVideoTracks: () => [{ kind: "video" }] },
-    });
-    root.videos.push(video);
-
-    root.dispatch("playing", video);
-    const report = await waitForReport(reports, (next) => next.videos.length === 1);
-
-    assert.equal(report.videos[0].mediaStream, true);
-    assert.equal(report.videos[0].src, null);
-    assert.equal(report.videos[0].blob, false);
+    assert.equal(trackReads, 0);
+    assert.equal(sourceBufferReads, 0);
+    assert.deepEqual(report.videos.map((video) => video.src), [
+      "https://cdn.example.test/stream.mp4",
+      "https://cdn.example.test/source.mp4",
+    ]);
+    assert.ok(report.videos.every((video) =>
+      video.mediaStream === undefined && video.mediaSource === undefined
+    ));
   });
 
   test("media events publish updates and retire paused and ended videos", async () => {
@@ -2363,17 +2060,13 @@ describe("closed Shadow DOM report validation and merge", () => {
     assert.equal(merged[1].blobUrl, "blob:https://player.example/opaque");
   });
 
-  test("normalizes source-less WebCodecs canvas diagnostics with bounded element ids", () => {
+  test("rejects source-less synthetic media diagnostics", () => {
     const normalized = normalizeClosedShadowVideoReport([
-      { src: null, blob: false, webCodecsCanvas: true, elementId: 900_000_042, height: 360 },
-      { src: null, blob: false, webCodecsCanvas: true, elementId: 899_999_999 },
-      { src: null, blob: false, webCodecsCanvas: true },
+      { src: null, blob: false, webCodecsCanvas: true, elementId: 900_000_042 },
+      { src: null, blob: false, mediaSource: true, elementId: 900_000_043 },
+      { src: null, blob: false, mediaStream: true, elementId: 900_000_044 },
     ]);
-
-    assert.equal(normalized.length, 1);
-    assert.equal(normalized[0].webCodecsCanvas, true);
-    assert.equal(normalized[0].src, null);
-    assert.equal(normalized[0].height, 360);
+    assert.deepEqual(normalized, []);
   });
 
   test("closed-root lifecycle metadata accepts only known source identities", () => {
