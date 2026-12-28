@@ -535,7 +535,99 @@ describe("page response observation", () => {
     assert.equal(responseTextReads, 0, "media-segment XHR bodies must not be materialized for inspection");
   });
 
-  test("rate-limits ambiguous octet-stream body inspection", async () => {
+  test("skips extensionless media-segment paths before inspecting later manifests", async () => {
+    const cloneCounts = new Map();
+    const manifestUrl = "https://cdn.example.com/api/playback";
+    const page = createPage(async (url) => {
+      const body = url === manifestUrl
+        ? "#EXTM3U\n#EXT-X-TARGETDURATION:6\n"
+        : "opaque media segment bytes";
+      const response = new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCounts.set(url, (cloneCounts.get(url) || 0) + 1);
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    await page.fetch("https://cdn.example.com/hls/segments/000001");
+    await page.fetch("https://cdn.example.com/hls/chunk/000002");
+    await page.fetch(manifestUrl);
+    await flushTasks();
+
+    assert.equal(cloneCounts.get("https://cdn.example.com/hls/segments/000001") || 0, 0);
+    assert.equal(cloneCounts.get("https://cdn.example.com/hls/chunk/000002") || 0, 0);
+    assert.equal(cloneCounts.get(manifestUrl), 1);
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: manifestUrl, kind: "hls" }],
+    );
+  });
+
+  test("prioritizes explicit manifest MIME types over segment-like URL suffixes", async () => {
+    const url = "https://cdn.example.com/api/playlist/part-0001.m4s";
+    const page = createPage(async () => new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+      status: 200,
+      headers: { "content-type": "application/vnd.apple.mpegurl" },
+    }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    await page.fetch(url);
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url: candidateUrl, kind }) => ({ url: candidateUrl, kind })),
+      [{ url, kind: "hls" }],
+    );
+  });
+
+  test("prioritizes manifest-looking URLs over ambiguous binary sampling", async () => {
+    const paths = ["master", "playlist", "manifest", "chunklist"];
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    for (const path of paths) {
+      await page.fetch("https://cdn.example.com/api/" + path);
+    }
+    await flushTasks();
+
+    assert.equal(cloneCalls, paths.length, "manifest endpoints use the manifest inspection budget");
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      paths.map((path) => ({ url: "https://cdn.example.com/api/" + path, kind: "hls" })),
+    );
+  });
+
+  test("inspects queued ambiguous octet-stream responses in arrival order", async () => {
     let cloneCalls = 0;
     const page = createPage(async () => {
       const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
@@ -558,12 +650,16 @@ describe("page response observation", () => {
     for (let index = 0; index < 4; index += 1) {
       await page.fetch("https://player.example/api/opaque/" + index);
     }
+    await new Promise((resolve) => setTimeout(resolve, 900));
     await flushTasks();
 
-    assert.equal(cloneCalls, 1, "ambiguous binary responses share the one-read sampling budget");
+    assert.equal(cloneCalls, 4, "every queued response is inspected within the bounded queue");
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
-      [{ url: "https://player.example/api/opaque/0", kind: "hls" }],
+      [0, 1, 2, 3].map((index) => ({
+        url: "https://player.example/api/opaque/" + index,
+        kind: "hls",
+      })),
     );
   });
 
@@ -612,12 +708,16 @@ describe("page response observation", () => {
       xhr.open("GET", xhr.responseURL);
       xhr.send();
     }
+    await new Promise((resolve) => setTimeout(resolve, 900));
     await flushTasks();
 
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
-      [{ url: "https://cdn.example.com/xhr/master-0", kind: "hls" }],
-      "parsed JSON with an ambiguous binary MIME must share the binary sampling budget",
+      [0, 1, 2, 3].map((index) => ({
+        url: "https://cdn.example.com/xhr/master-" + index,
+        kind: "hls",
+      })),
+      "every queued JSON response with an ambiguous binary MIME must be inspected",
     );
   });
 
