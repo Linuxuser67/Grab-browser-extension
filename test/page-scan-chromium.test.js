@@ -134,7 +134,8 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   });
   const manifestPath = path.join(extensionDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.permissions = [...new Set([...manifest.permissions, "scripting", "http://example.com/*"])];
+  manifest.permissions = [...new Set([...manifest.permissions, "scripting"])];
+  manifest.host_permissions = [...new Set([...manifest.host_permissions, "http://example.com/*"])];
   manifest.optional_permissions = manifest.optional_permissions.filter((name) => name !== "scripting");
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 
@@ -213,7 +214,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "--disable-extensions-except=" + extensionDir,
     "--load-extension=" + extensionDir,
     "about:blank",
-  ], { stdio: "ignore" });
+  ], { stdio: ["pipe", "pipe", "ignore"] });
 
   browserCdp = openCdpPipe(browser);
 
