@@ -97,7 +97,7 @@ async function waitForCandidates(candidates, expectedCount, timeoutMs = 3000) {
   await flushTasks();
 }
 
-describe("opaque manifest body signatures", () => {
+describe("opaque adaptive manifest discovery", () => {
   test("matches the shared extension/Grab URL candidate fixture", () => {
     for (const entry of URL_CASES.cases) {
       const candidate = normalizeHttpUrl(entry.url, {
@@ -160,6 +160,7 @@ describe("opaque manifest body signatures", () => {
       }
       loadSource(url) {
         this.source = url;
+        this.emit("manifestLoading", { url });
         return "load-source-result";
       }
       emit(eventName, data) {
