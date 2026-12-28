@@ -160,6 +160,25 @@ describe("opaque manifest body signatures", () => {
 });
 
 describe("page response observation", () => {
+  function activateVideo(page) {
+    const listeners = new Map();
+    page.document = {
+      addEventListener(type, listener) {
+        const entries = listeners.get(type) || [];
+        entries.push(listener);
+        listeners.set(type, entries);
+      },
+      removeEventListener(type, listener) {
+        listeners.set(type, (listeners.get(type) || []).filter((entry) => entry !== listener));
+      },
+    };
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    for (const listener of listeners.get("loadstart") || []) {
+      listener({ target: { tagName: "VIDEO" } });
+    }
+  }
+
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
       status: 200,
@@ -445,6 +464,161 @@ describe("page response observation", () => {
     await flushTasks();
 
     assert.deepEqual(candidates, []);
+  });
+
+  test("skips fetch and XHR bodies for known media-segment URLs", async () => {
+    const segmentUrls = [
+      "https://cdn.example.com/video/segment-001.ts",
+      "https://cdn.example.com/video/segment-002.m4s",
+      "https://cdn.example.com/video/segment-003.mp4",
+    ];
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response("segment bytes", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    for (const url of segmentUrls) await page.fetch(url);
+    await flushTasks();
+
+    assert.equal(cloneCalls, 0, "media-segment fetch responses must not be cloned for inspection");
+    assert.deepEqual(candidates, []);
+
+    let responseTextReads = 0;
+    class SegmentXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://cdn.example.com/video/segment-004.m4s";
+        Object.defineProperty(this, "responseText", {
+          get() {
+            responseTextReads += 1;
+            return "segment bytes";
+          },
+        });
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: 13 });
+        }
+      }
+    }
+    page.XMLHttpRequest = SegmentXhr;
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "https://cdn.example.com/video/segment-004.m4s");
+    xhr.send();
+    await flushTasks();
+
+    assert.equal(responseTextReads, 0, "media-segment XHR bodies must not be materialized for inspection");
+  });
+
+  test("rate-limits ambiguous octet-stream body inspection", async () => {
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    for (let index = 0; index < 4; index += 1) {
+      await page.fetch("https://player.example/api/opaque/" + index);
+    }
+    await flushTasks();
+
+    assert.equal(cloneCalls, 1, "ambiguous binary responses share the one-read sampling budget");
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: "https://player.example/api/opaque/0", kind: "hls" }],
+    );
+  });
+
+
+  test("rate-limits ambiguous XHR JSON response inspection", async () => {
+    class JsonXhr {
+      constructor(index) {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "json";
+        this.responseURL = "https://player.example/api/opaque/" + index;
+        this.response = {
+          playback: {
+            hls_url: "https://cdn.example.com/xhr/master-" + index,
+          },
+        };
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
+      }
+      get responseText() {
+        throw new Error("responseText must not be read for responseType json");
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: 128 });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = JsonXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    for (let index = 0; index < 4; index += 1) {
+      const xhr = new page.XMLHttpRequest(index);
+      xhr.open("GET", xhr.responseURL);
+      xhr.send();
+    }
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: "https://cdn.example.com/xhr/master-0", kind: "hls" }],
+      "parsed JSON with an ambiguous binary MIME must share the binary sampling budget",
+    );
   });
 
   test("accepts body-verified HLS and DASH manifest suffixes without webRequest access", async () => {
