@@ -140,15 +140,9 @@
     const type = normalizedContentType(value);
     return type === "application/json" ||
       type === "text/json" ||
-      /^(?:application|text)\/[a-z0-9!#  function jsonContentType(value) {
-    const type = normalizedContentType(value);
-    return type === "application/json" ||
-      type === "text/json" ||
       /^(?:application|text)\/[a-z0-9!#$&^_.+-]+\+json$/.test(type);
   }
-^_.+-]+\+json$/.test(type);
-  }
- 
+
   function isPlaybackJsonEndpoint(value, target) {
     try {
       const pathname = new nativeUrl(
