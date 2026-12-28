@@ -89,6 +89,17 @@
   ]);
   const MEDIA_SEGMENT_ID = /^(?:\d{1,20}|[a-f0-9]{16,64}|[a-z0-9_-]{1,96}[-_]\d{1,20}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
   const NAMED_MEDIA_SEGMENT = /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)[._-]?(?:\d{1,20}|[a-f0-9]{16,64})$/i;
+  // Page-derived discovery is deliberately URL-only: no recording, response-body export or
+  // player-buffer capture. It recovers HLS/DASH URLs that the page has already exposed.
+  const PAGE_MANIFEST_URL_REFERENCE = /(?:https?:\/\/|\/\/|\/|\.\.\/|\.\/)?[^\s"'<>\\]+?\.(?:m3u8?|mpd)(?=$|[\s"'<>\\?#&])(?:\?[^\s"'<>\\]*)?/gi;
+  const PAGE_DISCOVERY_HINT = /(?:m3u8?|mpd|hls|playlist|manifest)/i;
+  const MAX_PAGE_DISCOVERY_CANDIDATES = 64;
+  const MAX_RESOURCE_TIMING_ENTRIES = 512;
+  const MAX_INLINE_SCRIPT_CHARS = 512 * 1024;
+  const MAX_INLINE_SCRIPT_TOTAL_CHARS = 2 * 1024 * 1024;
+  const MAX_INLINE_SCRIPT_CANDIDATES = 64;
+  const MAX_PAGE_STRING_SCAN_CHARS = 512 * 1024;
+  const MAX_PAGE_DISCOVERY_HOOK_SCANS = 128;
 
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -480,6 +491,18 @@
     const activeReaders = new Set();
     const pending = [];
     const seen = new Map();
+    let pageDiscoveryCandidateCount = 0;
+    let pageDiscoveryHookScans = 0;
+    const pageDiscoveryHooks = [];
+    const scannedInlineScripts = new WeakMap();
+    let inlineScriptScannedCharacters = 0;
+    let inlineScriptCandidateCount = 0;
+    let inlineScriptObserver = null;
+    let inlineScriptDocument = null;
+    let inlineScriptReadyListener = null;
+    let resourceTimingNavigation = null;
+    let resourceTimingPageUrl = pageUrlWithoutHash();
+    let resourceTimingStartTime = 0;
 
     function noteVideoActivity(event) {
       try {
@@ -596,6 +619,325 @@
     function postManifestCandidate(rawUrl, kind, baseUrl) {
       const normalized = normalizeManifestUrl(rawUrl, baseUrl, kind);
       if (normalized) postCandidate(normalized.url, normalized.kind, true);
+    }
+
+    function pageUrlWithoutHash() {
+      try {
+        return nativeString(target.location && target.location.href || "").split("#", 1)[0];
+      } catch {
+        return "";
+      }
+    }
+
+    function postPageManifestCandidate(rawUrl, baseUrl) {
+      if (pageDiscoveryCandidateCount >= MAX_PAGE_DISCOVERY_CANDIDATES) return false;
+      const normalized = normalizeManifestUrl(rawUrl, baseUrl || pageUrlWithoutHash());
+      if (!normalized) return false;
+      const key = normalized.kind + "\u0000" + normalized.url;
+      if (seen.has(key)) return false;
+      postCandidate(normalized.url, normalized.kind, true);
+      pageDiscoveryCandidateCount += 1;
+      return true;
+    }
+
+    // Scan only strings that already contain a manifest hint. Candidates still
+    // pass the same HTTP(S), credential, URL-length and protocol validation.
+    function scanTextForManifestUrls(value, baseUrl) {
+      if (
+        !active ||
+        typeof value !== "string" ||
+        value.length === 0 ||
+        value.length > MAX_PAGE_STRING_SCAN_CHARS ||
+        !PAGE_DISCOVERY_HINT.test(value)
+      ) return 0;
+
+      const text = value.replace(/\\\//g, "/");
+      PAGE_MANIFEST_URL_REFERENCE.lastIndex = 0;
+      let matches = 0;
+      let match;
+      while (
+        matches < MAX_PAGE_DISCOVERY_CANDIDATES &&
+        (match = PAGE_MANIFEST_URL_REFERENCE.exec(text)) !== null
+      ) {
+        const candidate = match[0].replace(/[),;}\]]+$/, "");
+        if (postPageManifestCandidate(candidate, baseUrl)) matches += 1;
+      }
+      return matches;
+    }
+
+    function pagePerformanceNow() {
+      try {
+        const performance = target.performance;
+        const now = performance && performance.now;
+        if (typeof now === "function") {
+          const value = nativeReflectApply(now, performance, []);
+          return nativeNumberIsFinite(value) && value >= 0 ? value : null;
+        }
+      } catch {
+        // Resource Timing is optional in hardened or test page contexts.
+      }
+      return null;
+    }
+
+    function onResourceTimingNavigate(event) {
+      try {
+        if (event && event.hashChange === true) return;
+        resourceTimingPageUrl = pageUrlWithoutHash();
+        const eventTime = event && event.timeStamp;
+        const now = nativeNumberIsFinite(eventTime) && eventTime >= 0
+          ? eventTime
+          : pagePerformanceNow();
+        if (now !== null) resourceTimingStartTime = now;
+      } catch {
+        // Same-document navigation tracking must never affect playback.
+      }
+    }
+
+    function installResourceTimingListener() {
+      if (resourceTimingNavigation) return;
+      try {
+        const navigation = target.navigation;
+        if (!navigation || typeof navigation.addEventListener !== "function") return;
+        navigation.addEventListener("navigate", onResourceTimingNavigate);
+        resourceTimingNavigation = navigation;
+      } catch {
+        // Browsers without the Navigation API still get the initial timing scan.
+      }
+    }
+
+    function removeResourceTimingListener() {
+      if (!resourceTimingNavigation) return;
+      try {
+        resourceTimingNavigation.removeEventListener("navigate", onResourceTimingNavigate);
+      } catch {
+        // The listener is supplemental; cleanup is best effort.
+      }
+      resourceTimingNavigation = null;
+    }
+
+    function reportResourceTimingManifestUrls() {
+      if (!active) return;
+      const currentPageUrl = pageUrlWithoutHash();
+      if (currentPageUrl && currentPageUrl !== resourceTimingPageUrl) {
+        resourceTimingPageUrl = currentPageUrl;
+        const now = pagePerformanceNow();
+        if (now !== null) resourceTimingStartTime = now;
+      }
+
+      try {
+        const performance = target.performance;
+        const getEntriesByType = performance && performance.getEntriesByType;
+        if (typeof getEntriesByType !== "function") return;
+        const entries = nativeReflectApply(getEntriesByType, performance, ["resource"]);
+        if (!entries || !nativeNumberIsFinite(entries.length)) return;
+        const limit = nativeMathMin(entries.length, MAX_RESOURCE_TIMING_ENTRIES);
+        let emitted = 0;
+        for (let index = 0; index < limit; index += 1) {
+          const entry = entries[index];
+          if (!entry || typeof entry.name !== "string") continue;
+          if (
+            nativeNumberIsFinite(entry.startTime) &&
+            entry.startTime < resourceTimingStartTime
+          ) continue;
+          if (postPageManifestCandidate(entry.name, currentPageUrl)) emitted += 1;
+          if (emitted >= MAX_PAGE_DISCOVERY_CANDIDATES) break;
+        }
+      } catch {
+        // Resource Timing is an optional backfill, never a playback dependency.
+      }
+    }
+
+    function scanInlineScript(script) {
+      if (
+        !active ||
+        inlineScriptCandidateCount >= MAX_INLINE_SCRIPT_CANDIDATES ||
+        !script
+      ) return;
+      try {
+        const tagName = nativeString(script.tagName || script.nodeName || "").toUpperCase();
+        if (tagName !== "SCRIPT") return;
+        const source = typeof script.getAttribute === "function"
+          ? script.getAttribute("src")
+          : script.src;
+        if (source) return;
+        const text = typeof script.textContent === "string" ? script.textContent : "";
+        if (!text || scannedInlineScripts.get(script) === text) return;
+        if (
+          text.length > MAX_INLINE_SCRIPT_CHARS ||
+          inlineScriptScannedCharacters + text.length > MAX_INLINE_SCRIPT_TOTAL_CHARS
+        ) return;
+        scannedInlineScripts.set(script, text);
+        inlineScriptScannedCharacters += text.length;
+        inlineScriptCandidateCount += scanTextForManifestUrls(
+          text,
+          pageUrlWithoutHash(),
+        );
+      } catch {
+        // Inline script nodes are page-owned and optional.
+      }
+    }
+
+    function scanInlineScriptTree(root) {
+      if (!active || !root) return;
+      scanInlineScript(root);
+      try {
+        const scripts = typeof root.querySelectorAll === "function"
+          ? root.querySelectorAll("script:not([src])")
+          : [];
+        if (!scripts || !nativeNumberIsFinite(scripts.length)) return;
+        const limit = nativeMathMin(
+          scripts.length,
+          MAX_INLINE_SCRIPT_CANDIDATES - inlineScriptCandidateCount,
+        );
+        for (let index = 0; index < limit; index += 1) {
+          scanInlineScript(scripts[index]);
+        }
+      } catch {
+        // A page may replace DOM query methods; response sniffing remains active.
+      }
+    }
+
+    function startInlineScriptObserver() {
+      if (!active) return;
+      const document = target.document;
+      if (!document) return;
+      inlineScriptDocument = document;
+      scanInlineScriptTree(document);
+
+      if (inlineScriptObserver) return;
+      const Observer = target.MutationObserver;
+      const root = document.documentElement;
+      if (typeof Observer === "function" && root) {
+        try {
+          const observer = new Observer((records) => {
+            if (!active || !records) return;
+            for (const record of records) {
+              if (record.type === "characterData") {
+                scanInlineScript(record.target && (
+                  record.target.parentElement || record.target.parentNode
+                ));
+              }
+              for (const node of record.addedNodes || []) {
+                scanInlineScriptTree(node);
+              }
+            }
+          });
+          observer.observe(root, { childList: true, characterData: true, subtree: true });
+          inlineScriptObserver = observer;
+        } catch {
+          inlineScriptObserver = null;
+        }
+      }
+
+      if (!root && typeof document.addEventListener === "function" &&
+          !inlineScriptReadyListener) {
+        inlineScriptReadyListener = () => {
+          inlineScriptReadyListener = null;
+          startInlineScriptObserver();
+        };
+        try {
+          document.addEventListener("DOMContentLoaded", inlineScriptReadyListener, { once: true });
+        } catch {
+          inlineScriptReadyListener = null;
+        }
+      }
+    }
+
+    function stopInlineScriptObserver() {
+      if (inlineScriptObserver) {
+        try { inlineScriptObserver.disconnect(); } catch {}
+      }
+      inlineScriptObserver = null;
+      if (inlineScriptReadyListener && inlineScriptDocument) {
+        try {
+          inlineScriptDocument.removeEventListener("DOMContentLoaded", inlineScriptReadyListener);
+        } catch {}
+      }
+      inlineScriptReadyListener = null;
+      inlineScriptDocument = null;
+    }
+
+    function installPageFunctionHook(owner, name, afterCall) {
+      if (!owner || typeof afterCall !== "function") return;
+      try {
+        const descriptor = nativeObjectGetOwnPropertyDescriptor(owner, name);
+        if (!descriptor || typeof descriptor.value !== "function") return;
+        const original = descriptor.value;
+        const wrapper = new nativeProxy(original, {
+          apply(fn, receiver, args) {
+            const result = nativeReflectApply(fn, receiver, args);
+            try {
+              if (active) afterCall(result, args);
+            } catch {
+              // Detection hooks are observational and may not change page behavior.
+            }
+            return result;
+          },
+        });
+        nativeObjectDefineProperty(owner, name, { ...descriptor, value: wrapper });
+        const installed = nativeObjectGetOwnPropertyDescriptor(owner, name);
+        if (installed && installed.value === wrapper) {
+          pageDiscoveryHooks.push({ owner, name, descriptor, wrapper });
+        }
+      } catch {
+        // Non-writable or hardened page APIs simply use the existing sniff paths.
+      }
+    }
+
+    function scanDecodedPageString(value) {
+      if (
+        !active ||
+        typeof value !== "string" ||
+        value.length === 0 ||
+        value.length > MAX_PAGE_STRING_SCAN_CHARS ||
+        !PAGE_DISCOVERY_HINT.test(value) ||
+        pageDiscoveryHookScans >= MAX_PAGE_DISCOVERY_HOOK_SCANS
+      ) return;
+      pageDiscoveryHookScans += 1;
+      scanTextForManifestUrls(value, pageUrlWithoutHash());
+    }
+
+    function installPageDiscoveryHooks() {
+      if (pageDiscoveryHooks.length > 0) return;
+      const pageJson = target.JSON;
+      installPageFunctionHook(pageJson, "parse", (value, args) => {
+        const source = args && args[0];
+        if (
+          typeof source !== "string" ||
+          source.length > MAX_JSON_BYTES ||
+          !PAGE_DISCOVERY_HINT.test(source) ||
+          pageDiscoveryHookScans >= MAX_PAGE_DISCOVERY_HOOK_SCANS
+        ) return;
+        pageDiscoveryHookScans += 1;
+        scanTextForManifestUrls(source, pageUrlWithoutHash());
+        inspectJson(pageUrlWithoutHash(), value);
+      });
+      installPageFunctionHook(target, "atob", (value) => scanDecodedPageString(value));
+      const decoder = target.TextDecoder;
+      if (decoder && decoder.prototype) {
+        installPageFunctionHook(decoder.prototype, "decode", (value) => scanDecodedPageString(value));
+      }
+      const pageString = target.String;
+      if (pageString) {
+        installPageFunctionHook(pageString, "fromCharCode", (value) => scanDecodedPageString(value));
+      }
+      const pageArray = target.Array;
+      if (pageArray && pageArray.prototype) {
+        installPageFunctionHook(pageArray.prototype, "join", (value) => scanDecodedPageString(value));
+      }
+    }
+
+    function restorePageDiscoveryHooks() {
+      for (const patch of pageDiscoveryHooks.splice(0).reverse()) {
+        try {
+          const current = nativeObjectGetOwnPropertyDescriptor(patch.owner, patch.name);
+          if (current && current.value === patch.wrapper) {
+            nativeObjectDefineProperty(patch.owner, patch.name, patch.descriptor);
+          }
+        } catch {
+          // Never overwrite a page-owned replacement during cleanup.
+        }
+      }
     }
 
 
@@ -867,6 +1209,9 @@
       if (type === "disable") {
         active = false;
         clearBinaryInspectionQueue();
+        stopInlineScriptObserver();
+        removeResourceTimingListener();
+        restorePageDiscoveryHooks();
         removeHlsScriptLoadListener();
         if (restoreHlsJsHook) restoreHlsJsHook();
         removeVideoActivityListeners();
@@ -887,6 +1232,10 @@
       installHlsJsHook();
       installHlsScriptLoadListener();
       snifferChannel.onVideoActivity = () => {
+      installPageDiscoveryHooks();
+      installResourceTimingListener();
+      startInlineScriptObserver();
+      reportResourceTimingManifestUrls();
         if (active) lastVideoActivityAt = Date.now();
       };
       installVideoActivityListeners();
@@ -1477,6 +1826,10 @@
     // Bridge discovery is port-driven now (see snifferChannel.onPortReady);
     // candidates queued before the port connects flush on arrival.
     return true;
+    installPageDiscoveryHooks();
+    installResourceTimingListener();
+    startInlineScriptObserver();
+    reportResourceTimingManifestUrls();
   }
 
   const CLOSED_SHADOW_INSTALL_FLAG = "__grabClosedShadowVideoSnifferV1";
