@@ -146,6 +146,59 @@ describe("bounded JSON playback manifest discovery", () => {
     assert.deepEqual(candidates, []);
   });
 
+  test("does not parse a valid JSON prefix when the response body times out", async () => {
+    const body = JSON.stringify({
+      hls_url: "https://cdn.example.com/live/master.m3u8",
+    });
+    let delivered = false;
+    let finishPendingRead = null;
+    let cancelled = false;
+    const response = {
+      status: 200,
+      type: "basic",
+      bodyUsed: false,
+      url: "https://player.example/api/playback/session",
+      headers: new Headers({ "content-type": "application/json" }),
+      clone() {
+        return {
+          body: {
+            getReader() {
+              return {
+                read() {
+                  if (!delivered) {
+                    delivered = true;
+                    return Promise.resolve({
+                      done: false,
+                      value: new TextEncoder().encode(body),
+                    });
+                  }
+                  return new Promise((resolve) => {
+                    finishPendingRead = resolve;
+                  });
+                },
+                cancel() {
+                  cancelled = true;
+                  finishPendingRead?.({ done: true });
+                  return Promise.resolve();
+                },
+              };
+            },
+          },
+        };
+      },
+    };
+    const page = createPage(async () => response);
+    const candidates = listenForCandidates(page);
+
+    installSniffer(page);
+    await page.fetch(response.url);
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    await flushTasks();
+
+    assert.equal(cancelled, true, "the stalled reader is cancelled");
+    assert.deepEqual(candidates, [], "a timeout must not make a JSON prefix look complete");
+  });
+
   test("bounds XHR JSON traversal on a playback endpoint before video start", async () => {
     const response = {};
     for (let index = 0; index < 2200; index += 1) response["field" + index] = "ordinary value";
