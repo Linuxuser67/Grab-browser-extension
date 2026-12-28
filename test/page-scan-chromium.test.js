@@ -224,13 +224,16 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   browserCdp = openCdpPipe(browser);
 
   const created = await browserCdp.send("Target.createTarget", { url: pageUrl });
-  const pageTarget = await waitFor(
+  const pageTargets = await waitFor(
     () => browserCdp.send("Target.getTargets"),
-    (targets) => targets.targetInfos.find((target) =>
+    (targets) => targets.targetInfos.some((target) =>
       target.targetId === created.targetId && target.type === "page"
     ),
     10_000,
     "test page target",
+  );
+  const pageTarget = pageTargets.targetInfos.find((target) =>
+    target.targetId === created.targetId && target.type === "page"
   );
   pageSessionId = (await browserCdp.send("Target.attachToTarget", {
     targetId: pageTarget.targetId,
@@ -251,15 +254,20 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "Resource Timing entry",
   );
 
-  const workerTarget = await waitFor(
+  const workerTargets = await waitFor(
     () => browserCdp.send("Target.getTargets"),
-    (targets) => targets.targetInfos.find((target) =>
+    (targets) => targets.targetInfos.some((target) =>
       target.type === "service_worker" &&
       target.url.startsWith("chrome-extension://") &&
       target.url.endsWith("/background.js")
     ),
     15_000,
     "Grab service worker",
+  );
+  const workerTarget = workerTargets.targetInfos.find((target) =>
+    target.type === "service_worker" &&
+    target.url.startsWith("chrome-extension://") &&
+    target.url.endsWith("/background.js")
   );
   workerSessionId = (await browserCdp.send("Target.attachToTarget", {
     targetId: workerTarget.targetId,
