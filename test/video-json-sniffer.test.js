@@ -221,6 +221,28 @@ describe("bounded JSON playback manifest discovery", () => {
     assert.deepEqual(candidates, []);
   });
 
+  test("does not promote media segments, captions, images or fonts with manifest hints", async () => {
+    const body = JSON.stringify({
+      playback: {
+        hls_url: "https://cdn.example.com/video/segment.mp4",
+        dash_manifest_url: "https://cdn.example.com/video/poster.jpg?format=mpd",
+        hls: { url: "https://cdn.example.com/captions/track.vtt" },
+        dash: { url: "https://cdn.example.com/fonts/subtitle.woff2?type=mpd" },
+      },
+    });
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const candidates = listenForCandidates(page);
+
+    installSniffer(page);
+    await page.fetch("https://player.example/api/playback/session");
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
+  });
+
   test("bounds XHR JSON traversal on a playback endpoint before video start", async () => {
     const response = {};
     for (let index = 0; index < 2200; index += 1) response["field" + index] = "ordinary value";
