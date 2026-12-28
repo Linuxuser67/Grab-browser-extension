@@ -63,6 +63,13 @@
     "application/dash+xml",
     "video/vnd.mpeg.dash.mpd",
   ]);
+  const TEXT_MANIFEST_CONTENT_TYPES = new Set([
+    "text/html",
+    "text/javascript",
+    "application/javascript",
+    "application/x-javascript",
+  ]);
+  const MAX_CONCURRENT_TEXT_BODY_READS = 2;
   const MEDIA_SEGMENT_DIRECTORY_NAMES = new Set([
     "segment", "segments", "chunk", "chunks",
     "fragment", "fragments", "part", "parts", "init", "initialization",
@@ -114,6 +121,7 @@
 
   function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
+    if (TEXT_MANIFEST_CONTENT_TYPES.has(normalizedContentType(contentType))) return "text-manifest";
     if (!genericContentType(contentType)) return null;
     try {
       const pathname = new nativeUrl(
@@ -182,6 +190,7 @@
     let bridgeReady = false;
     let snifferPort = null;
     let activeManifestBodyReads = 0;
+    let activeTextBodyReads = 0;
     let activeBinaryBodyReads = 0;
     let lastBinaryReadAt = 0;
     let lastVideoActivityAt = 0;
@@ -378,6 +387,14 @@
       if (kind) postCandidate(url, kind, true);
     }
 
+    // HTML/JavaScript responses are accepted only when the signature is the
+    // document prefix. Searching their body would mistake literals/comments
+    // that mention a manifest for an actual manifest response.
+    function inspectManifestPrefix(url, value) {
+      const kind = detectManifestKind(value);
+      if (kind) postCandidate(url, kind, true);
+    }
+
     function mayContainManifestPrefix(bytes) {
       let offset = 0;
       if (
@@ -409,7 +426,7 @@
       return false;
     }
 
-    async function readPrefix(response, limit = MAX_PREFIX_BYTES) {
+    async function readPrefix(response, limit = MAX_PREFIX_BYTES, singleChunk = false) {
       let reader;
       let timeout;
       try {
@@ -443,7 +460,7 @@
           const count = nativeMathMin(result.value.byteLength, limit - length);
           prefix.set(result.value.subarray(0, count), length);
           length += count;
-          if (count === 0) break;
+          if (count === 0 || singleChunk) break;
         }
 
         return nativeReflectApply(
@@ -518,6 +535,17 @@
               contentType, url, hasRecentVideoActivity(), target,
             );
             if (!inspectionClass) return;
+            if (inspectionClass === "text-manifest") {
+              if (activeTextBodyReads >= MAX_CONCURRENT_TEXT_BODY_READS) return;
+              activeTextBodyReads += 1;
+              readPrefix(response, MAX_PREFIX_BYTES, true)
+                .then((text) => inspectManifestPrefix(url, text))
+                .catch(() => {})
+                .finally(() => {
+                  activeTextBodyReads = Math.max(0, activeTextBodyReads - 1);
+                });
+              return;
+            }
             const isBinaryResponse = inspectionClass === "binary";
             if (isBinaryResponse) {
               if (!reserveBinaryRead()) return;
@@ -598,6 +626,7 @@
                   contentType, url, hasRecentVideoActivity(), target,
                 );
                 if (!inspectionClass) return;
+                const isTextManifestResponse = inspectionClass === "text-manifest";
                 const isBinaryResponse = inspectionClass === "binary";
                 if (isBinaryResponse && !reserveBinaryRead()) return;
                 try {
@@ -615,7 +644,7 @@
                       0,
                       nativeMathMin(byteLength, MAX_PREFIX_BYTES),
                     );
-                    if (!mayContainManifestPrefix(prefixBytes)) return;
+                    if (!isTextManifestResponse && !mayContainManifestPrefix(prefixBytes)) return;
                     responseText = nativeReflectApply(
                       nativeTextDecode,
                       new nativeTextDecoder(),
@@ -626,7 +655,8 @@
                     if (typeof responseText !== "string") return;
                     responseText = responseText.slice(0, MAX_PREFIX_BYTES);
                   }
-                  inspectText(url, responseText);
+                  if (isTextManifestResponse) inspectManifestPrefix(url, responseText);
+                  else inspectText(url, responseText);
                 } finally {
                   if (isBinaryResponse) releaseBinaryRead();
                 }
