@@ -129,14 +129,13 @@
       contentType === "application/javascript" ||
       contentType === "application/x-javascript" ||
       contentType === "application/ecmascript" ||
-      contentType.endsWith("+xml") ||
-      contentType === "image/svg+xml" ||
+      (contentType.startsWith("application/") && contentType.endsWith("+xml")) ||
       DISGUISE_CONTENT_TYPES.has(contentType);
   }
 
   function isBinaryContentType(value) {
     const contentType = normalizedContentType(value);
-    if (contentType === "image/svg+xml" || genericContentType(contentType) ||
+    if (genericContentType(contentType) ||
         jsonContentType(contentType) || streamingManifestContentType(contentType)) return false;
     return contentType.startsWith("image/") ||
       contentType.startsWith("audio/") ||
@@ -586,7 +585,8 @@
     }
 
     function hasRecentVideoActivity() {
-      return Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
+      return lastVideoActivityAt > 0 &&
+        Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
     }
 
     function findManifestKindInText(value) {

@@ -1706,7 +1706,6 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     "text/vtt",
     "application/xhtml+xml",
     "application/ecmascript",
-    "image/svg+xml",
     "foo/bar",
   ]) {
     test("finds a body-verified HLS manifest served as " + contentType, async () => {
@@ -1786,11 +1785,29 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     await page.fetch("https://player.example/api/opaque-image.jpg");
     await flushTasks();
     assert.deepEqual(found, ["https://player.example/api/opaque-image.jpg"]);
+
+    const svgPage = createPage(async () => new Response(HLS, {
+      status: 200,
+      headers: { "content-type": "image/svg+xml" },
+    }));
+    svgPage.document = page.document;
+    const svgFound = [];
+    svgPage.addEventListener("message", (event) => {
+      if (event.source === svgPage && event.data?.type === "candidate") svgFound.push(event.data.url);
+    });
+    installPageSniffer(svgPage);
+    svgPage.postMessage({ channel: CHANNEL, type: "ready" });
+    for (const listener of documentListeners.get("loadstart") || []) {
+      listener({ target: { tagName: "VIDEO" } });
+    }
+    await svgPage.fetch("https://player.example/api/opaque-svg");
+    await flushTasks();
+    assert.deepEqual(svgFound, ["https://player.example/api/opaque-svg"]);
   });
 
-  test("does not inspect image MIME responses as manifests", async () => {
+  test("does not inspect image MIME responses as manifests without video activity", async () => {
     const dash = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
-    for (const contentType of ["image/jpeg", "image/png"]) {
+    for (const contentType of ["image/jpeg", "image/png", "image/svg+xml"]) {
       assert.deepEqual(await candidatesFor(HLS, contentType), []);
       assert.deepEqual(await candidatesFor(dash, contentType), []);
     }
@@ -2032,7 +2049,7 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
 
-    for (const contentType of ["image/jpeg", "image/png"]) {
+    for (const contentType of ["image/jpeg", "image/png", "image/svg+xml"]) {
       const xhr = new page.XMLHttpRequest(
         "https://player.example/api/image/" + contentType.slice(6),
         contentType,
