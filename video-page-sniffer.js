@@ -1223,11 +1223,11 @@
       active = true;
       installHlsJsHook();
       installHlsScriptLoadListener();
-      snifferChannel.onVideoActivity = () => {
       installPageDiscoveryHooks();
       installResourceTimingListener();
       startInlineScriptObserver();
       reportResourceTimingManifestUrls();
+      snifferChannel.onVideoActivity = () => {
         if (active) lastVideoActivityAt = Date.now();
       };
       installVideoActivityListeners();
@@ -1815,13 +1815,16 @@
       }
     }
 
-    // Bridge discovery is port-driven now (see snifferChannel.onPortReady);
-    // candidates queued before the port connects flush on arrival.
-    return true;
+    // Install the optional page-derived discovery paths only after the
+    // response hooks are ready. They emit through the same bounded bridge.
     installPageDiscoveryHooks();
     installResourceTimingListener();
     startInlineScriptObserver();
     reportResourceTimingManifestUrls();
+
+    // Bridge discovery is port-driven now (see snifferChannel.onPortReady);
+    // candidates queued before the port connects flush on arrival.
+    return true;
   }
 
   const CLOSED_SHADOW_INSTALL_FLAG = "__grabClosedShadowVideoSnifferV1";
