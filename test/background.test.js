@@ -794,6 +794,40 @@ describe("size-wait interception", () => {
     assert.equal(cancelled(45), false, "the browser keeps the download");
   });
 
+  test("interceptDownload refuses a private download item on its own", async () => {
+    // Both event callers already filter private downloads, so this pins the
+    // function's own guard: a private item passed directly must never be
+    // POSTed, cancelled, or removed from the browser.
+    const originalFetch = globalThis.fetch;
+    const fetchCalls = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      fetchCalls.push({ url, opts });
+      return { status: 200, ok: true, json: async () => ({}) };
+    };
+    try {
+      const item = {
+        ...bigItem(96),
+        fileSize: 200 * MiB,
+        filename: "/downloads/big.iso",
+        incognito: true,
+        cookieStoreId: "firefox-private",
+        referer: "https://example.com/private-page",
+      };
+      chrome._downloads.set(96, { ...item, state: "in_progress" });
+
+      await bg.interceptDownload(item);
+
+      assert.equal(
+        fetchCalls.length,
+        0,
+        "a private download item must not reach Grab at all",
+      );
+      assert.equal(cancelled(96), false, "the browser keeps the private download");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("an outcome-unknown attempt marker blocks a direct replay", async () => {
     chrome._session.set("pendingHandoffAttempt:43", true);
     const item = { ...bigItem(43), fileSize: 200 * MiB, filename: "/downloads/big.iso" };
