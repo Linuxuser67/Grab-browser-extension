@@ -1,0 +1,318 @@
+// Real Chromium coverage for the one-shot page scan. This launches the
+// production MV3 worker and exercises chrome.scripting.executeScript in the
+// browser's default isolated world, including all-frame and navigation paths.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+const { test } = require("node:test");
+
+const ROOT = path.join(__dirname, "..");
+const CHROME_CANDIDATES = [
+  process.env.CHROME_BIN,
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+].filter(Boolean);
+const CHROME = CHROME_CANDIDATES.find((candidate) => fs.existsSync(candidate)) ||
+  spawnSync("which", ["google-chrome"], { encoding: "utf8" }).stdout.trim() ||
+  spawnSync("which", ["chromium"], { encoding: "utf8" }).stdout.trim();
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(read, predicate, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      last = await read();
+      if (predicate(last)) return last;
+    } catch {
+      // Browser startup and target discovery are transient.
+    }
+    await delay(100);
+  }
+  throw new Error("Timed out waiting for " + label + (last ? ": " + JSON.stringify(last) : ""));
+}
+
+function openCdp(url) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    let nextId = 0;
+    const pending = new Map();
+    let opened = false;
+
+    socket.addEventListener("open", () => {
+      opened = true;
+      resolve({
+        send(method, params = {}, sessionId) {
+          const id = ++nextId;
+          return new Promise((sendResolve, sendReject) => {
+            pending.set(id, { resolve: sendResolve, reject: sendReject });
+            socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+          });
+        },
+        close() {
+          for (const entry of pending.values()) entry.reject(new Error("CDP connection closed"));
+          pending.clear();
+          socket.close();
+        },
+      });
+    }, { once: true });
+    socket.addEventListener("message", (event) => {
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!message || !Number.isSafeInteger(message.id)) return;
+      const entry = pending.get(message.id);
+      if (!entry) return;
+      pending.delete(message.id);
+      if (message.error) entry.reject(new Error(message.error.message || "CDP error"));
+      else entry.resolve(message.result);
+    });
+    socket.addEventListener("error", () => {
+      if (!opened) reject(new Error("Could not connect to Chromium DevTools"));
+    });
+    socket.addEventListener("close", () => {
+      for (const entry of pending.values()) entry.reject(new Error("CDP connection closed"));
+      pending.clear();
+    });
+  });
+}
+
+async function devtoolsTargets(port) {
+  const response = await fetch("http://127.0.0.1:" + port + "/json/list");
+  if (!response.ok) throw new Error("DevTools target list returned HTTP " + response.status);
+  return response.json();
+}
+
+async function evaluate(cdp, expression, sessionId) {
+  const reply = await cdp.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+    timeout: 10_000,
+  }, sessionId);
+  if (reply.exceptionDetails) {
+    throw new Error(reply.exceptionDetails.text || "Browser expression failed");
+  }
+  return reply.result.value;
+}
+
+test("one-shot page scan works in Chromium's isolated world and clears on navigation", {
+  skip: !CHROME,
+  timeout: 60_000,
+}, async (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-page-scan-"));
+  const extensionDir = path.join(temporary, "extension");
+  const profileDir = path.join(temporary, "profile");
+  fs.mkdirSync(extensionDir);
+  fs.mkdirSync(profileDir);
+
+  fs.cpSync(ROOT, extensionDir, {
+    recursive: true,
+    filter: (source) => {
+      const relative = path.relative(ROOT, source);
+      return relative === "" ||
+        (!relative.startsWith(".git" + path.sep) &&
+         !relative.startsWith("node_modules" + path.sep) &&
+         !relative.startsWith("tools" + path.sep) &&
+         !relative.startsWith("test" + path.sep) &&
+         relative !== ".git" &&
+         relative !== "node_modules" &&
+         relative !== "tools" &&
+         relative !== "test");
+    },
+  });
+  const manifestPath = path.join(extensionDir, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  manifest.permissions = [...new Set([...manifest.permissions, "scripting"])];
+  manifest.optional_permissions = manifest.optional_permissions.filter((name) => name !== "scripting");
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+
+  const frameHtml = [
+    "<!doctype html>",
+    "<script>",
+    'const frameManifest = "https://cdn.example.com/frame/master.m3u8";',
+    'const framePrivate = "http://127.0.0.1/private/frame.mpd";',
+    "</script>",
+  ].join("\n");
+  const pageHtml = [
+    "<!doctype html>",
+    "<script>",
+    'const escapedAbsolute = "https:\\\\/\\\\/cdn.example.com\\\\/inline\\\\/main.mpd?sig=2";',
+    "const relativeManifest = '/streams/playlist.m3u8';",
+    'const namespace = "org.example.thing.m3u8";',
+    'const version = "v1.2";',
+    'const withCredentials = "https://user:pass@cdn.example.com/secret.m3u8";',
+    'const privateAddress = "http://127.0.0.1/private/main.m3u8";',
+    "</script>",
+    '<img id="timing" src="/timing/master.m3u8">',
+    '<iframe src="/frame"></iframe>',
+  ].join("\n");
+  const server = http.createServer((request, response) => {
+    if (request.url === "/frame") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(frameHtml);
+      return;
+    }
+    if (request.url === "/" || request.url === "/next") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(request.url === "/" ? pageHtml : "<!doctype html><title>Next</title>");
+      return;
+    }
+    // A successful resource request appears in Resource Timing. The worker
+    // must reject it because this reference resolves to a private address.
+    response.writeHead(200, { "content-type": "image/gif" });
+    response.end(Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64"));
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const port = server.address().port;
+  const pageUrl = "http://127.0.0.1:" + port + "/";
+  let browser;
+  let browserCdp;
+  let workerCdp;
+  let pageCdp;
+
+  t.after(async () => {
+    pageCdp?.close();
+    workerCdp?.close();
+    browserCdp?.close();
+    if (browser && browser.exitCode === null) {
+      browser.kill("SIGTERM");
+      await Promise.race([
+        new Promise((resolve) => browser.once("exit", resolve)),
+        delay(3_000),
+      ]);
+      if (browser.exitCode === null) browser.kill("SIGKILL");
+    }
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(temporary, { recursive: true, force: true });
+  });
+
+  browser = spawn(CHROME, [
+    "--headless=new",
+    "--no-sandbox",
+    "--disable-gpu",
+    "--disable-dev-shm-usage",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--remote-debugging-port=0",
+    "--remote-allow-origins=*",
+    "--user-data-dir=" + profileDir,
+    "--disable-extensions-except=" + extensionDir,
+    "--load-extension=" + extensionDir,
+    "about:blank",
+  ], { stdio: "ignore" });
+
+  const activePortPath = path.join(profileDir, "DevToolsActivePort");
+  const activePort = await waitFor(
+    () => fs.existsSync(activePortPath) ? fs.readFileSync(activePortPath, "utf8") : "",
+    (value) => /^\d+\n/.test(value),
+    20_000,
+    "Chromium DevTools port",
+  );
+  const debugPort = Number(activePort.split("\n")[0]);
+  browserCdp = await openCdp(
+    "ws://127.0.0.1:" + debugPort + "/devtools/browser/" + activePort.trim().split("\n")[1],
+  );
+
+  const created = await browserCdp.send("Target.createTarget", { url: pageUrl });
+  const pageTarget = await waitFor(
+    () => devtoolsTargets(debugPort),
+    (targets) => targets.find((target) => target.id === created.targetId && target.type === "page"),
+    10_000,
+    "test page target",
+  );
+  pageCdp = await openCdp(pageTarget.webSocketDebuggerUrl);
+  await pageCdp.send("Page.enable");
+  await pageCdp.send("Runtime.enable");
+  await waitFor(
+    () => evaluate(pageCdp, "document.readyState === 'complete' && !!document.querySelector('iframe') && !!document.querySelector('#timing')"),
+    Boolean,
+    10_000,
+    "page load",
+  );
+  await waitFor(
+    () => evaluate(pageCdp, "performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/timing/master.m3u8'))"),
+    Boolean,
+    5_000,
+    "Resource Timing entry",
+  );
+
+  const workerTarget = await waitFor(
+    async () => {
+      const targets = await devtoolsTargets(debugPort);
+      return targets.find((target) =>
+        target.type === "service_worker" &&
+        target.url.startsWith("chrome-extension://") &&
+        target.url.endsWith("/background.js")
+      );
+    },
+    Boolean,
+    15_000,
+    "Grab service worker",
+  );
+  const attached = await browserCdp.send("Target.attachToTarget", {
+    targetId: workerTarget.id,
+    flatten: true,
+  });
+  const sessionId = attached.sessionId;
+
+  const workerExpression =
+    "(async () => {" +
+    "const tabs = await chrome.tabs.query({ url: " + JSON.stringify("http://127.0.0.1/*") + " });" +
+    "const tab = tabs.find((item) => item.url === " + JSON.stringify(pageUrl) + ");" +
+    "if (!tab) throw new Error('The test tab is not visible to the extension');" +
+    "const raw = await chrome.scripting.executeScript({" +
+    "target: { tabId: tab.id, allFrames: true }, func: grabPageScan" +
+    "});" +
+    "const scan = await scanPageForStreams(tab.id, tab.url);" +
+    "return { tabId: tab.id, raw, scan };" +
+    "})()";
+  const workerResult = await evaluate(browserCdp, workerExpression, sessionId);
+
+  assert.equal(workerResult.scan.ok, true, JSON.stringify(workerResult.scan));
+  const rawFrames = workerResult.raw || [];
+  assert.ok(rawFrames.length >= 2, "the isolated-world scan executes in the top frame and iframe");
+  assert.ok(
+    rawFrames.some((frame) =>
+      frame.result?.urls?.some((url) => url.endsWith("/timing/master.m3u8"))
+    ),
+    "Resource Timing contributes URLs before worker-side private-host filtering",
+  );
+
+  const results = workerResult.scan.results;
+  const urls = results.map((item) => item.url);
+  assert.ok(urls.includes("https://cdn.example.com/inline/main.mpd?sig=2"));
+  assert.ok(urls.includes("http://127.0.0.1:" + port + "/streams/playlist.m3u8"));
+  assert.ok(urls.includes("https://cdn.example.com/frame/master.m3u8"));
+  assert.ok(!urls.some((url) => url.includes("127.0.0.1")));
+  assert.ok(!urls.some((url) => url.includes("@")));
+  assert.ok(!urls.some((url) => url.includes("org.example") || url.includes("v1.2")));
+  assert.ok(results.some((item) => item.frameId > 0), "iframe candidates retain frame provenance");
+  assert.ok(results.every((item) => item.pageUrl === pageUrl || item.pageUrl.endsWith("/frame")));
+
+  await pageCdp.send("Page.navigate", { url: "http://127.0.0.1:" + port + "/next" });
+  const cleanupExpression =
+    "chrome.storage.session.get(" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + ")" +
+    ".then((value) => !value[" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + "])";
+  await waitFor(
+    () => evaluate(browserCdp, cleanupExpression, sessionId),
+    Boolean,
+    5_000,
+    "page scan cleanup after navigation",
+  );
+});
