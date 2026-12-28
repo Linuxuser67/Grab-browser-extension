@@ -504,7 +504,12 @@
 
         const trimmed = value.trim();
         const candidates = [];
-        if (trimmed && (!/\s/.test(trimmed) || hint)) candidates.push(trimmed);
+        const looksLikeUrl = /^(?:https?:\/\/|\/\/|\/|\.\/|\.\.\/)/i.test(trimmed) ||
+          /[/?#]/.test(trimmed) ||
+          /\.(?:m3u8?|mpd)(?:[?#]|$)/i.test(trimmed);
+        if (trimmed && (!/\s/.test(trimmed) || hint) && (!hint || looksLikeUrl)) {
+          candidates.push(trimmed);
+        }
         const embedded = value.match(/(?:https?:)?\/\/[^\s"'<>]+/gi) || [];
         candidates.push(...embedded);
 
