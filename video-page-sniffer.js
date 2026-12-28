@@ -831,6 +831,15 @@
           candidatesSent < MAX_PAGE_CONFIG_MANIFESTS &&
           (match = pattern.exec(text)) !== null
         ) {
+          // The bare-slash alternative matches any "/", so "media/x.m3u8"
+          // would otherwise be read as the root-relative "/x.m3u8". Only take
+          // it where a path token can begin: start of the text or right after
+          // a quote, separator or whitespace.
+          if (
+            /^\\?\/(?!\\?\/)/.test(match[0]) &&
+            match.index > 0 &&
+            !/["'=(,\[{\s]/.test(text[match.index - 1])
+          ) continue;
           const decoded = match[0]
             .replace(/[,;}\]]+$/, "")
             .replace(/\\+$/, "")

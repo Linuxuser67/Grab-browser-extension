@@ -199,6 +199,37 @@ describe("opaque adaptive manifest discovery", () => {
     snifferChannel.onControl("disable");
   });
 
+  test("root- and dot-relative manifests resolve, but a path's own slash is not a manifest root", async () => {
+    const page = createPage();
+    const candidates = [];
+    const video = { tagName: "VIDEO" };
+    const script = {
+      tagName: "SCRIPT",
+      textContent: 'window.player = {"plain":"media/plain.m3u8","root":"/hls/master.m3u8","dot":"./clips/master.m3u8","up":"../media/up.m3u8"};',
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video] : [script];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: video });
+    await waitForCandidates(candidates, 3);
+
+    assert.deepEqual(
+      candidates.map(({ url }) => url),
+      [
+        "https://player.example/hls/master.m3u8",
+        "https://player.example/clips/master.m3u8",
+        "https://player.example/media/up.m3u8",
+      ],
+      "media/plain.m3u8 must not be read as /plain.m3u8",
+    );
+    snifferChannel.onControl("disable");
+  });
+
   test("does not infer page-configured manifests on multi-video pages", async () => {
     const page = createPage();
     const candidates = [];
