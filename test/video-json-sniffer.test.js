@@ -225,6 +225,8 @@ describe("bounded JSON playback manifest discovery", () => {
     const body = JSON.stringify({
       playback: {
         hls_url: "https://cdn.example.com/video/segment.mp4",
+        hls_archive_url: "https://cdn.example.com/video/archive.avi",
+        dash_archive_url: "https://cdn.example.com/video/archive.flv?type=mpd",
         dash_manifest_url: "https://cdn.example.com/video/poster.jpg?format=mpd",
         hls: { url: "https://cdn.example.com/captions/track.vtt" },
         dash: { url: "https://cdn.example.com/fonts/subtitle.woff2?type=mpd" },
