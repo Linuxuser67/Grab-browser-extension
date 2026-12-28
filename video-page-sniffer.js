@@ -1416,32 +1416,32 @@
                 let responseText;
                 let complete;
                 if (this.responseType === "arraybuffer") {
-                    const response = this.response;
-                    const byteLength = response && response.byteLength;
-                    if (
-                      !nativeNumberIsFinite(byteLength) ||
-                      byteLength < 0 ||
-                      byteLength > MAX_XHR_INSPECTION_BYTES
-                    ) return;
-                    const prefixBytes = new nativeUint8Array(
-                      response,
-                      0,
-                      nativeMathMin(byteLength, limit),
-                    );
-                    const prefixContentType = isBinaryResponse ? "application/json" : contentType;
-                    if (!mayContainManifestPrefix(prefixBytes, prefixContentType)) return;
-                    responseText = nativeReflectApply(
-                      nativeTextDecode,
-                      new nativeTextDecoder(),
-                      [prefixBytes],
-                    );
-                    complete = byteLength <= limit;
-                  } else {
-                    responseText = this.responseText;
-                    if (typeof responseText !== "string") return;
-                    complete = responseText.length <= limit;
-                    responseText = responseText.slice(0, limit);
-                  }
+                  const response = this.response;
+                  const byteLength = response && response.byteLength;
+                  if (
+                    !nativeNumberIsFinite(byteLength) ||
+                    byteLength < 0 ||
+                    byteLength > MAX_XHR_INSPECTION_BYTES
+                  ) return;
+                  const prefixBytes = new nativeUint8Array(
+                    response,
+                    0,
+                    nativeMathMin(byteLength, limit),
+                  );
+                  const prefixContentType = isBinaryResponse ? "application/json" : contentType;
+                  if (!mayContainManifestPrefix(prefixBytes, prefixContentType)) return;
+                  responseText = nativeReflectApply(
+                    nativeTextDecode,
+                    new nativeTextDecoder(),
+                    [prefixBytes],
+                  );
+                  complete = byteLength <= limit;
+                } else {
+                  responseText = this.responseText;
+                  if (typeof responseText !== "string") return;
+                  complete = responseText.length <= limit;
+                  responseText = responseText.slice(0, limit);
+                }
                 if (isBinaryResponse) {
                   const text = responseText;
                   const isComplete = complete;
