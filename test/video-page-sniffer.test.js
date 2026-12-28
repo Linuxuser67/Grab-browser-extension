@@ -2635,3 +2635,100 @@ describe("HLS.js playlist loading events", () => {
     snifferChannel.onControl("disable");
   });
 });
+
+
+describe("additional HLS discovery sources", () => {
+  function collectCandidates(page) {
+    const candidates = [];
+    snifferChannel.onPortReady({
+      postMessage(message) {
+        if (message && message.type === "candidate") {
+          candidates.push({ url: message.url, kind: message.kind });
+        }
+      },
+    });
+    return candidates;
+  }
+
+  test("recovers HLS and DASH URLs already present in Resource Timing", () => {
+    const page = createPage();
+    page.performance = {
+      getEntriesByType(type) {
+        assert.equal(type, "resource");
+        return [
+          { name: "https://cdn.example.com/live/master.m3u8?token=abc", startTime: 25 },
+          { name: "https://cdn.example.com/dash/manifest.mpd?ticket=one", startTime: 30 },
+          { name: "https://cdn.example.com/live/segment-001.ts", startTime: 35 },
+          { name: "https://cdn.example.com/poster.jpg", startTime: 40 },
+        ];
+      },
+      now() { return 100; },
+    };
+
+    installPageSniffer(page);
+    const candidates = collectCandidates(page);
+
+    assert.deepEqual(candidates, [
+      { url: "https://cdn.example.com/live/master.m3u8?token=abc", kind: "hls" },
+      { url: "https://cdn.example.com/dash/manifest.mpd?ticket=one", kind: "dash" },
+    ]);
+    snifferChannel.onControl("disable");
+  });
+
+  test("recovers manifest URLs embedded in inline scripts", () => {
+    const page = createPage();
+    const script = {
+      tagName: "SCRIPT",
+      src: "",
+      textContent: [
+        'const playback = { hls: "https:\\\\/\\\\/cdn.example.com\\\\/video\\\\/master.m3u8?token=abc" };',
+        'const backup = "/fallback/playlist.m3u8?token=def";',
+        'const normal = "/images/poster.jpg";',
+      ].join("\n"),
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "script:not([src])" ? [script] : [];
+
+    installPageSniffer(page);
+    const candidates = collectCandidates(page);
+
+    assert.deepEqual(candidates, [
+      { url: "https://cdn.example.com/video/master.m3u8?token=abc", kind: "hls" },
+      { url: "https://player.example/fallback/playlist.m3u8?token=def", kind: "hls" },
+    ]);
+    snifferChannel.onControl("disable");
+  });
+
+  test("observes HLS URLs exposed by JSON.parse, atob and TextDecoder", () => {
+    const page = createPage();
+    page.JSON = { parse: JSON.parse };
+    page.atob = globalThis.atob;
+    page.TextDecoder = class PageTextDecoder extends TextDecoder {};
+
+    const originals = {
+      parse: page.JSON.parse,
+      atob: page.atob,
+      decode: page.TextDecoder.prototype.decode,
+    };
+
+    installPageSniffer(page);
+    const candidates = collectCandidates(page);
+
+    page.JSON.parse('{"hlsUrl":"/api/session/playlist?token=json"}');
+    page.atob(Buffer.from("https://cdn.example.com/decoded/master.m3u8?token=base64").toString("base64"));
+    new page.TextDecoder().decode(
+      new TextEncoder().encode("https://cdn.example.com/text/playlist.m3u8?token=decoder"),
+    );
+
+    assert.deepEqual(candidates, [
+      { url: "https://player.example/api/session/playlist?token=json", kind: "hls" },
+      { url: "https://cdn.example.com/decoded/master.m3u8?token=base64", kind: "hls" },
+      { url: "https://cdn.example.com/text/playlist.m3u8?token=decoder", kind: "hls" },
+    ]);
+
+    snifferChannel.onControl("disable");
+    assert.strictEqual(page.JSON.parse, originals.parse);
+    assert.strictEqual(page.atob, originals.atob);
+    assert.strictEqual(page.TextDecoder.prototype.decode, originals.decode);
+  });
+});
