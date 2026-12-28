@@ -8,6 +8,12 @@
 /// Grab rejects longer URLs (HTTP 414); all background modules share this bound.
 const MAX_GRAB_URL_BYTES = 2048;
 
+/// Upper bound for the minimum-size setting. 1e308 MiB overflows to Infinity
+/// once minSizeBytes() multiplies by 1 MiB; that would make every download
+/// "below threshold" and silently disable automatic interception. The cap is
+/// far above any real download size, so it only catches unrepresentable input.
+const MAX_MIN_SIZE_MB = 1_000_000_000_000;
+
 const SHARED_DEFAULTS = {
   interceptDownloads: false,
   // Comma-separated file extensions the browser keeps handling itself.
@@ -237,7 +243,10 @@ function normalizeSettings(raw = {}) {
     skipTypes: parseSkipTypes(raw.skipTypes).join(", "),
     showContextMenu: raw.showContextMenu !== false,
     detectVideos: raw.detectVideos !== false,
-    minSizeMB: Math.max(0, Math.floor(Number(raw.minSizeMB) || 0)),
+    minSizeMB: Math.min(
+      MAX_MIN_SIZE_MB,
+      Math.max(0, Math.floor(Number(raw.minSizeMB) || 0)),
+    ),
   };
 }
 
