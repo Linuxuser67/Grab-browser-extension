@@ -147,9 +147,9 @@
 
   function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
+    if (!genericContentType(contentType)) return null;
     if (isLikelyMediaSegmentUrl(url, target)) return null;
     if (isManifestLikeUrl(url, target)) return "manifest";
-    if (!genericContentType(contentType)) return null;
     return videoActive ? "binary" : "manifest";
   }
 
@@ -386,12 +386,9 @@
       return null;
     }
 
-    function inspectText(url, contentType, value, complete = false) {
+    function inspectText(url, contentType, value) {
       const kind = findManifestKindInText(value);
-      if (kind) {
-        postCandidate(url, kind, true);
-        return;
-      }
+      if (kind) postCandidate(url, kind, true);
     }
 
     function mayContainManifestPrefix(bytes) {
@@ -430,14 +427,11 @@
       let timeout;
       try {
         const clone = response.clone();
-        if (!clone.body || typeof clone.body.getReader !== "function") {
-          return { text: "", complete: false };
-        }
+        if (!clone.body || typeof clone.body.getReader !== "function") return "";
         reader = clone.body.getReader();
         activeReaders.add(reader);
         let prefix = new nativeUint8Array(nativeMathMin(limit, MAX_PREFIX_BYTES));
         let length = 0;
-        let complete = false;
         timeout = nativeSetTimeout(() => {
           if (reader) {
             const cancelled = reader.cancel();
@@ -447,10 +441,7 @@
 
         while (length < limit) {
           const result = await reader.read();
-          if (!result || result.done) {
-            complete = true;
-            break;
-          }
+          if (!result || result.done) break;
           if (!result.value) break;
           const requiredCapacity = length + result.value.byteLength;
           if (requiredCapacity > prefix.byteLength) {
@@ -468,13 +459,13 @@
           if (count === 0) break;
         }
 
-        return {
-          text: nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"),
-            [prefix.subarray(0, length)]),
-          complete,
-        };
+        return nativeReflectApply(
+          nativeTextDecode,
+          new nativeTextDecoder("utf-8"),
+          [prefix.subarray(0, length)],
+        );
       } catch {
-        return { text: "", complete: false };
+        return "";
       } finally {
         if (timeout) nativeClearTimeout(timeout);
         if (reader) {
@@ -544,7 +535,7 @@
             if (isBinaryResponse) {
               if (!reserveBinaryRead()) return;
               readPrefix(response, MAX_PREFIX_BYTES)
-                .then(({ text, complete }) => inspectText(url, contentType, text, complete))
+                .then((text) => inspectText(url, contentType, text))
                 .catch(() => {})
                 .finally(releaseBinaryRead);
               return;
@@ -552,7 +543,7 @@
             if (activeManifestBodyReads >= MAX_CONCURRENT_BODY_READS) return;
             activeManifestBodyReads += 1;
             readPrefix(response, MAX_PREFIX_BYTES)
-              .then(({ text, complete }) => inspectText(url, contentType, text, complete))
+              .then((text) => inspectText(url, contentType, text))
               .catch(() => {})
               .finally(() => {
                 activeManifestBodyReads -= 1;
@@ -624,7 +615,6 @@
                 if (isBinaryResponse && !reserveBinaryRead()) return;
                 try {
                   let responseText;
-                  let complete;
                   if (this.responseType === "arraybuffer") {
                     const response = this.response;
                     const byteLength = response && response.byteLength;
@@ -644,14 +634,12 @@
                       new nativeTextDecoder(),
                       [prefixBytes],
                     );
-                    complete = byteLength <= MAX_PREFIX_BYTES;
                   } else {
                     responseText = this.responseText;
                     if (typeof responseText !== "string") return;
-                    complete = responseText.length <= MAX_PREFIX_BYTES;
                     responseText = responseText.slice(0, MAX_PREFIX_BYTES);
                   }
-                  inspectText(url, contentType, responseText, complete);
+                  inspectText(url, contentType, responseText);
                 } finally {
                   if (isBinaryResponse) releaseBinaryRead();
                 }
@@ -699,9 +687,6 @@
     // to page listeners that run after this hook is installed.
     const nativeReflectApply = Reflect.apply;
     const nativeReflectGet = Reflect.get;
-    const nativeReflectConstruct = Reflect.construct;
-    const nativeObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-    const nativeObjectDefineProperty = Object.defineProperty;
     const nativeFetch = target.fetch;
     let nativeShadowRootModeGetter = null;
     try {
@@ -993,12 +978,7 @@
           .filter((source) => !currentSources.has(source));
         if (removedSources.length > 0) {
           const soleRemovedSource = removedSources.length === 1 ? removedSources[0] : null;
-          const lifecycleSource = soleRemovedSource &&
-            !soleRemovedSource.startsWith("media-stream:") &&
-            !soleRemovedSource.startsWith("media-source:") &&
-            !soleRemovedSource.startsWith("webcodecs-canvas:")
-            ? soleRemovedSource
-            : null;
+          const lifecycleSource = soleRemovedSource;
           noteLifecycle("reset", lifecycleSource, Date.now());
         }
       }
