@@ -20,7 +20,7 @@ describe("shadow-root video detection (jsdom)", () => {
     }
   }
 
-  function loadContent(dom, closedShadowBridge = null) {
+  function loadContent(dom, closedShadowBridge = null, openOrClosedShadowRoot = null) {
     const messages = [];
     let messageListener = null;
     const chrome = {
@@ -29,6 +29,9 @@ describe("shadow-root video detection (jsdom)", () => {
         onMessage: { addListener: (fn) => { messageListener = fn; } },
       },
     };
+    if (typeof openOrClosedShadowRoot === "function") {
+      chrome.dom = { openOrClosedShadowRoot };
+    }
     // content.js runs its init at load time against globals.
     const g = dom.window;
     // Simulate site autoplay: no transient user activation is present.
@@ -585,4 +588,99 @@ describe("shadow-root video detection (jsdom)", () => {
       cleanup();
     }
   });
+
+  test("Chrome direct shadow-root enumeration discovers an already-attached closed player and tracks pause", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
+    const document = dom.window.document;
+    const host = document.createElement("x-closed-video-player");
+    const root = host.attachShadow({ mode: "closed" });
+    const video = makeVideo(document, { src: "https://cdn.example.com/preexisting-closed.mp4" });
+    root.appendChild(video);
+    document.body.appendChild(host);
+
+    const roots = new WeakMap([[host, root]]);
+    const queriedHosts = [];
+    const { messages, cleanup } = loadContent(dom, null, (element) => {
+      queriedHosts.push(element);
+      return roots.get(element) || null;
+    });
+    try {
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.videos.some((entry) => entry.src === "https://cdn.example.com/preexisting-closed.mp4")
+      ));
+      assert.ok(queriedHosts.includes(host), "the extension API is queried for the custom-element host");
+
+      Object.defineProperty(video, "paused", { value: true, configurable: true });
+      video.dispatchEvent(new dom.window.Event("pause", { bubbles: false }));
+      await waitFor(() => {
+        const reports = messages.filter((message) => message.type === "grab-videos-detected");
+        const last = reports.at(-1);
+        return last && last.videos.length === 0 && last.lifecycle === "pause";
+      });
+      const last = messages.filter((message) => message.type === "grab-videos-detected").at(-1);
+      assert.equal(last.replaceFrame, true, "pause retires the closed-root player from the menu");
+      assert.equal(last.lifecycleSource, "https://cdn.example.com/preexisting-closed.mp4");
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("Chrome direct shadow-root enumeration discovers a closed player mounted after startup", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
+    const roots = new WeakMap();
+    const { messages, document, cleanup } = loadContent(dom, null, (element) =>
+      roots.get(element) || null
+    );
+    try {
+      messages.length = 0;
+      const host = document.createElement("x-late-closed-player");
+      const root = host.attachShadow({ mode: "closed" });
+      root.appendChild(makeVideo(document, {
+        src: "https://cdn.example.com/late-closed.mp4",
+      }));
+      roots.set(host, root);
+      document.body.appendChild(host);
+
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.videos.some((entry) => entry.src === "https://cdn.example.com/late-closed.mp4")
+      ));
+      assert.ok(
+        messages.filter((message) => message.type === "grab-videos-detected").at(-1).videos
+          .some((entry) => entry.src === "https://cdn.example.com/late-closed.mp4"),
+        "the late closed-root player reaches the same active-video report",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("Firefox openOrClosedShadowRoot property discovers a pre-existing closed player", async () => {
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://example.com/" });
+    const document = dom.window.document;
+    const host = document.createElement("x-firefox-closed-player");
+    const root = host.attachShadow({ mode: "closed" });
+    root.appendChild(makeVideo(document, {
+      src: "https://cdn.example.com/firefox-closed.mp4",
+    }));
+    Object.defineProperty(host, "openOrClosedShadowRoot", {
+      configurable: true,
+      value: root,
+    });
+    document.body.appendChild(host);
+
+    const { messages, cleanup } = loadContent(dom);
+    try {
+      await waitFor(() => messages.some((message) =>
+        message.type === "grab-videos-detected" &&
+        message.videos.some((entry) => entry.src === "https://cdn.example.com/firefox-closed.mp4")
+      ));
+    } finally {
+      cleanup();
+    }
+  });
+
 });
