@@ -830,7 +830,9 @@ describe("size-wait interception", () => {
 
   test("downloads.onChanged settles when session storage is unavailable", async () => {
     // A rejection here would surface as an unhandled rejection in the worker;
-    // the listener must fail safe (leave the browser copy to the browser).
+    // the listener must fail safe: the parked marker stays in session storage
+    // for the next alarm or event instead of being dropped.
+    chrome._session.set("pendingSize:46", Date.now() - 1);
     const originalGet = chrome.storage.session.get;
     chrome.storage.session.get = async () => {
       throw new Error("session storage unavailable");
@@ -843,6 +845,10 @@ describe("size-wait interception", () => {
     } finally {
       chrome.storage.session.get = originalGet;
     }
+    assert.ok(
+      chrome._session.has("pendingSize:46"),
+      "the parked download survives an unreadable state check",
+    );
   });
 
   test("size-wait alarms settle when session storage is unavailable", async () => {

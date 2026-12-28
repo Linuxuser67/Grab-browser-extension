@@ -600,6 +600,40 @@ describe("manifest handoff hints", () => {
     });
   });
 
+  test("capture validation drops oversized text and evicts past the per-tab cap", async () => {
+    const originalNow = Date.now;
+    let now = 5_000_000;
+    Date.now = () => now;
+    try {
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
+      const tabId = 936;
+      const base = "https://cdn.example.com/hls";
+      const send = (url, playlist) => chrome._listeners["runtime.onMessage"](
+        { type: "grab-manifest-body-detected", url, kind: "hls", playlist },
+        { tab: { id: tabId }, frameId: 2 },
+      );
+      await send(`${base}/huge.m3u8`, "#EXTM3U\n" + "x".repeat(16 * 1024));
+      assert.equal(
+        bg._capturedHlsInspection(tabId, `${base}/huge.m3u8`, 2),
+        null,
+        "text past the 16 KB budget is rejected",
+      );
+      for (let i = 0; i < 33; i += 1) {
+        now += 10_000;
+        await send(`${base}/m${i}.m3u8`, "#EXTM3U\n#EXT-X-TARGETDURATION:6\n");
+      }
+      assert.equal(
+        bg._capturedHlsInspection(tabId, `${base}/m0.m3u8`, 2),
+        null,
+        "the oldest capture is evicted past the 32-entry cap",
+      );
+      assert.ok(bg._capturedHlsInspection(tabId, `${base}/m32.m3u8`, 2));
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
   test("accepts only explicitly marked adaptive player source hints", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
@@ -1937,6 +1971,29 @@ describe("per-video menu candidates", () => {
     );
 
     assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), []);
+  });
+
+  test("every CMAF fragment extension is treated as a segment, not a file", async () => {
+    for (const ext of ["cmfv", "cmfa", "cmft"]) {
+      const src = `https://cdn.example.com/video/part-0001.${ext}`;
+      const findings = makeFinds(
+        [{ src, blob: false, elementId: 1, loadStartedAt: 2_000 }],
+        [],
+        new Map(),
+      );
+      assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [], src);
+    }
+  });
+
+  test("a byte-range slice source resolves to its same-frame playlist", async () => {
+    const slice = "https://cdn.example.com/video/clip.mp4?bytestart=0&byteend=1048575";
+    const playlist = "https://cdn.example.com/video/master.m3u8";
+    const findings = makeFinds(
+      [{ src: slice, blob: false, elementId: 4, loadStartedAt: 2_000 }],
+      [playlist],
+      new Map([[pathKey(playlist), 1_900]]),
+    );
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [playlist]);
   });
 
   test("direct video element sources reject HLS and CMAF fragments but retain complete files", async () => {
@@ -6728,6 +6785,55 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
       );
       assert.deepEqual(rows.map((item) => item.title), ["media-only.m3u8 • 1080p"]);
+    } finally {
+      bg._setManifestHeightInspector(null);
+    }
+  });
+
+  test("a captured playlist refreshes the menu for an already-known URL", async () => {
+    const chrome = makeChrome();
+    const created = new Map();
+    const orig = chrome.contextMenus.create;
+    chrome.contextMenus.create = (props) => {
+      created.set(props.id, props);
+      return orig(props);
+    };
+    const bg = loadBackground(chrome);
+    bg._setManifestHeightInspector(async () => null);
+    const url = "https://cdn.example.com/hls/known.m3u8";
+    const master = [
+      "#EXTM3U",
+      "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080",
+      "gamma.m3u8",
+    ].join("\n");
+    try {
+      const L = chrome._listeners;
+      await L["tabs.onActivated"]({ tabId: 3 });
+      await L["webRequest.onResponseStarted"]({
+        tabId: 3,
+        frameId: 0,
+        url,
+        responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+      });
+      const waitForTitle = async (predicate) => {
+        for (let i = 0; i < 100; i += 1) {
+          const row = created.get("grabVideo:0");
+          if (row && predicate(row.title)) return row.title;
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        return created.get("grabVideo:0")?.title;
+      };
+      await waitForTitle((title) => title === "known.m3u8");
+
+      await L["runtime.onMessage"](
+        { type: "grab-manifest-body-detected", url, kind: "hls", playlist: master },
+        { tab: { id: 3 }, frameId: 0 },
+      );
+      assert.equal(
+        await waitForTitle((title) => title === "known.m3u8 • 1080p"),
+        "known.m3u8 • 1080p",
+        "the captured body alone refreshes the menu row",
+      );
     } finally {
       bg._setManifestHeightInspector(null);
     }
