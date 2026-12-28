@@ -477,11 +477,17 @@ describe("manifest handoff hints", () => {
     await send("https://cdn.example.com/api/untrusted", "arbitrary");
     assert.equal(bg._videoFinds.has(tabId), false, "unknown discovery sources are rejected");
 
+    await send("https://cdn.example.com/api/configured-source", "page-config", "hls");
+    assert.equal(bg._videoFinds.has(tabId), false, "page-config provenance requires an explicit manifest suffix");
+
     const hlsUrl = "https://cdn.example.com/api/player-source?session=opaque";
     await send(hlsUrl, "player-api", "hls");
+    const pageConfigUrl = "https://cdn.example.com/master.m3u8?session=page-config";
+    await send(pageConfigUrl, "page-config", "hls");
     const finds = bg._videoFinds.get(tabId);
     assert.ok(finds);
     assert.equal(bg.manifestHintForHandoff(finds, hlsUrl, 2), "hls");
+    assert.equal(bg.manifestHintForHandoff(finds, pageConfigUrl, 2), "hls");
   });
 
   test("rejects generic manifest hints for unsupported streaming formats", async () => {

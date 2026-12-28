@@ -144,7 +144,7 @@ describe("opaque adaptive manifest discovery", () => {
     const candidates = [];
     const video = { tagName: "VIDEO" };
     const script = {
-      textContent: 'window.player = {"file":"https:\\/\\/cdn.example.com\\/master.m3u8?token=abc"};',
+      textContent: 'window.player = {"file":"https:\\/\\/cdn.example.com\\/master.m3u8?token=abc","segment":"https://cdn.example.com/segment.ts"};',
     };
     page.document.querySelectorAll = (selector) =>
       selector === "video" ? [video] : [script];
@@ -165,6 +165,29 @@ describe("opaque adaptive manifest discovery", () => {
         source: "page-config",
       }],
     );
+    snifferChannel.onControl("disable");
+  });
+
+  test("does not infer page-configured manifests on multi-video pages", async () => {
+    const page = createPage();
+    const candidates = [];
+    const video = { tagName: "VIDEO" };
+    const otherVideo = { tagName: "VIDEO" };
+    const script = {
+      textContent: 'window.player = {"file":"https://cdn.example.com/master.m3u8"};',
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video, otherVideo] : [script];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: video });
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
     snifferChannel.onControl("disable");
   });
 
@@ -1979,6 +2002,12 @@ describe("isolated response-sniffer bridge", () => {
       });
       deliver({
         type: "candidate",
+        url: "https://cdn.example.com/master.m3u8?token=page-config",
+        kind: "hls",
+        source: "page-config",
+      });
+      deliver({
+        type: "candidate",
         url: "https://cdn.example.com/api/untrusted-source",
         kind: "hls",
         source: "arbitrary",
@@ -1999,7 +2028,7 @@ describe("isolated response-sniffer bridge", () => {
         kind: "auto",
       });
 
-      assert.equal(sent.length, 2);
+      assert.equal(sent.length, 3);
       assert.deepEqual(sent[0], {
         type: "grab-manifest-body-detected",
         url: "https://cdn.example.com/api/opaque?token=abc",
@@ -2010,6 +2039,12 @@ describe("isolated response-sniffer bridge", () => {
         url: "https://cdn.example.com/api/player-source?token=opaque",
         kind: "hls",
         source: "player-api",
+      });
+      assert.deepEqual(sent[2], {
+        type: "grab-manifest-body-detected",
+        url: "https://cdn.example.com/master.m3u8?token=page-config",
+        kind: "hls",
+        source: "page-config",
       });
 
       assert.equal(typeof runtimeListener, "function");

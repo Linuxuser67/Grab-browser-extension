@@ -2268,7 +2268,7 @@ async function onManifestBodyDetection(msg, sender) {
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
   if (msg.kind !== "hls" && msg.kind !== "dash") return;
-  if (msg.source !== undefined && msg.source !== "player-api") return;
+  if (msg.source !== undefined && msg.source !== "player-api" && msg.source !== "page-config") return;
   if (typeof msg.url !== "string" || !fitsGrabUrl(msg.url)) return;
 
   let parsed;
@@ -2282,10 +2282,13 @@ async function onManifestBodyDetection(msg, sender) {
     parsed.username ||
     parsed.password
   ) return;
-  // Bridge candidates are page-influenced: they may come from a verified
-  // response body or an explicit adaptive-player source API. Keep both paths
-  // public-only and rate-limited; the webRequest route still records genuine
-  // LAN streams independently.
+  // Page-config candidates must name an explicit HLS/DASH playlist. Opaque
+  // endpoints still require response verification or player-API evidence.
+  if (msg.source === "page-config" && !/\.(?:m3u8?|mpd)$/i.test(parsed.pathname)) return;
+  // Bridge candidates are page-influenced: they may come from a verified response
+  // body, an adaptive-player source API, or an explicit page-config playlist URL.
+  // Keep all paths public-only and rate-limited; the webRequest route still
+  // records genuine LAN streams independently.
   if (isPrivateNetworkHost(parsed.hostname)) return;
 
   const reportedFrameId = sender && sender.frameId != null ? sender.frameId : 0;

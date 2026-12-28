@@ -30,6 +30,10 @@
   // Bound that materialization separately from the smaller signature prefix.
   const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
   const MAX_PENDING_CANDIDATES = 16;
+  const MAX_PAGE_CONFIG_SCAN_CHARS = 256 * 1024;
+  const MAX_PAGE_CONFIG_SCAN_ELEMENTS = 128;
+  const MAX_PAGE_CONFIG_MANIFESTS = 4;
+  const PAGE_CONFIG_SCAN_INTERVAL_MS = 1000;
   // Keep in sync with captions.js (worker re-checks the same budget).
   const MAX_TRACK_LIST_BYTES = 65536;
   // Port + hooks shared by the two MAIN-world installs in this file.
@@ -243,6 +247,7 @@
     let jsonInspectionWindowStartedAt = 0;
     let lastBinaryReadAt = 0;
     let lastVideoActivityAt = 0;
+    let lastPageConfigScanAt = 0;
     const videoActivityListeners = [];
     let removeVideoActivityListeners = () => {};
     const activeReaders = new Set();
@@ -255,6 +260,7 @@
         const tagName = video && (video.tagName || video.nodeName);
         if (tagName && nativeString(tagName).toUpperCase() === "VIDEO") {
           lastVideoActivityAt = Date.now();
+          scanPageConfigManifests();
         }
       } catch {
         // Page-owned event targets are optional evidence only.
@@ -336,7 +342,7 @@
       }
 
       const candidate = { channel: CHANNEL, type: "candidate", url, kind };
-      if (source === "player-api") candidate.source = source;
+      if (source === "player-api" || source === "page-config") candidate.source = source;
       let sent = false;
       if (snifferPort) {
         try {
@@ -359,7 +365,10 @@
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
     snifferChannel.onVideoActivity = () => {
-      if (active) lastVideoActivityAt = Date.now();
+      if (active) {
+        lastVideoActivityAt = Date.now();
+        scanPageConfigManifests();
+      }
     };
     installVideoActivityListeners();
 
@@ -383,7 +392,10 @@
       if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
       active = true;
       snifferChannel.onVideoActivity = () => {
-        if (active) lastVideoActivityAt = Date.now();
+        if (active) {
+          lastVideoActivityAt = Date.now();
+          scanPageConfigManifests();
+        }
       };
       installVideoActivityListeners();
       installPlayerSourceHooks();
@@ -753,6 +765,114 @@
       }
       if (urlKind && hint && urlKind !== hint) return null;
       return urlKind || hint || null;
+    }
+
+    // Some players keep the actual playlist URL in inline page configuration rather
+    // than exposing their bundled HLS/DASH library or returning a recognizable response.
+    // Read only after video activity and only on pages with at most one ordinary video,
+    // so a page-level URL is not attributed to an unrelated feed item.
+    function scanPageConfigManifests() {
+      if (!active || !hasRecentVideoActivity()) return;
+      const now = Date.now();
+      if (now - lastPageConfigScanAt < PAGE_CONFIG_SCAN_INTERVAL_MS) return;
+      const document = target.document;
+      if (!document || typeof document.querySelectorAll !== "function") return;
+      lastPageConfigScanAt = now;
+
+      let videos;
+      let elements;
+      try {
+        videos = document.querySelectorAll("video");
+        if (videos && videos.length > 1) return;
+        elements = document.querySelectorAll(
+          "script, video, source, [data-src], [data-hls], [data-video], [data-setup], [data-config]",
+        );
+      } catch {
+        return;
+      }
+      if (!elements) return;
+
+      let charsScanned = 0;
+      let elementsScanned = 0;
+      let candidatesSent = 0;
+      const found = new nativeSet();
+
+      function inspectPageValue(value) {
+        if (value == null || candidatesSent >= MAX_PAGE_CONFIG_MANIFESTS) return;
+        let text;
+        try {
+          text = nativeString(value);
+        } catch {
+          return;
+        }
+        const remaining = MAX_PAGE_CONFIG_SCAN_CHARS - charsScanned;
+        if (!text || remaining <= 0) return;
+        // Player configuration commonly follows player libraries in an inline script.
+        // Prefer the tail when one value exceeds the scan budget.
+        text = text.slice(-remaining);
+        charsScanned += text.length;
+
+        const pattern = /https?:\\?\/\\?\/[^"'\s<>]{1,8192}?\.(?:m3u8?|mpd)[^"'\s<>]*/gi;
+        let match;
+        while (
+          candidatesSent < MAX_PAGE_CONFIG_MANIFESTS &&
+          (match = pattern.exec(text)) !== null
+        ) {
+          const decoded = match[0]
+            .replace(/[,;}\]]+$/, "")
+            .replace(/\\+$/, "")
+            .replace(/\\\/|\\u0026|&amp;/gi, (escape) =>
+              escape === "\\/" ? "/" : "&",
+            );
+          const normalized = normalizeHttpUrl(decoded, target, true, true);
+          if (!normalized || found.has(normalized)) continue;
+          let parsed;
+          try {
+            parsed = new nativeUrl(normalized);
+          } catch {
+            continue;
+          }
+          const kind = manifestKindFromUrl(parsed, null);
+          if (!kind) continue;
+          found.add(normalized);
+          postCandidate(normalized, kind, true, "page-config");
+          candidatesSent += 1;
+        }
+      }
+
+      const attributes = ["src", "data-src", "data-hls", "data-video", "data-setup", "data-config"];
+      for (let index = elements.length - 1; index >= 0; index -= 1) {
+        if (
+          elementsScanned >= MAX_PAGE_CONFIG_SCAN_ELEMENTS ||
+          charsScanned >= MAX_PAGE_CONFIG_SCAN_CHARS ||
+          candidatesSent >= MAX_PAGE_CONFIG_MANIFESTS
+        ) break;
+        const element = elements[index];
+        elementsScanned += 1;
+        let tagName = "";
+        try {
+          tagName = nativeString(element && (element.tagName || element.nodeName) || "").toUpperCase();
+        } catch {
+          continue;
+        }
+        if (tagName === "SCRIPT") {
+          try {
+            inspectPageValue(element.textContent);
+          } catch {}
+          continue;
+        }
+        if (tagName === "VIDEO") {
+          try {
+            inspectPageValue(element.currentSrc);
+          } catch {}
+        }
+        for (const name of attributes) {
+          if (charsScanned >= MAX_PAGE_CONFIG_SCAN_CHARS || candidatesSent >= MAX_PAGE_CONFIG_MANIFESTS) break;
+          try {
+            inspectPageValue(element.getAttribute && element.getAttribute(name));
+          } catch {}
+        }
+      }
     }
 
     // Only accept explicit manifest URLs or URL values under HLS/DASH fields.
