@@ -95,6 +95,11 @@
   const MANIFEST_PATH_TOKENS = new Set([
     "manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash",
   ]);
+  const JSON_PLAYBACK_PATH_TOKENS = new Set([
+    "playback", "player", "video", "videos", "stream", "streams", "live",
+    "manifest", "manifests", "playlist", "playlists", "master", "chunklist",
+    "hls", "dash", "media", "source", "sources",
+  ]);
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
     while (text.startsWith("<?") || text.startsWith("<!--")) {
@@ -137,10 +142,26 @@
       /^(?:application|text)\/[a-z0-9!#$&^_.+-]+\+json$/.test(type);
   }
 
+  function isPlaybackJsonEndpoint(value, target) {
+    try {
+      const pathname = new nativeUrl(
+        value,
+        target && target.location && target.location.href,
+      ).pathname.toLowerCase();
+      return pathname.split(/[\\/._-]+/).some((token) =>
+        JSON_PLAYBACK_PATH_TOKENS.has(token)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
     if (TEXT_MANIFEST_CONTENT_TYPES.has(normalizedContentType(contentType))) return "text-manifest";
-    if (jsonContentType(contentType)) return videoActive ? "json" : null;
+    if (jsonContentType(contentType)) {
+      return videoActive || isPlaybackJsonEndpoint(url, target) ? "json" : null;
+    }
     if (!genericContentType(contentType)) return null;
     try {
       const pathname = new nativeUrl(
@@ -277,8 +298,8 @@
       activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
     }
 
-    function reserveJsonInspection() {
-      if (!hasRecentVideoActivity() || activeJsonBodyReads >= 1) return false;
+    function reserveJsonInspection(allowPlaybackPath = false) {
+      if ((!allowPlaybackPath && !hasRecentVideoActivity()) || activeJsonBodyReads >= 1) return false;
       const now = Date.now();
       if (
         jsonInspectionWindowStartedAt === 0 ||
@@ -780,7 +801,10 @@
               const contentLength = response.headers && response.headers.get
                 ? response.headers.get("content-length")
                 : null;
-              if (declaredLengthExceedsJsonLimit(contentLength) || !reserveJsonInspection()) return;
+              if (
+                declaredLengthExceedsJsonLimit(contentLength) ||
+                !reserveJsonInspection(isPlaybackJsonEndpoint(url, target))
+              ) return;
               readBoundedJson(response)
                 .then((value) => {
                   if (value !== null) inspectJsonValue(url, value);
@@ -883,9 +907,11 @@
                 if (declaredLengthExceedsLimit(contentLength)) return;
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
+                const videoActive = hasRecentVideoActivity();
+                const playbackEndpoint = isPlaybackJsonEndpoint(url, target);
                 const inspectionClass = isJsonObjectResponse
-                  ? "json"
-                  : responseInspectionClass(contentType, url, hasRecentVideoActivity(), target);
+                  ? (videoActive || playbackEndpoint ? "json" : null)
+                  : responseInspectionClass(contentType, url, videoActive, target);
                 if (!inspectionClass) return;
 
                 if (inspectionClass === "json") {
@@ -893,7 +919,7 @@
                     !nativeNumberIsFinite(event.loaded) ||
                     event.loaded > MAX_JSON_RESPONSE_BYTES ||
                     declaredLengthExceedsJsonLimit(contentLength) ||
-                    !reserveJsonInspection()
+                    !reserveJsonInspection(playbackEndpoint)
                   ) return;
                   try {
                     if (isJsonObjectResponse) {
