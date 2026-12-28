@@ -9066,6 +9066,31 @@ describe("opt-in video access", () => {
     state.onAdded({ origins: ["https://*/*"] }); // Another grant must not stack a duplicate.
     assert.equal(event.count, 1);
   });
+
+  test("a permission grant with unreadable settings resolves instead of rejecting", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    const originalGet = chrome.storage.sync.get;
+    chrome.storage.sync.get = async () => {
+      throw new Error("sync storage unavailable");
+    };
+    try {
+      loadBackground(chrome);
+      // The async onAdded listener must swallow the storage failure: an
+      // unhandled rejection here dies in the worker instead of failing closed.
+      await state.onAdded({
+        permissions: ["webRequest", "scripting"],
+        origins: ["https://*/*"],
+      });
+      assert.equal(
+        state.registered.length,
+        0,
+        "unreadable settings must not register the page detectors",
+      );
+    } finally {
+      chrome.storage.sync.get = originalGet;
+    }
+  });
 });
 
 describe("menu row titles", () => {

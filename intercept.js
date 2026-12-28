@@ -420,6 +420,18 @@ chrome.downloads.onCreated.addListener(async (item) => {
 });
 
 chrome.downloads.onChanged.addListener(async (delta) => {
+  try {
+    await handleDownloadChanged(delta);
+  } catch (error) {
+    // Session storage can be unavailable mid-update. The browser copy is
+    // already on disk, so failing safe here (leaving it alone) is the same
+    // outcome as an unknown handoff; it must not surface as an unhandled
+    // rejection in the worker.
+    console.error("Grab: could not process a download state change", error);
+  }
+});
+
+async function handleDownloadChanged(delta) {
   if (await isPending(delta.id)) {
     const state = delta.state && delta.state.current;
     if (isDownloadFinished(state)) {
@@ -450,5 +462,5 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   if (isDownloadFinished(state)) {
     await unclaimDownload(delta.id);
   }
-});
+}
 

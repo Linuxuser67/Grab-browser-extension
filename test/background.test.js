@@ -828,6 +828,23 @@ describe("size-wait interception", () => {
     }
   });
 
+  test("downloads.onChanged settles when session storage is unavailable", async () => {
+    // A rejection here would surface as an unhandled rejection in the worker;
+    // the listener must fail safe (leave the browser copy to the browser).
+    const originalGet = chrome.storage.session.get;
+    chrome.storage.session.get = async () => {
+      throw new Error("session storage unavailable");
+    };
+    try {
+      await listeners["downloads.onChanged"]({
+        id: 46,
+        state: { current: "complete" },
+      });
+    } finally {
+      chrome.storage.session.get = originalGet;
+    }
+  });
+
   test("an outcome-unknown attempt marker blocks a direct replay", async () => {
     chrome._session.set("pendingHandoffAttempt:43", true);
     const item = { ...bigItem(43), fileSize: 200 * MiB, filename: "/downloads/big.iso" };
