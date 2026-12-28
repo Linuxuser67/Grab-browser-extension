@@ -178,6 +178,7 @@ describe("opaque adaptive manifest discovery", () => {
 
     // Assign after detector installation to cover lazily loaded player libraries.
     page.Hls = FakeHls;
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
     const player = new page.Hls();
     const manifestUrl = "/api/playback?session=opaque";
     const levelUrl = "https://cdn.example.com/api/quality?id=720";
@@ -226,6 +227,7 @@ describe("opaque adaptive manifest discovery", () => {
         };
       },
     };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
 
     const player = page.dashjs.MediaPlayer().create();
     assert.strictEqual(player.initialize({}, "https://cdn.example.com/api/manifest?id=opaque"), player);
@@ -270,6 +272,7 @@ describe("opaque adaptive manifest discovery", () => {
       }
     }
     page.shaka = { Player: FakeShakaPlayer };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
 
     const player = new page.shaka.Player();
     const source = "https://cdn.example.com/api/opaque-manifest?session=player";
