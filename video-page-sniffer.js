@@ -69,6 +69,14 @@
   ]);
   const MEDIA_SEGMENT_ID = /^(?:\d{1,20}|[a-f0-9]{16,64}|[a-z0-9_-]{1,96}[-_]\d{1,20}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
   const NAMED_MEDIA_SEGMENT = /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)[._-]?(?:\d{1,20}|[a-f0-9]{16,64})$/i;
+  const MEDIA_SEGMENT_SUFFIXES = [
+    ".ts", ".m4s", ".mp4", ".m4a", ".aac", ".mp3", ".webm", ".mkv",
+    ".mpg", ".mpeg", ".ogg", ".oga", ".opus", ".wav", ".wma", ".flac",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot",
+  ];
+  const MANIFEST_PATH_TOKENS = new Set([
+    "manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash",
+  ]);
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
     while (text.startsWith("<?") || text.startsWith("<!--")) {
@@ -115,21 +123,17 @@
       const basename = pathname.slice(pathname.lastIndexOf("/") + 1);
       const parentPath = pathname.slice(0, pathname.lastIndexOf("/"));
       const parent = parentPath.slice(parentPath.lastIndexOf("/") + 1);
-      const segmentSuffixes = [
-        ".ts", ".m4s", ".mp4", ".m4a", ".aac", ".mp3", ".webm", ".mkv",
-        ".mpg", ".mpeg", ".ogg", ".oga", ".opus", ".wav", ".wma", ".flac",
-        ".woff", ".woff2", ".ttf", ".otf", ".eot",
-      ];
       if (
-        segmentSuffixes.some((suffix) => pathname.endsWith(suffix)) ||
+        MEDIA_SEGMENT_SUFFIXES.some((suffix) => pathname.endsWith(suffix)) ||
         (MEDIA_SEGMENT_DIRECTORY_NAMES.has(parent) && MEDIA_SEGMENT_ID.test(basename)) ||
         NAMED_MEDIA_SEGMENT.test(basename)
       ) return null;
 
-      if (
-        /\\.(?:m3u8?|mpd)$/.test(pathname) ||
-        /(?:^|[\\/._-])(?:manifest|playlist|master|chunklist|stream|live|hls|dash)(?:$|[\\/._-])/.test(pathname)
-      ) return "manifest";
+      if (/\.(?:m3u8?|mpd)$/.test(pathname)) return "manifest";
+      const tokens = pathname.split("/").flatMap((segment) =>
+        segment.split(".").flatMap((part) => part.split("_").flatMap((piece) => piece.split("-")))
+      );
+      if (tokens.some((token) => MANIFEST_PATH_TOKENS.has(token))) return "manifest";
       return videoActive ? "binary" : "manifest";
     } catch {
       return null;
@@ -526,7 +530,7 @@
             if (activeManifestBodyReads >= MAX_CONCURRENT_BODY_READS) return;
             activeManifestBodyReads += 1;
             readPrefix(response, MAX_PREFIX_BYTES)
-              .then((text) => inspectText(url, contentType, text))
+              .then((text) => inspectText(url, text))
               .catch(() => {})
               .finally(() => {
                 activeManifestBodyReads -= 1;
