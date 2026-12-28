@@ -1176,73 +1176,13 @@ describe("per-video menu candidates", () => {
     retiredFrames: new Map(),
   });
 
-  test("a source-less MediaStream player resolves its observed HLS manifest", async () => {
-    const manifest = "https://cdn.example.com/media-stream/master.m3u8";
-    const findings = makeFinds(
-      [{ src: null, blob: false, mediaStream: true, elementId: 901, loadStartedAt: 2000 }],
-      [manifest],
-      new Map([[pathKey(manifest), 1900]]),
-    );
-
-    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
-  });
-
-  test("a source-less MediaSource player resolves its observed DASH manifest", async () => {
-    const manifest = "https://cdn.example.com/media-source/manifest.mpd";
-    const findings = makeFinds(
-      [{ src: null, blob: false, mediaSource: true, elementId: 902, loadStartedAt: 2000 }],
-      [manifest],
-      new Map([[pathKey(manifest), 1900]]),
-    );
-
-    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
-  });
-
-  test("a WebCodecs canvas player resolves its observed manifest", async () => {
-    const manifest = "https://cdn.example.com/webcodecs/master.m3u8";
-    const findings = makeFinds(
-      [{ src: null, blob: false, webCodecsCanvas: true, elementId: 903, loadStartedAt: 2000 }],
-      [manifest],
-      new Map([[pathKey(manifest), 1900]]),
-    );
-
-    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
-  });
-
-  test("opaque players use load timing to select the manifest nearest their own startup", async () => {
-    const manifest = "https://cdn.example.com/webcodecs/manifest.mpd";
-    const findings = makeFinds(
-      [
-        { src: null, blob: false, mediaStream: true, elementId: 904, loadStartedAt: 1000 },
-        { src: null, blob: false, webCodecsCanvas: true, elementId: 905, loadStartedAt: 3000 },
-      ],
-      [manifest],
-      new Map([[pathKey(manifest), 2950]]),
-    );
-
-    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [manifest]);
-  });
-
-  test("opaque players resolve only verified whole-file media observations without a manifest", async () => {
-    const media = "https://cdn.example.com/downloads/opaque-player.mp4";
-    const findings = makeFinds(
-      [{ src: null, blob: false, mediaStream: true, elementId: 906, loadStartedAt: 2000 }],
-      [],
-      new Map([[pathKey(media), 1900]]),
-      [media],
-    );
-    findings.wholeMediaByFrame = new Map([[0, [media]]]);
-    findings.mediaSizesByFrame = new Map([[0, new Map([[pathKey(media), 8 * 1024 * 1024]])]]);
-
-    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [media]);
-  });
-
-  test("opaque player diagnostics do not become menu URLs without a downloadable candidate", async () => {
+  test("source-less synthetic player flags do not resolve manifests", async () => {
+    const manifest = "https://cdn.example.com/player/master.m3u8";
     const findings = makeFinds([
-      { src: null, blob: false, mediaStream: true, elementId: 907, loadStartedAt: 2000 },
-      { src: null, blob: false, mediaSource: true, elementId: 908, loadStartedAt: 2100 },
-      { src: null, blob: false, webCodecsCanvas: true, elementId: 909, loadStartedAt: 2200 },
-    ]);
+      { src: null, blob: false, mediaStream: true, elementId: 901, loadStartedAt: 2000 },
+      { src: null, blob: false, mediaSource: true, elementId: 902, loadStartedAt: 2000 },
+      { src: null, blob: false, webCodecsCanvas: true, elementId: 903, loadStartedAt: 2000 },
+    ], [manifest], new Map([[pathKey(manifest), 1900]]));
 
     assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), []);
   });
@@ -6204,59 +6144,18 @@ describe("context menu: one flat submenu, one click to Grab", () => {
   const sent = (chrome) =>
     chrome._calls.filter(([n]) => n === "handoff").map(([, url]) => url);
 
-  test("shows a disabled diagnostic row for WebCodecs canvas playback", async () => {
+  test("does not create menu rows for source-less synthetic player diagnostics", async () => {
     const { chrome, items } = await build({
       manifestUrl: null,
-      videos: [{
-        src: null,
-        blob: false,
-        webCodecsCanvas: true,
-        elementId: 42,
-        title: "Canvas player",
-      }],
-      title: "Canvas player",
+      videos: [
+        { src: null, blob: false, webCodecsCanvas: true, elementId: 42, title: "Canvas player" },
+        { src: null, blob: true, blobUrl: "blob:https://player.example/mse", mediaSource: true },
+        { src: null, blob: false, mediaStream: true, title: "Live player" },
+      ],
+      title: "Unsupported players",
     });
-    const rows = rowsOf(items);
-
-    assert.deepEqual(rows.map((row) => row.title), [
-      "WebCodecs canvas video detected — no downloadable URL",
-    ]);
-    assert.equal(rows[0].enabled, false);
-    assert.deepEqual(sent(chrome), [], "the diagnostic never initiates a download handoff");
-  });
-
-  test("does not show a MediaSource player without a downloadable URL", async () => {
-    const blobUrl = "blob:https://player.example/media-source";
-    const { chrome, items } = await build({
-      manifestUrl: null,
-      videos: [{
-        src: null,
-        blob: true,
-        blobUrl,
-        mediaSource: true,
-        title: "MSE player",
-      }],
-      title: "MSE player",
-    });
-    const rows = rowsOf(items);
-
-    assert.deepEqual(rows, [], "an unresolved MediaSource player adds no menu item");
-    assert.deepEqual(sent(chrome), [], "the blob URL is never handed off");
-  });
-
-  test("shows a disabled diagnostic row for a MediaStream without a download URL", async () => {
-    const { chrome, items } = await build({
-      manifestUrl: null,
-      videos: [{ src: null, blob: false, mediaStream: true, title: "Live player" }],
-      title: "Live player",
-    });
-    const rows = rowsOf(items);
-
-    assert.deepEqual(rows.map((row) => row.title), [
-      "MediaStream video detected — no downloadable URL",
-    ]);
-    assert.equal(rows[0].enabled, false);
-    assert.deepEqual(sent(chrome), [], "the status row never initiates a handoff");
+    assert.deepEqual(rowsOf(items), []);
+    assert.deepEqual(sent(chrome), []);
   });
 
   test("every row sits directly under the single submenu", async () => {
@@ -10974,46 +10873,14 @@ describe("video item normalization bounds", () => {
     assert.equal(capped[1].loadStartedAt, now + 30_000, "loadStartedAt within +60s is kept");
   });
 
-  test("retains source-less WebCodecs canvas state only with a bounded element identity", () => {
+  test("rejects source-less synthetic media diagnostic flags", () => {
     const bg = loadBackground(makeChrome());
     const videos = bg.normalizeVideoReport([
       { src: null, blob: false, webCodecsCanvas: true, elementId: 42 },
-      { src: null, blob: false, webCodecsCanvas: true, elementId: 1_000_000_001 },
-      { src: null, blob: false, webCodecsCanvas: true },
+      { src: null, blob: false, mediaSource: true, elementId: 43 },
+      { src: null, blob: false, mediaStream: true, elementId: 44 },
     ]);
-
-    assert.equal(videos.length, 1);
-    assert.equal(videos[0].webCodecsCanvas, true);
-    assert.equal(videos[0].elementId, 42);
-    assert.equal(videos[0].src, null);
-  });
-
-  test("retains source-less MediaSource state only with a bounded element identity", () => {
-    const bg = loadBackground(makeChrome());
-    const videos = bg.normalizeVideoReport([
-      { src: null, blob: false, mediaSource: true, elementId: 42 },
-      { src: null, blob: false, mediaSource: true, elementId: 1_000_000_001 },
-      { src: null, blob: false, mediaSource: true },
-    ]);
-
-    assert.equal(videos.length, 1);
-    assert.equal(videos[0].mediaSource, true);
-    assert.equal(videos[0].elementId, 42);
-    assert.equal(videos[0].src, null);
-  });
-
-  test("retains source-less MediaStream items but rejects untyped source-less reports", () => {
-    const bg = loadBackground(makeChrome());
-    const videos = bg.normalizeVideoReport([
-      { src: null, blob: false, mediaStream: true },
-      { src: null, blob: false, mediaStream: false },
-      { src: null, blob: true, blobUrl: "blob:https://player.example/session" },
-    ]);
-
-    assert.equal(videos.length, 2);
-    assert.equal(videos[0].mediaStream, true);
-    assert.equal(videos[0].src, null);
-    assert.equal(videos[1].blob, true);
+    assert.deepEqual(videos, []);
   });
 
   test("strict child-key validation requires canonical path-only keys", () => {
