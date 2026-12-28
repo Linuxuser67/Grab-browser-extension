@@ -184,4 +184,55 @@ describe("bounded JSON playback manifest discovery", () => {
 
     assert.deepEqual(candidates, [], "the traversal stops at its node budget");
   });
+
+
+  test("finds manifest URLs in default text XHR JSON responses during playback", async () => {
+    const body = JSON.stringify({
+      playback: {
+        dash: {
+          url: "/live/stream.mpd?token=xhr-token",
+        },
+      },
+    });
+    class TextXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "";
+        this.responseURL = "https://player.example/api/playback";
+        this.responseText = body;
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/json" : null;
+      }
+      open(method, url) {
+        this.method = method;
+        this.url = url;
+      }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: Buffer.byteLength(body) });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = TextXhr;
+    const candidates = listenForCandidates(page);
+
+    activateVideo(page);
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", xhr.responseURL);
+    xhr.send();
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: "https://player.example/live/stream.mpd?token=xhr-token", kind: "dash" }],
+    );
+  });
 });
