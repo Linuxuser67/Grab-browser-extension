@@ -303,10 +303,69 @@ const MAX_SHADOW_WALK_DEPTH = 64;
 const MAX_SHADOW_WALK_ROOTS = 128;
 const MAX_SHADOW_WALK_VIDEOS = 50; // mirror MAX_VIDEO_ITEMS (video-state.js)
 
-/// All <video> elements under `root`, piercing open shadow roots (custom
-/// players). Closed roots are unreachable by design, and their media events
-/// never reach the document listener. `onShadowRoot`, when given, sees each
-/// open root during the same walk, so the caller needs no second traversal.
+// Read a web component's ShadowRoot in the isolated extension world. Ordinary
+// element.shadowRoot intentionally returns null for closed roots; Chromium and
+// Firefox expose an extension-only accessor for those custom-element hosts.
+function accessibleShadowRoot(host) {
+  if (!host) return null;
+
+  try {
+    const openRoot = host.shadowRoot;
+    if (openRoot && openRoot.host === host &&
+        typeof openRoot.querySelectorAll === "function") return openRoot;
+  } catch {
+    // A host with an unusual or replaced getter must not stop other discovery.
+  }
+
+  // Closed roots are used by web-component players. Avoid an extension API
+  // call for every ordinary DOM element on large pages.
+  let isCustomElementHost = false;
+  try {
+    isCustomElementHost =
+      typeof host.localName === "string" && host.localName.includes("-");
+  } catch {
+    return null;
+  }
+  if (!isCustomElementHost) return null;
+
+  let root = null;
+  try {
+    if (typeof chrome !== "undefined" && chrome.dom &&
+        typeof chrome.dom.openOrClosedShadowRoot === "function") {
+      root = chrome.dom.openOrClosedShadowRoot(host);
+    }
+  } catch {
+    // The Firefox property fallback below remains available.
+  }
+  if (!root) {
+    try {
+      if (typeof browser !== "undefined" && browser.dom &&
+          typeof browser.dom.openOrClosedShadowRoot === "function") {
+        root = browser.dom.openOrClosedShadowRoot(host);
+      }
+    } catch {
+      // Extension API access is optional in hardened browser contexts.
+    }
+  }
+  if (!root) {
+    try {
+      root = host.openOrClosedShadowRoot || null;
+    } catch {
+      // Firefox exposes its closed-root accessor as an Element property.
+    }
+  }
+
+  try {
+    return root && root.host === host &&
+      typeof root.querySelectorAll === "function" ? root : null;
+  } catch {
+    return null;
+  }
+}
+
+/// All <video> elements under `root`, piercing open roots and extension-accessible
+/// closed roots on custom-element hosts. Media events don't leave shadow roots;
+/// `onShadowRoot` wires each discovered root during the same bounded walk.
 function allVideos(root, onShadowRoot) {
   const out = [];
   if (!root || !root.querySelectorAll) return out;
@@ -333,10 +392,11 @@ function allVideos(root, onShadowRoot) {
       continue;
     }
     for (const el of elements) {
-      if (!el.shadowRoot) continue;
+      const shadowRoot = accessibleShadowRoot(el);
+      if (!shadowRoot) continue;
       if (rootsWalked + stack.length >= MAX_SHADOW_WALK_ROOTS) break;
-      if (onShadowRoot) onShadowRoot(el.shadowRoot);
-      stack.push({ root: el.shadowRoot, depth: depth + 1 });
+      if (onShadowRoot) onShadowRoot(shadowRoot);
+      stack.push({ root: shadowRoot, depth: depth + 1 });
     }
   }
   return out;
@@ -731,26 +791,38 @@ if (
     return wiredShadowRoots;
   }
 
-  /// Inspect only a newly inserted subtree for open shadow roots. This catches
-  /// players mounted after startup without returning to page-wide scans on
-  /// ordinary media events. Each discovered root gets its own child observer.
-  function wireShadowRootsInSubtree(node) {
-    if (!node || (node.nodeType !== 1 && node.nodeType !== 11)) return false;
+  /// Inspect inserted subtrees without returning to page-wide scans on
+  /// ordinary media events. Root and depth budgets match the full video walk.
+  function wireShadowRootsInSubtree(node, depth = 0, budget = { roots: 0 }) {
+    if (
+      !node ||
+      (node.nodeType !== 1 && node.nodeType !== 11) ||
+      depth > MAX_SHADOW_WALK_DEPTH ||
+      budget.roots >= MAX_SHADOW_WALK_ROOTS
+    ) return false;
     let discovered = false;
     const inspectHost = (host) => {
-      if (!host || !host.shadowRoot) return;
-      const root = host.shadowRoot;
+      if (budget.roots >= MAX_SHADOW_WALK_ROOTS) return;
+      const root = accessibleShadowRoot(host);
+      if (!root) return;
+      budget.roots += 1;
       if (!shadowRootsWired.has(root)) discovered = true;
       wireShadowRoot(root);
-      if (wireShadowRootsInSubtree(root)) discovered = true;
+      if (depth < MAX_SHADOW_WALK_DEPTH &&
+          wireShadowRootsInSubtree(root, depth + 1, budget)) discovered = true;
     };
     if (node.nodeType === 1) inspectHost(node);
     // A leaf cannot contain another shadow host. Inspect the node itself first
     // so an ordinary element with its own open root is still discovered.
-    if (node.childElementCount === 0) return discovered;
+    if (
+      node.childElementCount === 0 ||
+      depth >= MAX_SHADOW_WALK_DEPTH ||
+      budget.roots >= MAX_SHADOW_WALK_ROOTS
+    ) return discovered;
     if (typeof node.querySelectorAll === "function") {
       for (const host of node.querySelectorAll("*")) {
-        if (host.shadowRoot) inspectHost(host);
+        if (budget.roots >= MAX_SHADOW_WALK_ROOTS) break;
+        inspectHost(host);
       }
     }
     return discovered;
@@ -783,11 +855,13 @@ if (
       if (!covered) roots.push(node);
     }
     let discovered = false;
+    const discoveryBudget = { roots: 0 };
     for (const node of roots) {
+      if (discoveryBudget.roots >= MAX_SHADOW_WALK_ROOTS) break;
       const connected =
         node.nodeType === 11 && node.host ? node.host.isConnected : node.isConnected;
       if (!connected) continue;
-      if (wireShadowRootsInSubtree(node)) discovered = true;
+      if (wireShadowRootsInSubtree(node, 0, discoveryBudget)) discovered = true;
     }
     if (discovered) {
       // The scan itself was delayed and batched, so don't add a second
@@ -806,9 +880,8 @@ if (
       scheduleReport();
       return;
     }
-    if (node.childElementCount === 0 && !(node.nodeType === 1 && node.shadowRoot)) {
-      return;
-    }
+    if (node.childElementCount === 0 &&
+        !(node.nodeType === 1 && accessibleShadowRoot(node))) return;
     pendingShadowNodes.add(node);
     // Throttle, rather than reset, so a continuously mutating page cannot
     // postpone discovery indefinitely.
@@ -871,7 +944,10 @@ if (
     for (const node of event.composedPath()) {
       if (!node) continue;
       if (node.nodeType === 11 && node.host) wireShadowRoot(node);
-      if (node.shadowRoot) wireShadowRoot(node.shadowRoot);
+      if (node.nodeType === 1) {
+        const shadowRoot = accessibleShadowRoot(node);
+        if (shadowRoot) wireShadowRoot(shadowRoot);
+      }
     }
   }
   document.addEventListener("click", wireShadowRootsOnPath, true);
