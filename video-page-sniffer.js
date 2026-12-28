@@ -98,7 +98,7 @@
   const JSON_PLAYBACK_PATH_TOKENS = new Set([
     "playback", "player", "video", "videos", "stream", "streams", "live",
     "manifest", "manifests", "playlist", "playlists", "master", "chunklist",
-    "hls", "dash", "media", "source", "sources",
+    "hls", "dash", "media", "graphql",
   ]);
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -160,7 +160,7 @@
     if (streamingManifestContentType(contentType)) return "manifest";
     if (TEXT_MANIFEST_CONTENT_TYPES.has(normalizedContentType(contentType))) return "text-manifest";
     if (jsonContentType(contentType)) {
-      return videoActive || isPlaybackJsonEndpoint(url, target) ? "json" : null;
+      return isPlaybackJsonEndpoint(url, target) ? "json" : null;
     }
     if (!genericContentType(contentType)) return null;
     try {
@@ -298,8 +298,8 @@
       activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
     }
 
-    function reserveJsonInspection(allowPlaybackPath = false) {
-      if ((!allowPlaybackPath && !hasRecentVideoActivity()) || activeJsonBodyReads >= 1) return false;
+    function reserveJsonInspection() {
+      if (activeJsonBodyReads >= 1) return false;
       const now = Date.now();
       if (
         jsonInspectionWindowStartedAt === 0 ||
@@ -473,9 +473,17 @@
 
     function manifestKindFromUrl(url, hint) {
       const pathname = url.pathname.toLowerCase();
-      if (/\.m3u8?$/.test(pathname)) return "hls";
-      if (/\.mpd$/.test(pathname)) return "dash";
-      return hint || null;
+      let urlKind = null;
+      if (/\.m3u8?$/.test(pathname)) urlKind = "hls";
+      else if (/\.mpd$/.test(pathname)) urlKind = "dash";
+      if (!urlKind) {
+        for (const key of ["format", "type", "ext", "manifest", "protocol"]) {
+          urlKind = manifestKindFromHint(url.searchParams.get(key));
+          if (urlKind) break;
+        }
+      }
+      if (urlKind && hint && urlKind !== hint) return null;
+      return urlKind || hint || null;
     }
 
     // Only accept explicit manifest URLs or URL values under HLS/DASH fields.
@@ -803,7 +811,7 @@
                 : null;
               if (
                 declaredLengthExceedsJsonLimit(contentLength) ||
-                !reserveJsonInspection(isPlaybackJsonEndpoint(url, target))
+                !reserveJsonInspection()
               ) return;
               readBoundedJson(response)
                 .then((value) => {
@@ -910,7 +918,7 @@
                 const videoActive = hasRecentVideoActivity();
                 const playbackEndpoint = isPlaybackJsonEndpoint(url, target);
                 const inspectionClass = isJsonObjectResponse
-                  ? (videoActive || playbackEndpoint ? "json" : null)
+                  ? (playbackEndpoint ? "json" : null)
                   : responseInspectionClass(contentType, url, videoActive, target);
                 if (!inspectionClass) return;
 
@@ -919,7 +927,7 @@
                     !nativeNumberIsFinite(event.loaded) ||
                     event.loaded > MAX_JSON_RESPONSE_BYTES ||
                     declaredLengthExceedsJsonLimit(contentLength) ||
-                    !reserveJsonInspection(playbackEndpoint)
+                    !reserveJsonInspection()
                   ) return;
                   try {
                     if (isJsonObjectResponse) {
