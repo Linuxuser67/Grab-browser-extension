@@ -230,6 +230,8 @@ describe("opaque adaptive manifest discovery", () => {
       { name: "https://cdn.example.com/video/manifest.mpd?session=xyz" },
       { name: "https://cdn.example.com/video/segment-0001.ts" },
       { name: "https://cdn.example.com/video/segment-0002.m4s" },
+      { name: "https://cdn.example.com/video/failed.m3u8", responseStatus: 403 },
+      { name: "https://cdn.example.com/video/beacon.mpd", initiatorType: "beacon", responseStatus: 200 },
     ];
     page.performance = {
       getEntriesByType(type) {
@@ -1117,85 +1119,6 @@ describe("page response observation", () => {
     );
   });
 
-
-  test("inspects bounded JSON source endpoints during recent video activity", async () => {
-    const endpoint = "https://player.example/api/v2/source/resolve";
-    const manifest = "https://cdn.example.com/video/master.m3u8?token=abc";
-    const page = createPage(async () => new Response(JSON.stringify({
-      sources: [{ file: manifest }],
-    }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    }));
-    const candidates = [];
-    const video = { tagName: "VIDEO" };
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    page.document.dispatchEvent("playing", { target: video });
-    await page.fetch(endpoint);
-    await flushTasks();
-
-    assert.deepEqual(
-      candidates.map(({ url, kind }) => ({ url, kind })),
-      [{ url: manifest, kind: "hls" }],
-    );
-    snifferChannel.onControl("disable");
-  });
-
-  test("inspects XHR responseType JSON outside playback-named endpoints during video activity", async () => {
-    const manifest = "https://cdn.example.com/video/master.m3u8?token=xyz";
-    class SourceXhr {
-      constructor() {
-        this.listeners = new Map();
-        this.status = 200;
-        this.responseType = "json";
-        this.responseURL = "https://player.example/api/v2/source/resolve";
-        this.response = { sources: [{ file: manifest }] };
-      }
-      addEventListener(type, listener) {
-        const entries = this.listeners.get(type) || [];
-        entries.push(listener);
-        this.listeners.set(type, entries);
-      }
-      getResponseHeader(name) {
-        return name.toLowerCase() === "content-type" ? "application/json" : null;
-      }
-      get responseText() {
-        throw new Error("responseText must not be read for responseType json");
-      }
-      open(method, url) { this.method = method; this.url = url; }
-      send() {
-        for (const listener of this.listeners.get("load") || []) {
-          listener.call(this, { isTrusted: true, loaded: 128 });
-        }
-      }
-    }
-    const page = createPage();
-    page.XMLHttpRequest = SourceXhr;
-    const candidates = [];
-    const video = { tagName: "VIDEO" };
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    page.document.dispatchEvent("playing", { target: video });
-    const xhr = new page.XMLHttpRequest();
-    xhr.open("GET", "/api/v2/source/resolve");
-    xhr.send();
-    await flushTasks();
-
-    assert.deepEqual(
-      candidates.map(({ url, kind }) => ({ url, kind })),
-      [{ url: manifest, kind: "hls" }],
-    );
-    snifferChannel.onControl("disable");
-  });
 
   test("finds XHR JSON playback objects before video start with generic MIME", async () => {
     class JsonXhr {

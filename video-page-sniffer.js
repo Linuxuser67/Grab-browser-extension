@@ -14,6 +14,11 @@
   const nativeMathMax = Math.max;
   const nativeUint8Array = Uint8Array;
   const nativeUrl = URL;
+  const nativePerformance = page.performance || null;
+  const nativePerformanceGetEntriesByType =
+    nativePerformance && typeof nativePerformance.getEntriesByType === "function"
+      ? nativePerformance.getEntriesByType
+      : null;
   const nativeTextDecoder = TextDecoder;
   const nativeTextDecode = nativeTextDecoder && nativeTextDecoder.prototype &&
     nativeTextDecoder.prototype.decode;
@@ -26,6 +31,9 @@
   const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
   const INSTALL_FLAG = "__grabVideoResponseSnifferV1";
   const MAX_PREFIX_BYTES = 16 * 1024;
+  const MAX_RESOURCE_TIMING_ENTRIES = 128;
+  const MAX_RESOURCE_TIMING_MANIFESTS_PER_SCAN = 8;
+  const RESOURCE_TIMING_SCAN_INTERVAL_MS = 1000;
   // XHR exposes the entire responseText, unlike fetch's streamed prefix read.
   // Bound that materialization separately from the smaller signature prefix.
   const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
@@ -248,6 +256,7 @@
     let lastBinaryReadAt = 0;
     let lastVideoActivityAt = 0;
     let lastPageConfigScanAt = 0;
+    let lastResourceTimingScanAt = 0;
     const videoActivityListeners = [];
     let removeVideoActivityListeners = () => {};
     const activeReaders = new Set();
@@ -261,6 +270,7 @@
         if (tagName && nativeString(tagName).toUpperCase() === "VIDEO") {
           lastVideoActivityAt = Date.now();
           scanPageConfigManifests();
+          scanResourceTimingManifests();
         }
       } catch {
         // Page-owned event targets are optional evidence only.
@@ -330,6 +340,72 @@
         Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
     }
 
+    // Resource Timing can retain manifest requests made before this detector
+    // started listening. Backfill only explicit playlist suffixes; never read
+    // response bodies or promote ordinary media resources.
+    function scanResourceTimingManifests() {
+      if (
+        !active ||
+        !hasRecentVideoActivity() ||
+        !nativePerformance ||
+        typeof nativePerformanceGetEntriesByType !== "function"
+      ) return;
+      const now = Date.now();
+      if (now - lastResourceTimingScanAt < RESOURCE_TIMING_SCAN_INTERVAL_MS) return;
+      lastResourceTimingScanAt = now;
+
+      let entries;
+      try {
+        entries = nativeReflectApply(
+          nativePerformanceGetEntriesByType,
+          nativePerformance,
+          ["resource"],
+        );
+      } catch {
+        return;
+      }
+      if (!entries || !Number.isSafeInteger(entries.length) || entries.length <= 0) return;
+
+      const first = nativeMathMax(0, entries.length - MAX_RESOURCE_TIMING_ENTRIES);
+      let reported = 0;
+      for (let index = first; index < entries.length; index += 1) {
+        if (reported >= MAX_RESOURCE_TIMING_MANIFESTS_PER_SCAN) break;
+        let entry;
+        let rawUrl;
+        try {
+          entry = entries[index];
+          rawUrl = entry && entry.name;
+        } catch {
+          continue;
+        }
+        if (!entry || entry.initiatorType === "beacon") continue;
+        const responseStatus = entry.responseStatus;
+        if (
+          nativeNumberIsFinite(responseStatus) &&
+          (responseStatus >= 400 || responseStatus === 204 || responseStatus === 205)
+        ) continue;
+        if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > 8192) continue;
+
+        let parsed;
+        try {
+          parsed = new nativeUrl(rawUrl, target.location && target.location.href);
+        } catch {
+          continue;
+        }
+        const pathname = parsed.pathname.toLowerCase();
+        const kind = /\.(?:m3u8?|m3u)$/.test(pathname)
+          ? "hls"
+          : /\.mpd$/.test(pathname)
+            ? "dash"
+            : null;
+        if (!kind) continue;
+        const normalized = normalizeObservedResponseUrl(parsed.href);
+        if (!normalized) continue;
+        postCandidate(normalized, kind, true);
+        reported += 1;
+      }
+    }
+
     function postCandidate(rawUrl, kind, allowManifestPath = false, source = null) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
       const url = normalizeHttpUrl(rawUrl, target, true, allowManifestPath);
@@ -368,6 +444,7 @@
       if (active) {
         lastVideoActivityAt = Date.now();
         scanPageConfigManifests();
+        scanResourceTimingManifests();
       }
     };
     installVideoActivityListeners();
@@ -812,7 +889,7 @@
         text = text.slice(-remaining);
         charsScanned += text.length;
 
-        const pattern = /https?:\\?\/\\?\/[^"'\s<>]{1,8192}?\.(?:m3u8?|mpd)[^"'\s<>]*/gi;
+        const pattern = /(?:https?:\\?\/\\?\/|\\?\/|\.{1,2}\\?\/)[^"'\s<>]{1,8192}?\.(?:m3u8?|mpd)[^"'\s<>]*/gi;
         let match;
         while (
           candidatesSent < MAX_PAGE_CONFIG_MANIFESTS &&
