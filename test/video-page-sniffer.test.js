@@ -142,81 +142,6 @@ describe("opaque manifest body signatures", () => {
     );
   });
 
-  test("does not inspect unrelated JSON responses during active video playback", async () => {
-    const body = JSON.stringify({
-      hls_url: "https://cdn.example.com/live/master.m3u8",
-    });
-    let cloneCalls = 0;
-    const page = createPage(async () => {
-      const response = new Response(body, {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-      const nativeClone = response.clone.bind(response);
-      response.clone = () => {
-        cloneCalls += 1;
-        return nativeClone();
-      };
-      return response;
-    });
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-
-    activateVideo(page);
-    const response = await page.fetch("https://player.example/api/account/settings");
-    assert.equal(await response.text(), body, "the page receives the original response");
-    await flushTasks();
-
-    assert.equal(cloneCalls, 0, "unrelated JSON must not be cloned during playback");
-    assert.deepEqual(candidates, []);
-  });
-
-  test("finds explicit HLS/DASH manifest URLs in a GraphQL POST response", async () => {
-    const requestBody = JSON.stringify({
-      operationName: "Playback",
-      variables: { episodeId: "episode-1" },
-    });
-    const responseBody = JSON.stringify({
-      data: {
-        playback: {
-          hls_manifest_url: "https://cdn.example.com/graphql/master",
-          dash_manifest_url: "https://cdn.example.com/graphql/stream?format=mpd",
-        },
-      },
-    });
-    const page = createPage(async (_url, options) => {
-      assert.equal(options.method, "POST");
-      assert.equal(options.body, requestBody);
-      return new Response(responseBody, {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    });
-    const candidates = listenForCandidates(page);
-
-    installSniffer(page);
-    const response = await page.fetch("https://player.example/graphql", {
-      method: "POST",
-      body: requestBody,
-    });
-    assert.equal(await response.text(), responseBody);
-    await flushTasks();
-
-    assert.deepEqual(
-      candidates.map(({ url, kind }) => ({ url, kind })),
-      [
-        { url: "https://cdn.example.com/graphql/master", kind: "hls" },
-        { url: "https://cdn.example.com/graphql/stream?format=mpd", kind: "dash" },
-      ],
-    );
-    assert.ok(
-      candidates.every((candidate) => !JSON.stringify(candidate).includes("episode-1")),
-      "request body values are never forwarded as candidates",
-    );
-  });
-
   test("does not recognize Smooth Streaming, SMIL or Adobe F4M", () => {
     assert.equal(detectManifestKind("<SmoothStreamingMedia MajorVersion=\"2\">"), null);
     assert.equal(detectManifestKind('<?xml version="1.0"?><smil><body>'), null);
@@ -281,6 +206,85 @@ describe("page response observation", () => {
       listener({ target: { tagName: "VIDEO" } });
     }
   }
+
+  test("does not inspect unrelated JSON responses during active video playback", async () => {
+    const body = JSON.stringify({
+      hls_url: "https://cdn.example.com/live/master.m3u8",
+    });
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    const response = await page.fetch("https://player.example/api/account/settings");
+    assert.equal(await response.text(), body, "the page receives the original response");
+    await flushTasks();
+
+    assert.equal(cloneCalls, 0, "unrelated JSON must not be cloned during playback");
+    assert.deepEqual(candidates, []);
+  });
+
+  test("finds explicit HLS/DASH manifest URLs in a GraphQL POST response", async () => {
+    const requestBody = JSON.stringify({
+      operationName: "Playback",
+      variables: { episodeId: "episode-1" },
+    });
+    const responseBody = JSON.stringify({
+      data: {
+        playback: {
+          hls_manifest_url: "https://cdn.example.com/graphql/master",
+          dash_manifest_url: "https://cdn.example.com/graphql/stream?format=mpd",
+        },
+      },
+    });
+    const page = createPage(async (_url, options) => {
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, requestBody);
+      return new Response(responseBody, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const candidates = const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const response = await page.fetch("https://player.example/graphql", {
+      method: "POST",
+      body: requestBody,
+    });
+    assert.equal(await response.text(), responseBody);
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/graphql/master", kind: "hls" },
+        { url: "https://cdn.example.com/graphql/stream?format=mpd", kind: "dash" },
+      ],
+    );
+    assert.ok(
+      candidates.every((candidate) => !JSON.stringify(candidate).includes("episode-1")),
+      "request body values are never forwarded as candidates",
+    );
+  });
 
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
