@@ -14,11 +14,6 @@
   const nativeMathMax = Math.max;
   const nativeUint8Array = Uint8Array;
   const nativeUrl = URL;
-  const nativePerformance = page && page.performance || null;
-  const nativePerformanceGetEntriesByType =
-    nativePerformance && typeof nativePerformance.getEntriesByType === "function"
-      ? nativePerformance.getEntriesByType
-      : null;
   const nativeTextDecoder = TextDecoder;
   const nativeTextDecode = nativeTextDecoder && nativeTextDecoder.prototype &&
     nativeTextDecoder.prototype.decode;
@@ -237,6 +232,21 @@
   function installPageSniffer(target) {
     if (!target || typeof target.addEventListener !== "function" ||
         typeof target.postMessage !== "function") return false;
+
+    // Capture from the actual target document at installation time. Tests
+    // install the sniffer into a supplied page object after loading this file.
+    let nativePerformance = null;
+    let nativePerformanceGetEntriesByType = null;
+    try {
+      nativePerformance = target.performance || null;
+      nativePerformanceGetEntriesByType =
+        nativePerformance && typeof nativePerformance.getEntriesByType === "function"
+          ? nativePerformance.getEntriesByType
+          : null;
+    } catch {
+      // Resource Timing is optional; the response and player hooks remain active.
+    }
+
     try {
       if (target[INSTALL_FLAG]) return false;
       Object.defineProperty(target, INSTALL_FLAG, { value: true });
