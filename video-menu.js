@@ -2268,6 +2268,7 @@ async function onManifestBodyDetection(msg, sender) {
   const tabId = sender && sender.tab && sender.tab.id;
   if (tabId == null || tabId < 0) return;
   if (msg.kind !== "hls" && msg.kind !== "dash") return;
+  if (msg.source !== undefined && msg.source !== "player-api") return;
   if (typeof msg.url !== "string" || !fitsGrabUrl(msg.url)) return;
 
   let parsed;
