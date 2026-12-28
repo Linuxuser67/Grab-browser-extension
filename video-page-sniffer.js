@@ -458,74 +458,23 @@
       return true;
     }
 
-    /// Observe lazy global assignments without polling or scanning DOM nodes.
-    function observePlayerGlobal(name, onValue) {
-      let descriptor;
-      let initialValue;
-      try {
-        descriptor = Object.getOwnPropertyDescriptor(target, name);
-        initialValue = target[name];
-      } catch {
-        return;
-      }
-      try { onValue(initialValue); } catch {}
-      if (
-        descriptor?.configurable === false ||
-        (descriptor && "value" in descriptor && descriptor.writable === false) ||
-        (descriptor && !("value" in descriptor) && typeof descriptor.set !== "function")
-      ) return;
+    function captureAvailablePlayerLibraries() {
+      if (!active) return;
+      try { hookHlsConstructor(target.Hls); } catch {}
+      try { hookDashjs(target.dashjs); } catch {}
+      try { hookShakaPlayerLibrary(target.shaka); } catch {}
+    }
 
-      let currentValue = descriptor && "value" in descriptor ? descriptor.value : initialValue;
-      let assigned = false;
-      const getter = function () {
-        return typeof descriptor?.get === "function"
-          ? nativeReflectApply(descriptor.get, this, [])
-          : currentValue;
-      };
-      const setter = function (value) {
-        assigned = true;
-        if (typeof descriptor?.set === "function") {
-          nativeReflectApply(descriptor.set, this, [value]);
-          if (typeof descriptor.get !== "function") currentValue = value;
-        } else {
-          currentValue = value;
-        }
-        let observed;
-        try { observed = getter.call(this); } catch { observed = currentValue; }
-        try { onValue(observed); } catch {}
-      };
-      try {
-        Object.defineProperty(target, name, {
-          configurable: true,
-          enumerable: descriptor ? descriptor.enumerable : true,
-          get: getter,
-          set: setter,
-        });
-      } catch {
-        return;
+    function onPlayerLibraryScriptLoad(event) {
+      const script = event && event.target;
+      const tagName = script && (script.tagName || script.nodeName);
+      if (typeof tagName === "string" && tagName.toUpperCase() === "SCRIPT") {
+        captureAvailablePlayerLibraries();
       }
-      playerSourceRestorers.push(() => {
-        try {
-          const current = Object.getOwnPropertyDescriptor(target, name);
-          if (current?.get !== getter || current?.set !== setter) return;
-          if (descriptor) {
-            if ("value" in descriptor) {
-              Object.defineProperty(target, name, { ...descriptor, value: currentValue });
-            } else {
-              Object.defineProperty(target, name, descriptor);
-            }
-          } else if (assigned) {
-            Object.defineProperty(target, name, {
-              configurable: true,
-              enumerable: true,
-              writable: true,
-              value: currentValue,
-            });
-          } else {
-            delete target[name];
-          }
-        } catch {}
-      });
+    }
+
+    function onPlayerDocumentReady() {
+      captureAvailablePlayerLibraries();
     }
 
     function capturePlayerManifest(rawUrl, kind) {
@@ -663,10 +612,19 @@
 
     function installPlayerSourceHooks() {
       if (!active || playerSourceHooksInstalled) return;
+      const document = target.document;
+      if (!document || typeof document.addEventListener !== "function") return;
       playerSourceHooksInstalled = true;
-      observePlayerGlobal("Hls", hookHlsConstructor);
-      observePlayerGlobal("dashjs", hookDashjs);
-      observePlayerGlobal("shaka", hookShakaPlayerLibrary);
+      document.addEventListener("load", onPlayerLibraryScriptLoad, true);
+      document.addEventListener("DOMContentLoaded", onPlayerDocumentReady, { once: true });
+      playerSourceRestorers.push(() => {
+        document.removeEventListener("load", onPlayerLibraryScriptLoad, true);
+        document.removeEventListener("DOMContentLoaded", onPlayerDocumentReady, { once: true });
+      });
+      captureAvailablePlayerLibraries();
+      if (document.readyState && document.readyState !== "loading") {
+        captureAvailablePlayerLibraries();
+      }
     }
 
     function restorePlayerSourceHooks() {
