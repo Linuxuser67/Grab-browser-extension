@@ -134,7 +134,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   });
   const manifestPath = path.join(extensionDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.permissions = [...new Set([...manifest.permissions, "scripting", "tabs"])];
+  manifest.permissions = [...new Set([...manifest.permissions, "scripting"])];
   manifest.host_permissions = [...new Set([...manifest.host_permissions, "http://example.com/*"])];
   manifest.optional_permissions = manifest.optional_permissions.filter((name) => name !== "scripting");
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
@@ -223,37 +223,6 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
 
   browserCdp = openCdpPipe(browser);
 
-  const created = await browserCdp.send("Target.createTarget", { url: pageUrl });
-  const pageTargets = await waitFor(
-    () => browserCdp.send("Target.getTargets"),
-    (targets) => targets.targetInfos.some((target) =>
-      target.targetId === created.targetId && target.type === "page"
-    ),
-    10_000,
-    "test page target",
-  );
-  const pageTarget = pageTargets.targetInfos.find((target) =>
-    target.targetId === created.targetId && target.type === "page"
-  );
-  pageSessionId = (await browserCdp.send("Target.attachToTarget", {
-    targetId: pageTarget.targetId,
-    flatten: true,
-  })).sessionId;
-  await browserCdp.send("Page.enable", {}, pageSessionId);
-  await browserCdp.send("Runtime.enable", {}, pageSessionId);
-  await waitFor(
-    () => evaluate(browserCdp, "document.readyState === 'complete' && !!document.querySelector('iframe') && !!document.querySelector('#timing')", pageSessionId),
-    Boolean,
-    10_000,
-    "page load",
-  );
-  await waitFor(
-    () => evaluate(browserCdp, "performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/timing/master.m3u8'))", pageSessionId),
-    Boolean,
-    5_000,
-    "Resource Timing entry",
-  );
-
   const workerTargets = await waitFor(
     () => browserCdp.send("Target.getTargets"),
     (targets) => targets.targetInfos.some((target) =>
@@ -274,11 +243,48 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     flatten: true,
   })).sessionId;
 
+  const createdTab = await evaluate(
+    browserCdp,
+    "(async () => { const tab = await chrome.tabs.create({ url: " +
+      JSON.stringify(pageUrl) +
+      ", active: true }); return { tabId: tab.id, url: tab.url }; })()",
+    workerSessionId,
+  );
+  assert.equal(createdTab.url, pageUrl);
+
+  const pageTargets = await waitFor(
+    () => browserCdp.send("Target.getTargets"),
+    (targets) => targets.targetInfos.some((target) =>
+      target.type === "page" && target.url === pageUrl
+    ),
+    10_000,
+    "test page target created by the extension",
+  );
+  const pageTarget = pageTargets.targetInfos.find((target) =>
+    target.type === "page" && target.url === pageUrl
+  );
+  pageSessionId = (await browserCdp.send("Target.attachToTarget", {
+    targetId: pageTarget.targetId,
+    flatten: true,
+  })).sessionId;
+  await browserCdp.send("Page.enable", {}, pageSessionId);
+  await browserCdp.send("Runtime.enable", {}, pageSessionId);
+  await waitFor(
+    () => evaluate(browserCdp, "document.readyState === 'complete' && !!document.querySelector('iframe') && !!document.querySelector('#timing')", pageSessionId),
+    Boolean,
+    10_000,
+    "page load",
+  );
+  await waitFor(
+    () => evaluate(browserCdp, "performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/timing/master.m3u8'))", pageSessionId),
+    Boolean,
+    5_000,
+    "Resource Timing entry",
+  );
+
   const workerExpression =
     "(async () => {" +
-    "const tabs = await chrome.tabs.query({});" +
-    "const tab = tabs.find((item) => item.url === " + JSON.stringify(pageUrl) + ");" +
-    "if (!tab) throw new Error('The test tab is not visible to the extension');" +
+    "const tab = await chrome.tabs.get(" + createdTab.tabId + ");" +
     "const raw = await chrome.scripting.executeScript({" +
     "target: { tabId: tab.id, allFrames: true }, func: grabPageScan" +
     "});" +
