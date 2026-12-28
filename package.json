@@ -1,9 +1,13 @@
 {
   "private": true,
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "pretest": "npm run lint",
+    "test": "node --test test/*.test.js",
+    "lint": "eslint ."
   },
   "devDependencies": {
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
     "jsdom": "31.3.0"
   }
 }
