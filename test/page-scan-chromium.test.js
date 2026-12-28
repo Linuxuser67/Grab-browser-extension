@@ -59,8 +59,9 @@ function openCdpPipe(browser) {
       const entry = pending.get(message.id);
       if (!entry) continue;
       pending.delete(message.id);
-      if (message.error) entry.reject(new Error(message.error.message || "CDP error"));
-      else entry.resolve(message.result);
+      if (message.error) {
+        entry.reject(new Error(entry.method + ": " + (message.error.message || "CDP error")));
+      } else entry.resolve(message.result);
     }
   });
   browser.on("exit", (code, signal) => {
@@ -79,7 +80,7 @@ function openCdpPipe(browser) {
         ...(sessionId ? { sessionId } : {}),
       }) + "\0";
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        pending.set(id, { resolve, reject, method });
         commandInput.write(payload, (error) => {
           if (!error) return;
           pending.delete(id);
