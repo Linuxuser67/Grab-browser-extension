@@ -772,7 +772,6 @@
         let prefix = new nativeUint8Array(nativeMathMin(limit, MAX_PREFIX_BYTES));
         let length = 0;
         let complete = false;
-        let overflowed = false;
         timeout = nativeSetTimeout(() => {
           if (reader) {
             const cancelled = reader.cancel();
@@ -800,7 +799,6 @@
           const count = nativeMathMin(result.value.byteLength, limit - length);
           prefix.set(result.value.subarray(0, count), length);
           length += count;
-          if (count < result.value.byteLength) overflowed = true;
           if (count === 0) break;
         }
 
