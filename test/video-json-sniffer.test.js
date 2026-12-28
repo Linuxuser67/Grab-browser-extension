@@ -199,6 +199,28 @@ describe("bounded JSON playback manifest discovery", () => {
     assert.deepEqual(candidates, [], "a timeout must not make a JSON prefix look complete");
   });
 
+  test("does not promote protocol labels or version strings into relative manifest URLs", async () => {
+    const body = JSON.stringify({
+      hls: "1.5.13",
+      dash: "auto",
+      nested: {
+        hls: "true",
+        dash: "unknown",
+      },
+    });
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const candidates = listenForCandidates(page);
+
+    installSniffer(page);
+    await page.fetch("https://player.example/api/playback");
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
+  });
+
   test("bounds XHR JSON traversal on a playback endpoint before video start", async () => {
     const response = {};
     for (let index = 0; index < 2200; index += 1) response["field" + index] = "ordinary value";
