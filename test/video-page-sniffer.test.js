@@ -1890,6 +1890,18 @@ describe("isolated response-sniffer bridge", () => {
       });
       deliver({
         type: "candidate",
+        url: "https://cdn.example.com/api/player-source?token=opaque",
+        kind: "hls",
+        source: "player-api",
+      });
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/api/untrusted-source",
+        kind: "hls",
+        source: "arbitrary",
+      });
+      deliver({
+        type: "candidate",
         url: "https://user:pass@cdn.example.com/opaque",
         kind: "hls",
       });
@@ -1904,11 +1916,17 @@ describe("isolated response-sniffer bridge", () => {
         kind: "auto",
       });
 
-      assert.equal(sent.length, 1);
+      assert.equal(sent.length, 2);
       assert.deepEqual(sent[0], {
         type: "grab-manifest-body-detected",
         url: "https://cdn.example.com/api/opaque?token=abc",
         kind: "dash",
+      });
+      assert.deepEqual(sent[1], {
+        type: "grab-manifest-body-detected",
+        url: "https://cdn.example.com/api/player-source?token=opaque",
+        kind: "hls",
+        source: "player-api",
       });
 
       assert.equal(typeof runtimeListener, "function");
@@ -1922,7 +1940,7 @@ describe("isolated response-sniffer bridge", () => {
         bridgeReceived.some((m) => m.type === "enable"),
         "enable is forwarded over the port",
       );
-      assert.equal(sent.length, 1, "enable/disable is handled locally and never forwarded to the worker");
+      assert.equal(sent.length, 2, "enable/disable is handled locally and never forwarded to the worker");
     } finally {
       globalThis.__grabClosedShadowVideoBridge?.dispose();
     }
