@@ -9212,6 +9212,26 @@ describe("opt-in video access", () => {
     assert.equal(event.count, 1);
   });
 
+  test("a permission grant whose sniffer registration throws still resolves", async () => {
+    const chrome = makeChrome();
+    const state = withPermissionApis(chrome, true);
+    let addListenerCalls = 0;
+    chrome.webRequest = {
+      onResponseStarted: {
+        hasListener: () => false,
+        addListener: () => {
+          addListenerCalls += 1;
+          // The first call happens at load; the grant re-registers.
+          if (addListenerCalls > 1) throw new Error("listener registration failed");
+        },
+      },
+    };
+    loadBackground(chrome);
+    // registerSniffer() sits in the same listener: its synchronous throw must
+    // not turn a granted permission into a rejected listener promise.
+    await state.onAdded({ permissions: ["webRequest"], origins: ["https://*/*"] });
+  });
+
   test("a permission grant with unreadable settings resolves instead of rejecting", async () => {
     const chrome = makeChrome();
     const state = withPermissionApis(chrome, true);
