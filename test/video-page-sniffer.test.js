@@ -1536,7 +1536,7 @@ describe("page response observation", () => {
       }
       getResponseHeader(name) {
         if (name.toLowerCase() === "content-type") {
-          return this.method === "POST" ? "application/json" : "application/xml";
+          return this.method === "POST" ? "application/dash+xml" : "application/xml";
         }
         return null;
       }
@@ -1545,7 +1545,7 @@ describe("page response observation", () => {
         this.url = url;
         this.responseURL = url;
         this.responseText = method === "POST"
-          ? JSON.stringify({ dash_manifest_url: "https://cdn.example.com/post/stream?format=mpd" })
+          ? '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>'
           : "#EXTM3U\\n#EXT-X-TARGETDURATION:6";
       }
       send() {
@@ -1577,7 +1577,7 @@ describe("page response observation", () => {
       candidates.map(({ url, kind }) => ({ url, kind })),
       [
         { url: "https://cdn.example.com/api/opaque", kind: "hls" },
-        { url: "https://cdn.example.com/post/stream?format=mpd", kind: "dash" },
+        { url: "https://player.example/graphql", kind: "dash" },
       ],
     );
   });
