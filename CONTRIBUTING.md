@@ -4,7 +4,8 @@
 
 ```sh
 npm ci --ignore-scripts   # test dependencies (jsdom)
-npm test                  # node --test test/*.test.js
+npm test                  # runs lint first (pretest), then node --test test/*.test.js
+npm run lint              # eslint no-undef no-var no-unreachable
 find . -type f -name '*.js' -not -path './.git/*' -not -path './node_modules/*' -print0 | xargs -0 -n1 node --check
 python3 build-aux/gen-firefox-manifest.py --check
 ```
