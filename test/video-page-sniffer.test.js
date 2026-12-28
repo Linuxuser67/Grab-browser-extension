@@ -1968,6 +1968,7 @@ describe("JSON API manifest URL discovery", () => {
 
     assert.deepEqual(candidates, []);
   });
+});
 
 describe("response inspection stays limited to manifest evidence", () => {
   async function candidatesFor(body, contentType, url = "https://player.example/api/opaque") {
