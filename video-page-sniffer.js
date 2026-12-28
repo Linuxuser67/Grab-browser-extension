@@ -709,7 +709,21 @@
               (code >= 48 && code <= 57) ||
               code === 45 || code === 46 || code === 58 || code === 95;
             if (!valid) break;
-            end    function inspectText(url, contentType, value, complete = false) {
+            end += 1;
+          }
+          const name = text.slice(cursor + 1, end).split(":").pop();
+          if (name && name.toUpperCase() === "MPD" &&
+              (text[end] === ">" || text[end] === " " ||
+               text[end] === "\n" || text[end] === "\r" || text[end] === "\t")) {
+            return "dash";
+          }
+        }
+        cursor = text.indexOf("<", cursor + 1);
+      }
+      return null;
+    }
+
+    function inspectText(url, contentType, value, complete = false) {
       const kind = findManifestKindInText(value);
       if (kind) {
         postCandidate(url, kind, true);
