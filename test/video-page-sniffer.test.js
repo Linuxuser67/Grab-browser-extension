@@ -160,6 +160,25 @@ describe("opaque manifest body signatures", () => {
 });
 
 describe("page response observation", () => {
+  function activateVideo(page) {
+    const listeners = new Map();
+    page.document = {
+      addEventListener(type, listener) {
+        const entries = listeners.get(type) || [];
+        entries.push(listener);
+        listeners.set(type, entries);
+      },
+      removeEventListener(type, listener) {
+        listeners.set(type, (listeners.get(type) || []).filter((entry) => entry !== listener));
+      },
+    };
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    for (const listener of listeners.get("loadstart") || []) {
+      listener({ target: { tagName: "VIDEO" } });
+    }
+  }
+
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
       status: 200,
@@ -471,8 +490,7 @@ describe("page response observation", () => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
 
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
+    activateVideo(page);
     for (const url of segmentUrls) await page.fetch(url);
     await flushTasks();
 
@@ -536,8 +554,7 @@ describe("page response observation", () => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
 
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
+    activateVideo(page);
     for (let index = 0; index < 4; index += 1) {
       await page.fetch("https://player.example/api/opaque/" + index);
     }
@@ -589,8 +606,7 @@ describe("page response observation", () => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
 
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
+    activateVideo(page);
     for (let index = 0; index < 4; index += 1) {
       const xhr = new page.XMLHttpRequest(index);
       xhr.open("GET", xhr.responseURL);
