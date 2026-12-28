@@ -460,6 +460,30 @@ describe("body-inspected manifest handoff hints", () => {
     assert.equal(bg.manifestHintForHandoff(finds, dashUrl, 4), "dash");
   });
 
+  test("accepts only explicitly marked adaptive player source hints", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 927;
+    const send = (url, source, kind = "hls") => chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url, kind, source },
+      {
+        tab: { id: tabId },
+        frameId: 2,
+        origin: "https://player.example",
+        url: "https://player.example/watch",
+      },
+    );
+
+    await send("https://cdn.example.com/api/untrusted", "arbitrary");
+    assert.equal(bg._videoFinds.has(tabId), false, "unknown discovery sources are rejected");
+
+    const hlsUrl = "https://cdn.example.com/api/player-source?session=opaque";
+    await send(hlsUrl, "player-api", "hls");
+    const finds = bg._videoFinds.get(tabId);
+    assert.ok(finds);
+    assert.equal(bg.manifestHintForHandoff(finds, hlsUrl, 2), "hls");
+  });
+
   test("rejects generic manifest hints for unsupported streaming formats", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
