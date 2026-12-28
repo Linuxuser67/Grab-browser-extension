@@ -45,6 +45,7 @@
   const MAX_SEEN_CANDIDATES = 128;
   const BINARY_READ_MIN_INTERVAL_MS = 250;
   const VIDEO_ACTIVITY_WINDOW_MS = 30_000;
+  const JSON_INSPECTION_WINDOW_MS = 30_000;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
   const GENERIC_CONTENT_TYPES = new Set([
@@ -79,7 +80,7 @@
   const MAX_JSON_INSPECTION_DEPTH = 8;
   const MAX_JSON_INSPECTION_NODES = 2048;
   const MAX_JSON_MANIFEST_CANDIDATES = 8;
-  const MAX_JSON_INSPECTIONS_PER_ACTIVITY_WINDOW = 12;
+  const MAX_JSON_INSPECTIONS_PER_WINDOW = 12;
   const JSON_TYPE_FIELDS = Object.freeze(["type", "mimeType", "contentType", "protocol", "format"]);
   const MEDIA_SEGMENT_DIRECTORY_NAMES = new Set([
     "segment", "segments", "chunk", "chunks",
@@ -303,12 +304,12 @@
       const now = Date.now();
       if (
         jsonInspectionWindowStartedAt === 0 ||
-        now - jsonInspectionWindowStartedAt >= VIDEO_ACTIVITY_WINDOW_MS
+        now - jsonInspectionWindowStartedAt >= JSON_INSPECTION_WINDOW_MS
       ) {
         jsonInspectionWindowStartedAt = now;
         jsonInspectionCount = 0;
       }
-      if (jsonInspectionCount >= MAX_JSON_INSPECTIONS_PER_ACTIVITY_WINDOW) return false;
+      if (jsonInspectionCount >= MAX_JSON_INSPECTIONS_PER_WINDOW) return false;
       jsonInspectionCount += 1;
       activeJsonBodyReads += 1;
       return true;
