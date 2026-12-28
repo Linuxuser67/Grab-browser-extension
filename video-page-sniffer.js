@@ -340,6 +340,8 @@
     function addCandidate(rawUrl, expectedKind, inheritedKind) {
       if (
         candidates.length >= MAX_JSON_MANIFEST_CANDIDATES ||
+        !/[/?]|\.(?:m3u8|m3u|mpd)(?:[?#]|$)/i.test(rawUrl) ||
+        jsonManifestProtocolKind(rawUrl) ||
         (inheritedKind && hasNonManifestInheritedUrlExtension(rawUrl, baseUrl))
       ) return;
       const candidate = normalizeManifestUrl(rawUrl, baseUrl, expectedKind);
@@ -542,6 +544,7 @@
     let hlsHookGeneration = 0;
     let restoreHlsJsHook = null;
     let hlsScriptLoadListener = null;
+    let hlsScriptLoadDocument = null;
 
     function hlsLoadingEvents(constructor) {
       try {
@@ -755,21 +758,29 @@
         }
       };
       try {
-        target.addEventListener("load", listener, true);
+        const document = target.document;
+        if (!document ||
+            typeof document.addEventListener !== "function" ||
+            typeof document.removeEventListener !== "function") return;
+        document.addEventListener("load", listener, true);
+        hlsScriptLoadDocument = document;
         hlsScriptLoadListener = listener;
       } catch {
-        // Response inspection remains available without script load events.
+        // Response inspection remains available without document load events.
       }
     }
 
     function removeHlsScriptLoadListener() {
       if (!hlsScriptLoadListener) return;
       try {
-        target.removeEventListener("load", hlsScriptLoadListener, true);
+        if (hlsScriptLoadDocument) {
+          hlsScriptLoadDocument.removeEventListener("load", hlsScriptLoadListener, true);
+        }
       } catch {
         // The MAIN-world hook must still restore the Hls global if possible.
       }
       hlsScriptLoadListener = null;
+      hlsScriptLoadDocument = null;
     }
 
     // Permit manifest suffixes for response inspection only. inspectText()
@@ -964,7 +975,12 @@
     }
 
     function inspectText(url, contentType, value, complete = false) {
-      const kind = findManifestKindInText(value);
+      const isDisguisedResponse =
+        DISGUISE_CONTENT_TYPES.has(normalizedContentType(contentType));
+      const findBodyManifestKind = isDisguisedResponse
+        ? detectManifestKind
+        : findManifestKindInText;
+      const kind = findBodyManifestKind(value);
       if (kind) {
         // The verified body signature makes the manifest suffix trustworthy.
         postCandidate(url, kind, true);
@@ -972,7 +988,7 @@
       }
       const decoded = decodeBase64ManifestPrefix(value);
       if (decoded) {
-        const decodedKind = findManifestKindInText(decoded);
+        const decodedKind = findBodyManifestKind(decoded);
         if (decodedKind) {
           postCandidate(url, decodedKind, true);
           return;

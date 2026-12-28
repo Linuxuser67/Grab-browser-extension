@@ -16,7 +16,33 @@ const CHANNEL = "grab-video-response-sniffer-v1";
 
 function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
   const listeners = new Map();
+  const documentListeners = new Map();
+  const documentCapture = new Map();
+  const documentTarget = {
+    addEventListener(type, listener, options) {
+      const entries = documentListeners.get(type) || [];
+      entries.push(listener);
+      documentListeners.set(type, entries);
+      documentCapture.set(listener, options === true);
+    },
+    removeEventListener(type, listener) {
+      const remaining = (documentListeners.get(type) || []).filter((entry) => entry !== listener);
+      if (remaining.length > 0) documentListeners.set(type, remaining);
+      else documentListeners.delete(type);
+      documentCapture.delete(listener);
+    },
+    listenerCount(type) {
+      return (documentListeners.get(type) || []).length;
+    },
+    listenerCaptureFlags(type) {
+      return (documentListeners.get(type) || []).map((listener) => documentCapture.get(listener));
+    },
+    dispatchEvent(type, event) {
+      for (const listener of documentListeners.get(type) || []) listener(event);
+    },
+  };
   const page = {
+    document: documentTarget,
     location: { href: "https://player.example/watch", origin: "https://player.example" },
     fetch: fetchImpl,
     addEventListener(type, listener) {
@@ -1641,11 +1667,29 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     });
   }
 
-  test("does not treat an ordinary HTML document containing manifest text as HLS", async () => {
-    assert.deepEqual(
-      await candidatesFor("<!doctype html><p>#EXTM3U</p>", "text/html"),
-      [],
-    );
+  test("does not find manifest signatures embedded in disguised JavaScript or HTML", async () => {
+    const disguisedResponses = [
+      {
+        body: "const template = '<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">';",
+        contentType: "text/javascript",
+      },
+      {
+        body: "// player header: #EXTM3U header",
+        contentType: "application/javascript",
+      },
+      {
+        body: "<!-- player response -->\n<pre>#EXTM3U</pre>",
+        contentType: "text/html",
+      },
+    ];
+
+    for (const response of disguisedResponses) {
+      assert.deepEqual(
+        await candidatesFor(response.body, response.contentType),
+        [],
+        response.contentType + " must not match a manifest signature embedded in markup or code",
+      );
+    }
   });
 
   test("finds manifest URLs under unknown JSON keys and in string arrays", async () => {
@@ -1656,6 +1700,17 @@ describe("manifests hidden by response MIME and JSON shape", () => {
     assert.deepEqual(
       await candidatesFor(JSON.stringify({ sources: [HLS_URL] }), "application/json"),
       [HLS_URL],
+    );
+  });
+
+  test("does not promote protocol names and version strings into relative manifest URLs", async () => {
+    assert.deepEqual(
+      await candidatesFor(JSON.stringify({
+        hls: "1.5.13",
+        dash: "auto",
+        nested: { hls: "true" },
+      }), "application/json"),
+      [],
     );
   });
 
@@ -2112,7 +2167,7 @@ describe("manifests hidden by response MIME and JSON shape", () => {
 });
 
 describe("HLS.js playlist loading events", () => {
-  test("detects manifest and level URLs from the public Hls constructor and restores the hook", async () => {
+  test("detects manifest and level URLs after a document script load and restores the hook", async () => {
     class FakeHls {
       static Events = Object.freeze({
         MANIFEST_LOADING: "hlsManifestLoading",
@@ -2167,11 +2222,14 @@ describe("HLS.js playlist loading events", () => {
       false,
       "installing the sniffer must not create an Hls global on unrelated pages",
     );
-    assert.equal(page.listenerCount("load"), 1);
+    assert.equal(page.listenerCount("load"), 0, "window does not receive resource load events");
+    assert.equal(page.document.listenerCount("load"), 1);
+    assert.deepEqual(page.document.listenerCaptureFlags("load"), [true],
+      "the document listener must capture non-bubbling script load events");
 
-    // A UMD HLS.js script exposes window.Hls before its script load event.
+    // A UMD HLS.js script exposes window.Hls before its document load event.
     page.Hls = FakeHls;
-    page.dispatchEvent("load", { target: { tagName: "IMG" } });
+    page.document.dispatchEvent("load", { target: { tagName: "IMG" } });
     const unhooked = new page.Hls();
     unhooked.emit(FakeHls.Events.MANIFEST_LOADING, {
       url: "https://cdn.example.com/player/not-a-script-load",
@@ -2179,7 +2237,7 @@ describe("HLS.js playlist loading events", () => {
     await flushTasks();
     assert.deepEqual(candidates, [], "non-script load events do not install the HLS hook");
 
-    page.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
     const hls = new page.Hls();
     assert.ok(hls instanceof FakeHls);
     assert.strictEqual(page.Hls.Events, FakeHls.Events);
@@ -2203,7 +2261,7 @@ describe("HLS.js playlist loading events", () => {
     ]);
 
     snifferChannel.onControl("disable");
-    assert.equal(page.listenerCount("load"), 0, "disabling removes the script-load listener");
+    assert.equal(page.document.listenerCount("load"), 0, "disabling removes the script-load listener");
     assert.equal(hls.listenerCount(), 0, "disabling removes all HLS.js listeners");
     assert.strictEqual(page.Hls, FakeHls,
       "disabling restores the original global constructor");
@@ -2220,7 +2278,7 @@ describe("HLS.js playlist loading events", () => {
     assert.equal(candidates.length, 2, "disabled instances do not emit candidates");
 
     snifferChannel.onControl("enable");
-    assert.equal(page.listenerCount("load"), 1, "re-enabling restores the script-load listener");
+    assert.equal(page.document.listenerCount("load"), 1, "re-enabling restores the script-load listener");
     const reenabledInstance = new page.Hls();
     reenabledInstance.emit(FakeHls.Events.MANIFEST_LOADING, {
       url: "https://cdn.example.com/player/reenabled",
