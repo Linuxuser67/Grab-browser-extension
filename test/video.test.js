@@ -1845,6 +1845,29 @@ describe("per-video menu candidates", () => {
     assert.deepEqual(candidates, [hls, second]);
   });
 
+  test("direct video element sources reject transport-stream and CMAF media fragments", async () => {
+    for (const src of [
+      "https://cdn.example.com/video/segment-0001.ts",
+      "https://cdn.example.com/video/chunk-0001.m4s",
+      "https://cdn.example.com/video/part-0001.m4f",
+    ]) {
+      const findings = makeFinds(
+        [{ src, blob: false, elementId: 1, loadStartedAt: 2_000 }],
+        [],
+        new Map(),
+      );
+      assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [], src);
+    }
+
+    const completeVideo = "https://cdn.example.com/video/feature.mp4";
+    const findings = makeFinds(
+      [{ src: completeVideo, blob: false, elementId: 2, loadStartedAt: 2_000 }],
+      [],
+      new Map(),
+    );
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [completeVideo]);
+  });
+
   test("a blob video falls back only to one complete large MP4 response", async () => {
     const media = "https://cdn.example.com/video/full-file.mp4?token=ok";
     const findings = makeFinds(
