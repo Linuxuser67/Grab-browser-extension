@@ -825,7 +825,7 @@
         text = text.slice(-remaining);
         charsScanned += text.length;
 
-        const pattern = /https?:\\?\/\\?\/[^"'\s<>]{1,8192}?\.(?:m3u8?|mpd)[^"'\s<>]*/gi;
+        const pattern = /(?:https?:\\?\/\\?\/|\\?\/|\.{1,2}\\?\/)[^"'\s<>]{1,8192}?\.(?:m3u8?|mpd)[^"'\s<>]*/gi;
         let match;
         while (
           candidatesSent < MAX_PAGE_CONFIG_MANIFESTS &&

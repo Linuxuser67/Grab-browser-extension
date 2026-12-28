@@ -1045,11 +1045,20 @@ async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
   const sniffTimes = sniffTimesForFrame(finds, frameId);
   const firstSeenTimes = sniffFirstSeenTimesForFrame(finds, frameId);
   for (const video of videos) {
-    if (video && typeof video.src === "string" && fitsGrabUrl(video.src)) {
-      urls.push(video.src);
+    const directSource = video && typeof video.src === "string" ? video.src : "";
+    const isHttpSource = directSource && fitsGrabUrl(directSource);
+    const isSegmentSource = Boolean(
+      isHttpSource &&
+      (isSegmentLikeVideoUrl(directSource) || isByteRangeSliceUrl(directSource))
+    );
+    if (isHttpSource && !isSegmentSource) {
+      urls.push(directSource);
       continue;
     }
-    if (!video || video.blob !== true) continue;
+    // A URL-backed player can expose only the current HLS/CMAF segment through
+    // src. Resolve it through the same-frame manifest path rather than offering
+    // a segment as a standalone download.
+    if (!video || (video.blob !== true && !isSegmentSource)) continue;
     const resolved = await resolveOpaqueVideoUrl(
       tabId, finds, frameId, videos, video, manifests, sniffTimes, firstSeenTimes,
     );

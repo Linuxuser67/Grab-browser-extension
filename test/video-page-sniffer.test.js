@@ -169,6 +169,36 @@ describe("opaque adaptive manifest discovery", () => {
     snifferChannel.onControl("disable");
   });
 
+  test("discovers relative HLS playlist URLs in inline player configuration", async () => {
+    const page = createPage();
+    const candidates = [];
+    const video = { tagName: "VIDEO" };
+    const script = {
+      tagName: "SCRIPT",
+      textContent: 'window.player = {"file":"../media/master.m3u8?token=abc","segment":"./segments/0001.ts"};',
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video] : [script];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: video });
+    await waitForCandidates(candidates, 1);
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source }) => ({ url, kind, source })),
+      [{
+        url: "https://player.example/media/master.m3u8?token=abc",
+        kind: "hls",
+        source: "page-config",
+      }],
+    );
+    snifferChannel.onControl("disable");
+  });
+
   test("does not infer page-configured manifests on multi-video pages", async () => {
     const page = createPage();
     const candidates = [];
