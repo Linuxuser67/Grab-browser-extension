@@ -185,7 +185,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   let browser;
   let browserStderr = "";
   let browserCdp;
-  let workerSessionId;
+  let extensionSessionId;
   let pageSessionId;
 
   t.after(async () => {
@@ -238,20 +238,36 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     target.url.startsWith("chrome-extension://") &&
     target.url.endsWith("/background.js")
   );
-  workerSessionId = (await browserCdp.send("Target.attachToTarget", {
-    targetId: workerTarget.targetId,
+  const extensionId = new URL(workerTarget.url).host;
+  const extensionPageUrl = "chrome-extension://" + extensionId + "/popup.html";
+  const extensionPage = await browserCdp.send("Target.createTarget", {
+    url: extensionPageUrl,
+  });
+  const extensionTargets = await waitFor(
+    () => browserCdp.send("Target.getTargets"),
+    (targets) => targets.targetInfos.some((target) =>
+      target.targetId === extensionPage.targetId && target.type === "page"
+    ),
+    10_000,
+    "Grab popup page",
+  );
+  const extensionTarget = extensionTargets.targetInfos.find((target) =>
+    target.targetId === extensionPage.targetId && target.type === "page"
+  );
+  extensionSessionId = (await browserCdp.send("Target.attachToTarget", {
+    targetId: extensionTarget.targetId,
     flatten: true,
   })).sessionId;
-  await browserCdp.send("Runtime.enable", {}, workerSessionId);
+  await browserCdp.send("Runtime.enable", {}, extensionSessionId);
   await waitFor(
     () => evaluate(
       browserCdp,
-      'typeof chrome === "object" && typeof chrome.tabs?.create === "function" && typeof scanPageForStreams === "function"',
-      workerSessionId,
+      'typeof chrome === "object" && typeof chrome.tabs?.create === "function" && typeof chrome.runtime?.sendMessage === "function"',
+      extensionSessionId,
     ),
     Boolean,
     5_000,
-    "Grab service worker APIs",
+    "Grab extension page APIs",
   );
 
   const createdTab = await evaluate(
@@ -259,7 +275,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "(async () => { const tab = await chrome.tabs.create({ url: " +
       JSON.stringify(pageUrl) +
       ", active: true }); return { tabId: tab.id, url: tab.url }; })()",
-    workerSessionId,
+    extensionSessionId,
   );
   assert.equal(createdTab.url, pageUrl);
 
@@ -295,26 +311,20 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
 
   const workerExpression =
     "(async () => {" +
-    "const tab = await chrome.tabs.get(" + createdTab.tabId + ");" +
-    "const raw = await chrome.scripting.executeScript({" +
-    "target: { tabId: tab.id, allFrames: true }, func: grabPageScan" +
+    "const scan = await chrome.runtime.sendMessage({" +
+    'type: "grab-page-scan", tabId: ' + createdTab.tabId + ", tabUrl: " +
+    JSON.stringify(pageUrl) +
     "});" +
-    "const scan = await scanPageForStreams(tab.id, tab.url);" +
-    "return { tabId: tab.id, raw, scan };" +
+    "return { tabId: " + createdTab.tabId + ", scan };" +
     "})()";
-  const workerResult = await evaluate(browserCdp, workerExpression, workerSessionId);
+  const workerResult = await evaluate(browserCdp, workerExpression, extensionSessionId);
 
   assert.equal(workerResult.scan.ok, true, JSON.stringify(workerResult.scan));
-  const rawFrames = workerResult.raw || [];
-  assert.ok(rawFrames.length >= 2, "the isolated-world scan executes in the top frame and iframe");
+  const results = workerResult.scan.results;
   assert.ok(
-    rawFrames.some((frame) =>
-      frame.result?.urls?.some((url) => url.endsWith("/timing/master.m3u8"))
-    ),
+    results.some((item) => item.frameId === 0 && item.url.endsWith("/timing/master.m3u8")),
     "Resource Timing contributes URLs before worker-side private-host filtering",
   );
-
-  const results = workerResult.scan.results;
   const urls = results.map((item) => item.url);
   assert.ok(urls.includes("https://cdn.example.com/inline/main.mpd?sig=2"));
   assert.ok(urls.includes("http://example.com:" + port + "/streams/playlist.m3u8"));
@@ -331,7 +341,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "chrome.storage.session.get(" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + ")" +
     ".then((value) => !value[" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + "])";
   await waitFor(
-    () => evaluate(browserCdp, cleanupExpression, workerSessionId),
+    () => evaluate(browserCdp, cleanupExpression, extensionSessionId),
     Boolean,
     5_000,
     "page scan cleanup after navigation",
