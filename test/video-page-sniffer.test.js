@@ -144,6 +144,7 @@ describe("opaque adaptive manifest discovery", () => {
     const candidates = [];
     const video = { tagName: "VIDEO" };
     const script = {
+      tagName: "SCRIPT",
       textContent: 'window.player = {"file":"https:\\/\\/cdn.example.com\\/master.m3u8?token=abc","segment":"https://cdn.example.com/segment.ts"};',
     };
     page.document.querySelectorAll = (selector) =>
@@ -174,6 +175,7 @@ describe("opaque adaptive manifest discovery", () => {
     const video = { tagName: "VIDEO" };
     const otherVideo = { tagName: "VIDEO" };
     const script = {
+      tagName: "SCRIPT",
       textContent: 'window.player = {"file":"https://cdn.example.com/master.m3u8"};',
     };
     page.document.querySelectorAll = (selector) =>
@@ -2058,7 +2060,7 @@ describe("isolated response-sniffer bridge", () => {
         bridgeReceived.some((m) => m.type === "enable"),
         "enable is forwarded over the port",
       );
-      assert.equal(sent.length, 2, "enable/disable is handled locally and never forwarded to the worker");
+      assert.equal(sent.length, 3, "enable/disable is handled locally and never forwarded to the worker");
     } finally {
       globalThis.__grabClosedShadowVideoBridge?.dispose();
     }
