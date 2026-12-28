@@ -600,9 +600,13 @@ async function preferMasterPlaylists(
       while (next < manifests.length) {
         const index = next++;
         const url = manifests[index];
+        // Only a captured master answers what this filter needs: a media
+        // playlist or a truncated prefix must not suppress the network
+        // inspection that can still classify the stream.
+        const captured = capturedHlsInspection(finds, url, frameId);
         results.set(
           url,
-          capturedHlsInspection(finds, url, frameId) ||
+          (captured && captured.is_master ? captured : null) ||
             await inspectHlsPlaylist(
               url,
               hlsRequesterOriginFor(finds, frameId, url, tabOrigin),
@@ -1502,6 +1506,13 @@ const MANIFEST_HEIGHT_CACHE_MAX = 100;
 /// and MAX_PLAYLIST_TEXT_CHARS (video-sniffer-bridge.js).
 const MAX_CAPTURED_HLS_INSPECTIONS = 32;
 const MAX_CAPTURED_HLS_TEXT_CHARS = 16 * 1024;
+/// Total bytes of child playlist keys kept per captured inspection. Short
+/// relative references resolve against a long master path, so a 16 KB prefix
+/// could otherwise retain ~256 × 2 KB of URLs.
+const MAX_CAPTURED_HLS_CHILD_KEY_BYTES = 16 * 1024;
+/// A capture belongs to the playback session that produced it; an SPA view
+/// reusing the same path with rotating tokens must not reuse a stale one.
+const CAPTURED_HLS_TTL_MS = 60_000;
 const CAPTURED_PLAYLIST_SIGNATURE = /^\uFEFF?\s*#EXTM3U/;
 
 /// Parse and retain the playlist text a page's player received for one URL.
@@ -1524,10 +1535,27 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
     return false;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  // A capture at the character cap is a prefix: its last line may have been
+  // cut in the middle of a URI, which would otherwise become a child key.
+  let source = text;
+  if (text.length >= MAX_CAPTURED_HLS_TEXT_CHARS) {
+    const lastBreak = text.lastIndexOf("\n");
+    if (lastBreak < 0) return false;
+    source = text.slice(0, lastBreak + 1);
+  }
+  const childKeys = [];
+  let childKeyBytes = 0;
+  for (const key of hlsChildPlaylistKeys(source, parsed.href)) {
+    if (childKeys.length >= MAX_HLS_INSPECT_CHILDREN) break;
+    const bytes = utf8Bytes(key);
+    if (childKeyBytes + bytes > MAX_CAPTURED_HLS_CHILD_KEY_BYTES) break;
+    childKeys.push(key);
+    childKeyBytes += bytes;
+  }
   const inspection = normalizeHlsInspection({
-    is_master: text.includes("#EXT-X-STREAM-INF:"),
-    child_keys: [...hlsChildPlaylistKeys(text, parsed.href)].slice(0, MAX_HLS_INSPECT_CHILDREN),
-    max_variant_height: hlsMaxVariantHeight(text),
+    is_master: source.includes("#EXT-X-STREAM-INF:"),
+    child_keys: childKeys,
+    max_variant_height: hlsMaxVariantHeight(source),
   });
   if (!inspection) return false;
   if (!(finds.capturedHlsInspections instanceof Map)) {
@@ -1536,7 +1564,7 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
   const store = finds.capturedHlsInspections;
   const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
   store.delete(key);
-  store.set(key, inspection);
+  store.set(key, { inspection, savedAt: Date.now() });
   while (store.size > MAX_CAPTURED_HLS_INSPECTIONS) {
     store.delete(store.keys().next().value);
   }
@@ -1544,12 +1572,21 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
 }
 
 /// The inspection parsed from a page-captured playlist body for this candidate,
-/// or null when none was captured. Returns a copy so callers cannot mutate it.
+/// or null when none was captured (or the capture has expired). Returns a copy
+/// so callers cannot mutate it.
 function capturedHlsInspection(finds, url, frameId) {
   if (!finds || !(finds.capturedHlsInspections instanceof Map)) return null;
   const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
-  const inspection = finds.capturedHlsInspections.get(key);
-  return inspection ? copyHlsInspection(inspection) : null;
+  const entry = finds.capturedHlsInspections.get(key);
+  if (!entry) return null;
+  if (
+    !Number.isFinite(entry.savedAt) ||
+    Date.now() - entry.savedAt > CAPTURED_HLS_TTL_MS
+  ) {
+    finds.capturedHlsInspections.delete(key);
+    return null;
+  }
+  return entry.inspection ? copyHlsInspection(entry.inspection) : null;
 }
 const manifestHeightCache = new Map();
 let manifestHeightInspector = null;
@@ -1629,7 +1666,9 @@ async function doRefreshVideoMenu(tabId) {
     // one-time signed links cannot be re-fetched, yet the text still has the
     // master's declared height.
     const captured = capturedHlsInspection(finds, candidate.url, candidate.frameId);
-    if (captured) return Promise.resolve(captured.max_variant_height || 0);
+    if (captured && captured.max_variant_height > 0) {
+      return Promise.resolve(captured.max_variant_height);
+    }
     return declaredManifestHeight(
       candidate.url,
       videoUrlIdentityKey(candidate.url, finds, candidate.frameId),
