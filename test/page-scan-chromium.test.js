@@ -41,22 +41,18 @@ async function waitFor(read, predicate, timeoutMs, label) {
 }
 
 function openCdpPipe(browser) {
+  let buffered = "";
   let nextId = 0;
-  let buffered = Buffer.alloc(0);
   const pending = new Map();
-  browser.stdout.on("data", (chunk) => {
-    buffered = Buffer.concat([buffered, chunk]);
-    while (buffered.length >= 4) {
-      const length = buffered.readUInt32LE(0);
-      if (length > 16 * 1024 * 1024) {
-        for (const entry of pending.values()) entry.reject(new Error("Invalid CDP pipe frame"));
-        pending.clear();
-        browser.kill("SIGKILL");
-        return;
-      }
-      if (buffered.length < length + 4) return;
-      const payload = buffered.subarray(4, 4 + length).toString("utf8");
-      buffered = buffered.subarray(4 + length);
+  const commandInput = browser.stdio[3];
+  const commandOutput = browser.stdio[4];
+  commandOutput.setEncoding("utf8");
+  commandOutput.on("data", (chunk) => {
+    buffered += chunk;
+    let delimiter;
+    while ((delimiter = buffered.indexOf("\0")) >= 0) {
+      const payload = buffered.slice(0, delimiter);
+      buffered = buffered.slice(delimiter + 1);
       let message;
       try { message = JSON.parse(payload); } catch { continue; }
       if (!message || !Number.isSafeInteger(message.id)) continue;
@@ -68,19 +64,23 @@ function openCdpPipe(browser) {
     }
   });
   browser.on("exit", (code, signal) => {
-    for (const entry of pending.values()) entry.reject(new Error("Chromium exited (" + code + ", " + signal + ")"));
+    for (const entry of pending.values()) {
+      entry.reject(new Error("Chromium exited (" + code + ", " + signal + ")"));
+    }
     pending.clear();
   });
   return {
     send(method, params = {}, sessionId) {
       const id = ++nextId;
-      const payload = Buffer.from(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-      const frame = Buffer.allocUnsafe(payload.length + 4);
-      frame.writeUInt32LE(payload.length, 0);
-      payload.copy(frame, 4);
+      const payload = JSON.stringify({
+        id,
+        method,
+        params,
+        ...(sessionId ? { sessionId } : {}),
+      }) + "\0";
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        browser.stdin.write(frame, (error) => {
+        commandInput.write(payload, (error) => {
           if (!error) return;
           pending.delete(id);
           reject(error);
@@ -93,7 +93,6 @@ function openCdpPipe(browser) {
     },
   };
 }
-
 async function evaluate(cdp, expression, sessionId) {
   const reply = await cdp.send("Runtime.evaluate", {
     expression,
@@ -214,7 +213,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "--disable-extensions-except=" + extensionDir,
     "--load-extension=" + extensionDir,
     "about:blank",
-  ], { stdio: ["pipe", "pipe", "ignore"] });
+  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 
   browserCdp = openCdpPipe(browser);
 
