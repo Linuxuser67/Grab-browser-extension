@@ -162,6 +162,26 @@ test("getSettings normalizes corrupted stored skip lists before the worker uses 
   );
 });
 
+test("getSettings clamps an unrepresentable minSizeMB to a finite bound", async () => {
+  // 1e308 MiB overflows to Infinity once minSizeBytes multiplies by 1 MiB,
+  // which would make every download "below threshold" and silently disable
+  // automatic interception. Non-finite and overflowing values clamp to the
+  // documented upper bound instead.
+  for (const raw of [1e308, "1e400", Infinity, "Infinity"]) {
+    const { context } = setup({ sync: { minSizeMB: raw } });
+    const settings = await context.getSettings();
+    assert.equal(
+      settings.minSizeMB,
+      1_000_000_000_000,
+      `minSizeMB ${String(raw)} must clamp to the finite upper bound`,
+    );
+    assert.ok(Number.isFinite(settings.minSizeMB * 1024 * 1024));
+  }
+  // Values under the cap keep their existing semantics.
+  const { context } = setup({ sync: { minSizeMB: 3_000_000_000 } });
+  assert.equal((await context.getSettings()).minSizeMB, 3_000_000_000);
+});
+
 test("shared.js declares the optional page origins once", () => {
   const { context } = setup();
   // Top-level const is not a property of the context object; evaluate it.
