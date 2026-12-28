@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, describe } = require("node:test");
-const { detectManifestKind, normalizeHttpUrl, installPageSniffer, snifferChannel } = require("../video-page-sniffer.js");
+const { detectManifestKind, isPlaybackJsonEndpoint, normalizeHttpUrl, installPageSniffer, snifferChannel } = require("../video-page-sniffer.js");
 const URL_CASES = JSON.parse(fs.readFileSync(
   path.join(__dirname, "fixtures", "manifest-url-candidates.json"),
   "utf8",
@@ -115,6 +115,26 @@ describe("opaque manifest body signatures", () => {
     assert.equal(detectManifestKind("\uFEFF  \n#EXTM3U\n#EXT-X-TARGETDURATION:6"), "hls");
   });
 
+  test("recognizes exact playback endpoint path tokens", () => {
+    const target = { location: { href: "https://player.example/watch" } };
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/api/playback/session", target),
+      true,
+    );
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/api/account/settings", target),
+      false,
+    );
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/api/source", target),
+      false,
+    );
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/graphql", target),
+      true,
+    );
+  });
+
   test("identifies DASH XML after declarations and leading comments", () => {
     assert.equal(
       detectManifestKind('<?xml version="1.0"?>\n<!-- generated -->\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'),
@@ -186,6 +206,87 @@ describe("page response observation", () => {
       listener({ target: { tagName: "VIDEO" } });
     }
   }
+
+  test("does not inspect unrelated JSON responses during active video playback", async () => {
+    const body = JSON.stringify({
+      hls_url: "https://cdn.example.com/live/master.m3u8",
+    });
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    const response = await page.fetch("https://player.example/api/account/settings");
+    assert.equal(await response.text(), body, "the page receives the original response");
+    await flushTasks();
+
+    assert.equal(cloneCalls, 0, "unrelated JSON must not be cloned during playback");
+    assert.deepEqual(candidates, []);
+  });
+
+  test("finds explicit HLS/DASH manifest URLs in a GraphQL POST response", async () => {
+    const requestBody = JSON.stringify({
+      operationName: "Playback",
+      variables: { episodeId: "episode-1" },
+    });
+    const responseBody = JSON.stringify({
+      data: {
+        playback: {
+          hls_manifest_url: "https://cdn.example.com/graphql/master",
+          adaptive: {
+            url: "https://cdn.example.com/graphql/stream?format=mpd",
+          },
+        },
+      },
+    });
+    const page = createPage(async (_url, options) => {
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, requestBody);
+      return new Response(responseBody, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const response = await page.fetch("https://player.example/graphql", {
+      method: "POST",
+      body: requestBody,
+    });
+    assert.equal(await response.text(), responseBody);
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/graphql/master", kind: "hls" },
+        { url: "https://cdn.example.com/graphql/stream?format=mpd", kind: "dash" },
+      ],
+    );
+    assert.ok(
+      candidates.every((candidate) => !JSON.stringify(candidate).includes("episode-1")),
+      "request body values are never forwarded as candidates",
+    );
+  });
 
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
@@ -731,13 +832,13 @@ describe("page response observation", () => {
   });
 
 
-  test("does not inspect ambiguous XHR responseType json objects", async () => {
+  test("finds XHR JSON playback objects before video start with generic MIME", async () => {
     class JsonXhr {
       constructor(index) {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "json";
-        this.responseURL = "https://player.example/api/opaque/" + index;
+        this.responseURL = "https://player.example/api/playback/session/" + index;
         this.response = {
           playback: {
             hls_url: "https://cdn.example.com/xhr/master-" + index,
@@ -769,7 +870,8 @@ describe("page response observation", () => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
 
-    activateVideo(page);
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
     for (let index = 0; index < 4; index += 1) {
       const xhr = new page.XMLHttpRequest(index);
       xhr.open("GET", xhr.responseURL);
@@ -779,8 +881,11 @@ describe("page response observation", () => {
 
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
-      [],
-      "XHR JSON response objects are not inspected",
+      Array.from({ length: 4 }, (_, index) => ({
+        url: "https://cdn.example.com/xhr/master-" + index,
+        kind: "hls",
+      })),
+      "XHR JSON objects expose bounded manifest URL discovery without reading responseText",
     );
   });
 
@@ -1713,7 +1818,7 @@ describe("isolated response-sniffer bridge", () => {
 
 
 describe("JSON response bodies are not inspected", () => {
-  test("does not clone or parse Fetch JSON playback responses", async () => {
+  test("does not inspect unrelated Fetch JSON without video activity", async () => {
     let cloneCalls = 0;
     const body = JSON.stringify({
       playback: { hls_url: "https://cdn.example.com/live/master.m3u8" },
@@ -1737,7 +1842,7 @@ describe("JSON response bodies are not inspected", () => {
 
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
-    const response = await page.fetch("https://player.example/api/playback");
+    const response = await page.fetch("https://player.example/api/account/settings");
     assert.equal(await response.text(), body, "the page receives the unmodified response");
     await flushTasks();
 
@@ -1745,14 +1850,14 @@ describe("JSON response bodies are not inspected", () => {
     assert.deepEqual(candidates, []);
   });
 
-  test("does not read XHR responseType json playback objects", async () => {
+  test("does not read XHR JSON from unrelated endpoints without video activity", async () => {
     let responseReads = 0;
     class JsonXhr {
       constructor() {
         this.listeners = new Map();
         this.status = 200;
         this.responseType = "json";
-        this.responseURL = "https://player.example/api/playback";
+        this.responseURL = "https://player.example/api/account/settings";
         Object.defineProperty(this, "response", {
           get() {
             responseReads += 1;
@@ -1783,7 +1888,7 @@ describe("JSON response bodies are not inspected", () => {
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
     const xhr = new page.XMLHttpRequest();
-    xhr.open("GET", "https://player.example/api/playback");
+    xhr.open("GET", "https://player.example/api/account/settings");
     xhr.send();
     await flushTasks();
 
