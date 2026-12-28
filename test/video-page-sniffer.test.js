@@ -2720,6 +2720,11 @@ describe("additional HLS discovery sources", () => {
     installPageSniffer(page);
     const candidates = collectCandidates(page);
 
+    assert.notStrictEqual(
+      page.TextDecoder.prototype.decode,
+      originals.decode,
+      "the page TextDecoder method is wrapped while detection is active",
+    );
     page.JSON.parse('{"hlsUrl":"/api/session/playlist?token=json"}');
     page.atob(Buffer.from("https://cdn.example.com/decoded/master.m3u8?token=base64").toString("base64"));
     new page.TextDecoder().decode(
