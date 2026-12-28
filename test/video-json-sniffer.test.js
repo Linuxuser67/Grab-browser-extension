@@ -243,6 +243,35 @@ describe("bounded JSON playback manifest discovery", () => {
     assert.deepEqual(candidates, []);
   });
 
+  test("inherits explicit HLS protocol metadata into playback source arrays", async () => {
+    const body = JSON.stringify({
+      playback: {
+        protocol: "hls",
+        sources: [
+          "/live/primary",
+          "https://cdn.example.com/live/fallback?token=array-token",
+        ],
+      },
+    });
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const candidates = listenForCandidates(page);
+
+    installSniffer(page);
+    await page.fetch("https://player.example/api/playback/session");
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://player.example/live/primary", kind: "hls" },
+        { url: "https://cdn.example.com/live/fallback?token=array-token", kind: "hls" },
+      ],
+    );
+  });
+
   test("bounds XHR JSON traversal on a playback endpoint before video start", async () => {
     const response = {};
     for (let index = 0; index < 2200; index += 1) response["field" + index] = "ordinary value";
