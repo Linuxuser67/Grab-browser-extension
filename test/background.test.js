@@ -342,6 +342,9 @@ function makeChrome(shared) {
     scripting: {
       executeScript: async (details) => {
         calls.push(["scripting.executeScript", details]);
+        if (typeof shared.executeScript === "function") {
+          return shared.executeScript(details);
+        }
         return shared.scriptResults || [];
       },
     },
@@ -6686,5 +6689,37 @@ describe("one-shot page stream references", () => {
     assert.ok(chrome._session.has(`pageScanFinds:${tabId}`));
     await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
     assert.equal(chrome._session.has(`pageScanFinds:${tabId}`), false);
+  });
+});
+
+
+describe("one-shot page scan frame permissions", () => {
+  test("falls back to the main frame when Chrome denies a cross-origin child frame", async () => {
+    const tabId = 80;
+    const chrome = makeChrome({
+      tabUrl: "https://player.example/watch",
+      executeScript: async (details) => {
+        if (details.target.allFrames === true) {
+          throw new Error("Cannot access a cross-origin frame without host permission");
+        }
+        return [{
+          frameId: 0,
+          result: {
+            pageUrl: "https://player.example/watch",
+            urls: ["https://cdn.example.com/main/master.m3u8"],
+          },
+        }];
+      },
+    });
+    const bg = loadBackground(chrome);
+    const result = await bg.scanPageForStreams(tabId);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.results.map(({ url }) => url), [
+      "https://cdn.example.com/main/master.m3u8",
+    ]);
+    const calls = chrome._calls.filter(([name]) => name === "scripting.executeScript");
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0][1].target, { tabId, allFrames: true });
+    assert.deepEqual(calls[1][1].target, { tabId });
   });
 });

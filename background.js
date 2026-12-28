@@ -253,10 +253,20 @@ async function scanPageForStreams(tabId, expectedTabUrl) {
   const storageKey = pageScanStorageKey(tabId);
   try {
     await chrome.storage.session.remove(storageKey);
-    const frames = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      func: grabPageScan,
-    });
+    let frames;
+    try {
+      frames = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: grabPageScan,
+      });
+    } catch {
+      // activeTab grants the top-level origin, not every cross-origin iframe.
+      // Keep the one-shot scan useful without broadening host permissions.
+      frames = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: grabPageScan,
+      });
+    }
     const latestTab = await currentPageScanTab(tabId);
     if (
       !latestTab ||
