@@ -46,6 +46,7 @@
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
   const MAX_BINARY_BODY_READS = 1;
+  const MAX_PENDING_BINARY_INSPECTIONS = 8;
   const BINARY_READ_MIN_INTERVAL_MS = 250;
   const VIDEO_ACTIVITY_WINDOW_MS = 30_000;
   const MAX_MULTIPART_PARTS = 8;
@@ -82,6 +83,12 @@
     "application/dash+xml",
     "video/vnd.mpeg.dash.mpd",
   ]);
+  const MEDIA_SEGMENT_DIRECTORY_NAMES = new Set([
+    "segment", "segments", "chunk", "chunks",
+    "fragment", "fragments", "part", "parts", "init", "initialization",
+  ]);
+  const MEDIA_SEGMENT_ID = /^(?:\d{1,20}|[a-f0-9]{16,64}|[a-z0-9_-]{1,96}[-_]\d{1,20}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
+  const NAMED_MEDIA_SEGMENT = /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)[._-]?(?:\d{1,20}|[a-f0-9]{16,64})$/i;
 
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -171,13 +178,25 @@
 
   function isLikelyMediaSegmentUrl(value, target) {
     try {
-      const path = new nativeUrl(value, target && target.location && target.location.href)
-        .pathname.toLowerCase();
-      return [
+      const segments = new nativeUrl(value, target && target.location && target.location.href)
+        .pathname.toLowerCase()
+        .split("/")
+        .filter(Boolean);
+      const path = "/" + segments.join("/");
+      if ([
         ".ts", ".m4s", ".mp4", ".m4a", ".aac", ".mp3", ".webm", ".mkv",
         ".mpg", ".mpeg", ".ogg", ".oga", ".opus", ".wav", ".wma", ".flac",
         ".woff", ".woff2", ".ttf", ".otf", ".eot",
-      ].some((suffix) => path.endsWith(suffix));
+      ].some((suffix) => path.endsWith(suffix))) return true;
+
+      const basename = segments[segments.length - 1] || "";
+      const parent = segments[segments.length - 2] || "";
+      if (
+        MEDIA_SEGMENT_DIRECTORY_NAMES.has(parent) &&
+        MEDIA_SEGMENT_ID.test(basename)
+      ) return true;
+
+      return NAMED_MEDIA_SEGMENT.test(basename);
     } catch {
       return true;
     }
@@ -200,15 +219,16 @@
   }
 
   function responseInspectionClass(contentType, url, videoActive, target) {
-    // Media-segment paths are never manifest candidates. Check before MIME
-    // classification so even generic application/octet-stream segments are
-    // excluded before fetch cloning or XHR body access.
-    if (isLikelyMediaSegmentUrl(url, target)) return null;
-    if (jsonContentType(contentType)) return "json";
+    // Explicit manifest MIME and JSON responses identify their representation
+    // independently of a CDN's path naming. Keep them ahead of segment hints.
     if (streamingManifestContentType(contentType)) return "manifest";
-    // Outside playback, retain the existing generic-body concurrency budget.
-    // During playback, an opaque generic response may be a high-rate media
-    // segment, so sample it through the single-reader binary budget.
+    if (jsonContentType(contentType)) return "json";
+
+    // Do not spend body-inspection work on media segments, including extensionless
+    // segment endpoints. HLS/DASH-looking endpoint names then bypass binary sampling.
+    if (isLikelyMediaSegmentUrl(url, target)) return null;
+    if (isManifestLikeUrl(url, target)) return "manifest";
+
     if (genericContentType(contentType)) {
       if (!videoActive) return "manifest";
       return isLikelyStaticImageUrl(url, target) ? null : "binary";
@@ -218,7 +238,6 @@
       normalizedContentType(contentType).startsWith("multipart/")
     ) return "manifest";
     if (isBinaryContentType(contentType)) {
-      if (isManifestLikeUrl(url, target)) return "binary";
       if (videoActive && !isLikelyStaticImageUrl(url, target)) return "binary";
       return null;
     }
@@ -453,6 +472,8 @@
     let activeXhrDisguisedBlobReads = 0;
     let activeBinaryBodyReads = 0;
     let lastBinaryReadAt = 0;
+    let binaryInspectionTimer = null;
+    const pendingBinaryInspections = [];
     let lastVideoActivityAt = 0;
     let videoActivityListeners = [];
     let removeVideoActivityListeners = () => {};
@@ -497,19 +518,55 @@
       };
     }
 
-    function reserveBinaryRead() {
-      const now = Date.now();
+    function drainBinaryInspectionQueue() {
       if (
+        !active ||
         activeBinaryBodyReads >= MAX_BINARY_BODY_READS ||
-        now - lastBinaryReadAt < BINARY_READ_MIN_INTERVAL_MS
-      ) return false;
+        pendingBinaryInspections.length === 0 ||
+        binaryInspectionTimer !== null
+      ) return;
+
+      const waitMs = Math.max(
+        0,
+        BINARY_READ_MIN_INTERVAL_MS - (Date.now() - lastBinaryReadAt),
+      );
+      if (waitMs > 0) {
+        binaryInspectionTimer = nativeSetTimeout(() => {
+          binaryInspectionTimer = null;
+          drainBinaryInspectionQueue();
+        }, waitMs);
+        return;
+      }
+
+      const inspect = pendingBinaryInspections.shift();
       activeBinaryBodyReads += 1;
-      lastBinaryReadAt = now;
+      lastBinaryReadAt = Date.now();
+      Promise.resolve()
+        .then(inspect)
+        .catch(() => {})
+        .finally(() => {
+          activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
+          drainBinaryInspectionQueue();
+        });
+    }
+
+    function scheduleBinaryInspection(inspect) {
+      if (
+        !active ||
+        typeof inspect !== "function" ||
+        pendingBinaryInspections.length >= MAX_PENDING_BINARY_INSPECTIONS
+      ) return false;
+      pendingBinaryInspections.push(inspect);
+      drainBinaryInspectionQueue();
       return true;
     }
 
-    function releaseBinaryRead() {
-      activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
+    function clearBinaryInspectionQueue() {
+      pendingBinaryInspections.length = 0;
+      if (binaryInspectionTimer !== null) {
+        nativeClearTimeout(binaryInspectionTimer);
+        binaryInspectionTimer = null;
+      }
     }
 
     function postCandidate(rawUrl, kind, allowManifestPath = false) {
@@ -809,6 +866,7 @@
     snifferChannel.onControl = (type) => {
       if (type === "disable") {
         active = false;
+        clearBinaryInspectionQueue();
         removeHlsScriptLoadListener();
         if (restoreHlsJsHook) restoreHlsJsHook();
         removeVideoActivityListeners();
@@ -1071,11 +1129,11 @@
       return base64Characters >= 16;
     }
 
-    async function readPrefix(response, limit = MAX_PREFIX_BYTES) {
+    async function readPrefix(response, limit = MAX_PREFIX_BYTES, responseIsClone = false) {
       let reader;
       let timeout;
       try {
-        const clone = response.clone();
+        const clone = responseIsClone ? response : response.clone();
         if (!clone.body || typeof clone.body.getReader !== "function") {
           return { text: "", complete: false };
         }
@@ -1200,12 +1258,27 @@
             const isJsonResponse = inspectionClass === "json";
             const isBinaryResponse = inspectionClass === "binary";
             const isDisguisedResponse = DISGUISE_CONTENT_TYPES.has(normalizedContentType(contentType));
+
+            if (isBinaryResponse) {
+              if (pendingBinaryInspections.length >= MAX_PENDING_BINARY_INSPECTIONS) return;
+              let responseClone;
+              try {
+                // Clone while the page's response is still available; queue only
+                // the bounded clone so playback can consume the original normally.
+                responseClone = response.clone();
+              } catch {
+                return;
+              }
+              scheduleBinaryInspection(() =>
+                readPrefix(responseClone, MAX_PREFIX_BYTES, true)
+                  .then(({ text, complete }) => inspectText(url, contentType, text, complete))
+              );
+              return;
+            }
+
             const activeReads = isJsonResponse ? activeJsonBodyReads
               : isDisguisedResponse ? activeDisguisedBodyReads : activeManifestBodyReads;
-            if (
-              activeReads >= MAX_CONCURRENT_BODY_READS ||
-              (isBinaryResponse && !reserveBinaryRead())
-            ) return;
+            if (activeReads >= MAX_CONCURRENT_BODY_READS) return;
             if (isJsonResponse) activeJsonBodyReads += 1;
             else if (isDisguisedResponse) activeDisguisedBodyReads += 1;
             else activeManifestBodyReads += 1;
@@ -1216,7 +1289,6 @@
                 if (isJsonResponse) activeJsonBodyReads -= 1;
                 else if (isDisguisedResponse) activeDisguisedBodyReads -= 1;
                 else activeManifestBodyReads -= 1;
-                if (isBinaryResponse) releaseBinaryRead();
               });
           }).catch(() => {});
           return originalPromise;
@@ -1289,11 +1361,11 @@
                 if (!inspectionClass) return;
                 const isBinaryResponse = inspectionClass === "binary";
                 if (this.responseType === "json") {
-                  if (isBinaryResponse && !reserveBinaryRead()) return;
-                  try {
-                    inspectJson(url, this.response);
-                  } finally {
-                    if (isBinaryResponse) releaseBinaryRead();
+                  const responseJson = this.response;
+                  if (isBinaryResponse) {
+                    scheduleBinaryInspection(() => inspectJson(url, responseJson));
+                  } else {
+                    inspectJson(url, responseJson);
                   }
                   return;
                 }
@@ -1311,71 +1383,76 @@
                     !nativeNumberIsFinite(blobSize) ||
                     blobSize < 0 ||
                     blobSize > MAX_XHR_INSPECTION_BYTES ||
-                    activeBlobReads >= MAX_CONCURRENT_BODY_READS ||
-                    (isBinaryResponse && !reserveBinaryRead())
+                    (!isBinaryResponse && activeBlobReads >= MAX_CONCURRENT_BODY_READS)
                   ) return;
-                  let textPromise;
+                  let prefixBlob;
                   try {
-                    const prefixBlob = blob.slice(0, limit);
-                    if (!prefixBlob || typeof prefixBlob.text !== "function") {
-                      if (isBinaryResponse) releaseBinaryRead();
-                      return;
-                    }
-                    textPromise = Promise.resolve(prefixBlob.text());
+                    prefixBlob = blob.slice(0, limit);
+                    if (!prefixBlob || typeof prefixBlob.text !== "function") return;
                   } catch {
-                    if (isBinaryResponse) releaseBinaryRead();
                     return;
                   }
-                  if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
-                  else activeXhrBlobReads += 1;
-                  textPromise
-                    .then((text) => {
-                      if (typeof text === "string") {
-                        inspectText(url, contentType, text, blobSize <= limit);
-                      }
-                    })
-                    .catch(() => {})
-                    .finally(() => {
+                  const inspectBlob = () => {
+                    if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
+                    else activeXhrBlobReads += 1;
+                    let textPromise;
+                    try {
+                      textPromise = Promise.resolve(prefixBlob.text());
+                    } catch (error) {
                       if (isDisguisedResponse) activeXhrDisguisedBlobReads -= 1;
                       else activeXhrBlobReads -= 1;
-                      if (isBinaryResponse) releaseBinaryRead();
-                    });
+                      return Promise.reject(error);
+                    }
+                    return textPromise
+                      .then((text) => {
+                        if (typeof text === "string") {
+                          inspectText(url, contentType, text, blobSize <= limit);
+                        }
+                      })
+                      .finally(() => {
+                        if (isDisguisedResponse) activeXhrDisguisedBlobReads -= 1;
+                        else activeXhrBlobReads -= 1;
+                      });
+                  };
+                  if (isBinaryResponse) scheduleBinaryInspection(inspectBlob);
+                  else inspectBlob().catch(() => {});
                   return;
                 }
-                if (isBinaryResponse && !reserveBinaryRead()) return;
-                try {
-                  let responseText;
-                  let complete;
-                  if (this.responseType === "arraybuffer") {
-                    const response = this.response;
-                    const byteLength = response && response.byteLength;
-                    if (
-                      !nativeNumberIsFinite(byteLength) ||
-                      byteLength < 0 ||
-                      byteLength > MAX_XHR_INSPECTION_BYTES
-                    ) return;
-                    const prefixBytes = new nativeUint8Array(
-                      response,
-                      0,
-                      nativeMathMin(byteLength, limit),
-                    );
-                    const prefixContentType = isBinaryResponse ? "application/json" : contentType;
-                    if (!mayContainManifestPrefix(prefixBytes, prefixContentType)) return;
-                    responseText = nativeReflectApply(
-                      nativeTextDecode,
-                      new nativeTextDecoder(),
-                      [prefixBytes],
-                    );
-                    complete = byteLength <= limit;
-                  } else {
-                    responseText = this.responseText;
-                    if (typeof responseText !== "string") return;
-                    complete = responseText.length <= limit;
-                    responseText = responseText.slice(0, limit);
-                  }
+                let responseText;
+                let complete;
+                if (this.responseType === "arraybuffer") {
+                  const response = this.response;
+                  const byteLength = response && response.byteLength;
+                  if (
+                    !nativeNumberIsFinite(byteLength) ||
+                    byteLength < 0 ||
+                    byteLength > MAX_XHR_INSPECTION_BYTES
+                  ) return;
+                  const prefixBytes = new nativeUint8Array(
+                    response,
+                    0,
+                    nativeMathMin(byteLength, limit),
+                  );
+                  const prefixContentType = isBinaryResponse ? "application/json" : contentType;
+                  if (!mayContainManifestPrefix(prefixBytes, prefixContentType)) return;
+                  responseText = nativeReflectApply(
+                    nativeTextDecode,
+                    new nativeTextDecoder(),
+                    [prefixBytes],
+                  );
+                  complete = byteLength <= limit;
+                } else {
+                  responseText = this.responseText;
+                  if (typeof responseText !== "string") return;
+                  complete = responseText.length <= limit;
+                  responseText = responseText.slice(0, limit);
+                }
+                if (isBinaryResponse) {
+                  const text = responseText;
+                  const isComplete = complete;
+                  scheduleBinaryInspection(() => inspectText(url, contentType, text, isComplete));
+                } else {
                   inspectText(url, contentType, responseText, complete);
-                } finally {
-                  if (isBinaryResponse) releaseBinaryRead();
                 }
               } catch {
                 // Response access or decoding can fail in hardened page environments.
