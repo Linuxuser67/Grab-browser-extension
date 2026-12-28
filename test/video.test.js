@@ -1834,6 +1834,45 @@ describe("per-video menu candidates", () => {
     assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), []);
   });
 
+  test("direct video element sources reject HLS and CMAF fragments but retain complete files", async () => {
+    for (const src of [
+      "https://cdn.example.com/video/segment-0001.ts",
+      "https://cdn.example.com/video/chunk-0001.m4s",
+      "https://cdn.example.com/video/part-0001.m4f",
+    ]) {
+      const findings = makeFinds(
+        [{ src, blob: false, elementId: 1, loadStartedAt: 2_000 }],
+        [],
+        new Map(),
+      );
+      assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [], src);
+    }
+
+    for (const src of [
+      "https://cdn.example.com/video/feature.mp4",
+      "https://cdn.example.com/video/feature.ts",
+    ]) {
+      const findings = makeFinds(
+        [{ src, blob: false, elementId: 2, loadStartedAt: 2_000 }],
+        [],
+        new Map(),
+      );
+      assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [src], src);
+    }
+  });
+
+  test("a segment-valued video source resolves to its same-frame playlist", async () => {
+    const segment = "https://cdn.example.com/video/segment-0001.ts";
+    const playlist = "https://cdn.example.com/video/master.m3u8";
+    const findings = makeFinds(
+      [{ src: segment, blob: false, elementId: 3, loadStartedAt: 2_000 }],
+      [playlist],
+      new Map([[pathKey(playlist), 1_900]]),
+    );
+
+    assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [playlist]);
+  });
+
   test("a manifest requested shortly after loadstart resolves for a single player", async () => {
     const manifest = "https://cdn.example.com/main/master.m3u8";
     const findings = makeFinds(
