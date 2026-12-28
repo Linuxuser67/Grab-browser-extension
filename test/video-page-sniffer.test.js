@@ -139,6 +139,35 @@ describe("opaque adaptive manifest discovery", () => {
     );
   });
 
+  test("discovers HLS manifests in inline player configuration on video activity", async () => {
+    const page = createPage();
+    const candidates = [];
+    const video = { tagName: "VIDEO" };
+    const script = {
+      textContent: 'window.player = {"file":"https:\\/\\/cdn.example.com\\/master.m3u8?token=abc"};',
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video] : [script];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: video });
+    await waitForCandidates(candidates, 1);
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source }) => ({ url, kind, source })),
+      [{
+        url: "https://cdn.example.com/master.m3u8?token=abc",
+        kind: "hls",
+        source: "page-config",
+      }],
+    );
+    snifferChannel.onControl("disable");
+  });
+
   test("captures opaque manifest URLs exposed by HLS player APIs", async () => {
     const page = createPage();
     const candidates = [];
