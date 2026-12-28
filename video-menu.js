@@ -600,11 +600,15 @@ async function preferMasterPlaylists(
       while (next < manifests.length) {
         const index = next++;
         const url = manifests[index];
-        results.set(url, await inspectHlsPlaylist(
+        results.set(
           url,
-          hlsRequesterOriginFor(finds, frameId, url, tabOrigin),
-          batchInspector,
-        ));
+          capturedHlsInspection(finds, url, frameId) ||
+            await inspectHlsPlaylist(
+              url,
+              hlsRequesterOriginFor(finds, frameId, url, tabOrigin),
+              batchInspector,
+            ),
+        );
       }
     },
   );
@@ -1484,6 +1488,60 @@ function clearUnwarnedVideoMenuBadge(tabId) {
 /// a direct extension fetch would bypass its host and DNS policy.
 const MANIFEST_HEIGHT_CACHE_TTL_MS = 10_000;
 const MANIFEST_HEIGHT_CACHE_MAX = 100;
+/// Per-tab budget for playlist inspections parsed from page-captured bodies.
+/// Keep the text bound in sync with MAX_PLAYLIST_PREFIX_CHARS (video-page-sniffer.js)
+/// and MAX_PLAYLIST_TEXT_CHARS (video-sniffer-bridge.js).
+const MAX_CAPTURED_HLS_INSPECTIONS = 32;
+const MAX_CAPTURED_HLS_TEXT_CHARS = 16 * 1024;
+const CAPTURED_PLAYLIST_SIGNATURE = /^\uFEFF?\s*#EXTM3U/;
+
+/// Parse and retain the playlist text a page's player received for one URL.
+/// The text is page-controlled, so it is bounded, must carry the HLS
+/// signature, and is reduced to the same normalized inspection shape the
+/// paired inspector returns. Kept in memory only: a worker restart falls back
+/// to the network inspection exactly as before.
+function noteCapturedHlsInspection(finds, frameId, url, text) {
+  if (!finds) return false;
+  if (
+    typeof text !== "string" ||
+    text.length === 0 ||
+    text.length > MAX_CAPTURED_HLS_TEXT_CHARS ||
+    !CAPTURED_PLAYLIST_SIGNATURE.test(text)
+  ) return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const inspection = normalizeHlsInspection({
+    is_master: text.includes("#EXT-X-STREAM-INF:"),
+    child_keys: [...hlsChildPlaylistKeys(text, parsed.href)].slice(0, MAX_HLS_INSPECT_CHILDREN),
+    max_variant_height: hlsMaxVariantHeight(text),
+  });
+  if (!inspection) return false;
+  if (!(finds.capturedHlsInspections instanceof Map)) {
+    finds.capturedHlsInspections = new Map();
+  }
+  const store = finds.capturedHlsInspections;
+  const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
+  store.delete(key);
+  store.set(key, inspection);
+  while (store.size > MAX_CAPTURED_HLS_INSPECTIONS) {
+    store.delete(store.keys().next().value);
+  }
+  return true;
+}
+
+/// The inspection parsed from a page-captured playlist body for this candidate,
+/// or null when none was captured. Returns a copy so callers cannot mutate it.
+function capturedHlsInspection(finds, url, frameId) {
+  if (!finds || !(finds.capturedHlsInspections instanceof Map)) return null;
+  const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
+  const inspection = finds.capturedHlsInspections.get(key);
+  return inspection ? copyHlsInspection(inspection) : null;
+}
 const manifestHeightCache = new Map();
 let manifestHeightInspector = null;
 
@@ -1557,14 +1615,19 @@ async function doRefreshVideoMenu(tabId) {
   const batchInspector = createHlsInspectionInspectorForBatch();
   const inspectHeight = manifestHeightInspector ||
     ((url, origin) => inspectHlsPlaylist(url, origin, batchInspector));
-  const declaredHeights = await Promise.all(labelled.map((candidate) =>
-    declaredManifestHeight(
+  const declaredHeights = await Promise.all(labelled.map((candidate) => {
+    // A playlist body the page's player received beats a network inspection:
+    // one-time signed links cannot be re-fetched, yet the text still has the
+    // master's declared height.
+    const captured = capturedHlsInspection(finds, candidate.url, candidate.frameId);
+    if (captured) return Promise.resolve(captured.max_variant_height || 0);
+    return declaredManifestHeight(
       candidate.url,
       videoUrlIdentityKey(candidate.url, finds, candidate.frameId),
       hlsRequesterOriginFor(finds, candidate.frameId, candidate.url, tabOrigin),
       inspectHeight,
-    ),
-  ));
+    );
+  }));
   // Detection may have been turned off during the height inspections:
   // never publish the stale submenu or its click snapshot.
   if (!videoUi.detectVideosOn) {
@@ -2301,6 +2364,17 @@ async function onManifestBodyDetection(msg, sender) {
   await restoreVideoFinds(tabId);
   if (!videoUi.detectVideosOn) return;
   if (trackListGeneration(tabId) !== tabGeneration || trackListEpoch !== globalEpoch) return;
+  // The page's player may have received a playlist body Grab cannot fetch
+  // again (a one-time signed link). Keep its parsed form so the menu can still
+  // label renditions and collapse a master's children.
+  const captured = msg.kind === "hls" &&
+    typeof msg.playlist === "string" &&
+    noteCapturedHlsInspection(
+      getOrCreateFinds(tabId),
+      frameId,
+      parsed.href,
+      msg.playlist,
+    );
   if (!noteSniffed(
     tabId,
     frameId,
@@ -2309,7 +2383,12 @@ async function onManifestBodyDetection(msg, sender) {
     Date.now(),
     null,
     hlsRequesterOriginFromSender(sender),
-  )) return;
+  )) {
+    // The URL was already known (a player hook or page config named it first);
+    // a fresh playlist body still has to reach the menu.
+    if (captured) onVideoEvent(tabId);
+    return;
+  }
   await persistVideoFinds(tabId);
   onVideoEvent(tabId);
   requestRescan(tabId, frameId);

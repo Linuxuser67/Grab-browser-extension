@@ -284,6 +284,11 @@ if (typeof module !== "undefined" && module.exports) {
     GRAB_SCHEME,
     // Test hook: inspect per-tab detections.
     _videoFinds: videoFinds,
+    // Test hook: the inspection parsed from a page-captured playlist body.
+    _capturedHlsInspection: (tabId, url, frameId) => {
+      const finds = videoFinds.get(tabId);
+      return finds ? capturedHlsInspection(finds, url, frameId) : null;
+    },
     // Test hooks: bounded per-tab track-list generation state.
     _trackListTabGenerationCount: () => trackListTabGenerations.size,
     _trackListSnapshot: (tabId) => ({

@@ -509,6 +509,58 @@ describe("page response observation", () => {
     );
   });
 
+  test("forwards the bounded HLS playlist prefix the player received", async () => {
+    const playlist = [
+      "#EXTM3U",
+      "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720",
+      "v720.m3u8",
+    ].join("\n");
+    const page = createPage(async () =>
+      new Response(playlist, {
+        status: 200,
+        headers: { "content-type": "application/vnd.apple.mpegurl" },
+      }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    const url = "https://cdn.example.com/hls/master.m3u8?token=single-use";
+    const response = await page.fetch(url);
+    assert.equal(await response.text(), playlist, "the page still reads the whole response");
+    await flushTasks();
+
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].url, url);
+    assert.equal(candidates[0].kind, "hls");
+    assert.equal(candidates[0].playlist, playlist);
+  });
+
+  test("caps the captured playlist prefix and keeps only #EXTM3U bodies", async () => {
+    const oversized = "#EXTM3U\n" + "x".repeat(40 * 1024);
+    const page = createPage(async () =>
+      new Response(oversized, {
+        status: 200,
+        headers: { "content-type": "application/vnd.apple.mpegurl" },
+      }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch("https://cdn.example.com/hls/live.m3u8");
+    await flushTasks();
+
+    assert.equal(candidates.length, 1);
+    assert.ok(candidates[0].playlist.startsWith("#EXTM3U"));
+    assert.ok(
+      candidates[0].playlist.length <= 16 * 1024,
+      "the captured text stays inside the shared playlist budget",
+    );
+  });
+
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
       status: 200,
@@ -2061,6 +2113,87 @@ describe("isolated response-sniffer bridge", () => {
         "enable is forwarded over the port",
       );
       assert.equal(sent.length, 3, "enable/disable is handled locally and never forwarded to the worker");
+    } finally {
+      globalThis.__grabClosedShadowVideoBridge?.dispose();
+    }
+  });
+
+  test("forwards a bounded HLS playlist prefix and drops malformed ones", () => {
+    const page = createPage();
+    page.document = {
+      documentElement: { getAttribute: () => "1", setAttribute() {}, removeAttribute() {} },
+    };
+    page.crypto = { getRandomValues: (arr) => arr };
+    page.MessageChannel = class {
+      constructor() {
+        const makePort = () => ({
+          listeners: [],
+          peer: null,
+          addEventListener(type, listener) {
+            if (type === "message") this.listeners.push(listener);
+          },
+          postMessage(message) {
+            for (const listener of this.peer.listeners) listener({ data: message });
+          },
+          start() {},
+          close() {},
+        });
+        this.port1 = makePort();
+        this.port2 = makePort();
+        this.port1.peer = this.port2;
+        this.port2.peer = this.port1;
+      }
+    };
+    const sent = [];
+    let bridgePort = null;
+    page.addEventListener("message", (event) => {
+      if (event.data?.type === "closed-shadow-connect-request" && !bridgePort) {
+        bridgePort = event.ports[0];
+      }
+    });
+    const extension = {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage(message) {
+          sent.push(message);
+          return Promise.resolve();
+        },
+      },
+    };
+    new Function("window", "chrome", BRIDGE_SOURCE)(page, extension);
+    try {
+      const deliver = (data) => bridgePort.postMessage(data);
+      const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=640x360\nv360.m3u8\n";
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/hls/master.m3u8",
+        kind: "hls",
+        playlist: master,
+      });
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/hls/master-bad.m3u8",
+        kind: "hls",
+        playlist: "not a playlist",
+      });
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/hls/master-huge.m3u8",
+        kind: "hls",
+        playlist: "#EXTM3U\n" + "x".repeat(16 * 1024),
+      });
+      deliver({
+        type: "candidate",
+        url: "https://cdn.example.com/dash/manifest.mpd",
+        kind: "dash",
+        playlist: "#EXTM3U\n",
+      });
+
+      assert.equal(sent.length, 4);
+      assert.equal(sent[0].playlist, master, "the playlist text travels with its candidate");
+      assert.equal(sent[1].playlist, undefined, "a non-#EXTM3U body is dropped");
+      assert.equal(sent[2].playlist, undefined, "oversized text is dropped");
+      assert.equal(sent[3].playlist, undefined, "only HLS candidates may carry playlist text");
     } finally {
       globalThis.__grabClosedShadowVideoBridge?.dispose();
     }
