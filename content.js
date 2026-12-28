@@ -406,7 +406,6 @@ function collectVideos(doc, isActive, onShadowRoot, onVideo, getVideoMetadata, k
     if (isActive && !isActive(v)) continue;
     const src = usableVideoSrc(v);
     const blob = !src && isBlobVideo(v);
-    if (!src && !blob) continue;
     const entry = { src, blob };
     const title = videoElementTitle(v);
     if (title) entry.title = title;
