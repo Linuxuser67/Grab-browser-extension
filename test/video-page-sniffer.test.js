@@ -2703,7 +2703,13 @@ describe("additional HLS discovery sources", () => {
     const page = createPage();
     page.JSON = { parse: JSON.parse };
     page.atob = globalThis.atob;
-    page.TextDecoder = class PageTextDecoder extends TextDecoder {};
+    class PageTextDecoder extends TextDecoder {}
+    Object.defineProperty(PageTextDecoder.prototype, "decode", {
+      configurable: true,
+      writable: true,
+      value: TextDecoder.prototype.decode,
+    });
+    page.TextDecoder = PageTextDecoder;
 
     const originals = {
       parse: page.JSON.parse,
