@@ -6337,6 +6337,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
             is_master: true,
             child_keys: ["https://video.twimg.com/clip/720.m3u8"],
             max_variant_height: 1080,
+            video_codecs: ["H.264"],
           }),
         };
       }
@@ -6371,7 +6372,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       const rows = [...created.values()].filter(
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
       );
-      assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
+      assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p • H.264"]);
       assert.deepEqual(directGets, [], "the label never fetches the playlist directly");
     } finally {
       globalThis.fetch = originalFetch;
