@@ -382,7 +382,7 @@ describe("coalesced video-state persistence", () => {
   });
 });
 
-describe("body-inspected manifest handoff hints", () => {
+describe("manifest handoff hints", () => {
   test("page-originated manifest candidates are rate limited per tab and frame", () => {
     const bg = loadBackground(makeChrome());
     const tabId = 940;
