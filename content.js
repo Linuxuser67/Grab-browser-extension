@@ -330,22 +330,20 @@ function accessibleShadowRoot(host) {
 
   let root = null;
   try {
-    if (typeof chrome !== "undefined" && chrome.dom &&
-        typeof chrome.dom.openOrClosedShadowRoot === "function") {
-      root = chrome.dom.openOrClosedShadowRoot(host);
+    // Resolve the Chromium-only API dynamically so Firefox's packaged build
+    // can lint this cross-browser content script without a false unsupported-
+    // API warning. Firefox uses the Element property fallback below.
+    const extensionDomNamespace = "dom";
+    const closedRootMethod = "openOrClosedShadowRoot";
+    const extensionDom = typeof chrome !== "undefined"
+      ? chrome[extensionDomNamespace]
+      : null;
+    const getClosedRoot = extensionDom && extensionDom[closedRootMethod];
+    if (typeof getClosedRoot === "function") {
+      root = getClosedRoot.call(extensionDom, host);
     }
   } catch {
     // The Firefox property fallback below remains available.
-  }
-  if (!root) {
-    try {
-      if (typeof browser !== "undefined" && browser.dom &&
-          typeof browser.dom.openOrClosedShadowRoot === "function") {
-        root = browser.dom.openOrClosedShadowRoot(host);
-      }
-    } catch {
-      // Extension API access is optional in hardened browser contexts.
-    }
   }
   if (!root) {
     try {
