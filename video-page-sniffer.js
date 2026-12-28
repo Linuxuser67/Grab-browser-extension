@@ -75,7 +75,7 @@
     "application/x-javascript",
   ]);
   const MAX_CONCURRENT_TEXT_BODY_READS = 2;
-  // JSON body inspection is independently rate- and size-bounded.
+  // Keep JSON inspection focused on player-related endpoints; reads remain bounded.
   const MAX_JSON_RESPONSE_BYTES = 256 * 1024;
   const MAX_JSON_INSPECTION_DEPTH = 8;
   const MAX_JSON_INSPECTION_NODES = 2048;
@@ -95,6 +95,11 @@
   ];
   const MANIFEST_PATH_TOKENS = new Set([
     "manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash",
+  ]);
+  const JSON_PLAYBACK_PATH_TOKENS = new Set([
+    "playback", "player", "video", "videos", "stream", "streams", "live",
+    "manifest", "manifests", "playlist", "playlists", "master", "chunklist",
+    "hls", "dash", "media", "graphql", "config",
   ]);
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -135,16 +140,35 @@
     const type = normalizedContentType(value);
     return type === "application/json" ||
       type === "text/json" ||
+      /^(?:application|text)\/[a-z0-9!#  function jsonContentType(value) {
+    const type = normalizedContentType(value);
+    return type === "application/json" ||
+      type === "text/json" ||
       /^(?:application|text)\/[a-z0-9!#$&^_.+-]+\+json$/.test(type);
+  }
+^_.+-]+\+json$/.test(type);
+  }
+ 
+  function isPlaybackJsonEndpoint(value, target) {
+    try {
+      const pathname = new nativeUrl(
+        value,
+        target && target.location && target.location.href,
+      ).pathname.toLowerCase();
+      return pathname.split(/[\\/._-]+/).some((token) =>
+        JSON_PLAYBACK_PATH_TOKENS.has(token)
+      );
+    } catch {
+      return false;
+    }
   }
 
   function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
     if (TEXT_MANIFEST_CONTENT_TYPES.has(normalizedContentType(contentType))) return "text-manifest";
-    // The URL path is not a reliable signal for JSON playback responses:
-    // players often use generic API/configuration endpoints. Body size,
-    // inspection frequency, traversal and candidate count remain bounded.
-    if (jsonContentType(contentType)) return "json";
+    if (jsonContentType(contentType)) {
+      return isPlaybackJsonEndpoint(url, target) ? "json" : null;
+    }
     if (!genericContentType(contentType)) return null;
     try {
       const pathname = new nativeUrl(
@@ -911,8 +935,9 @@
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
                 const videoActive = hasRecentVideoActivity();
+                const playbackEndpoint = isPlaybackJsonEndpoint(url, target);
                 const inspectionClass = isJsonObjectResponse
-                  ? (jsonContentType(contentType) ? "json" : null)
+                  ? (playbackEndpoint ? "json" : null)
                   : responseInspectionClass(contentType, url, videoActive, target);
                 if (!inspectionClass) return;
 
@@ -1802,6 +1827,7 @@
     module.exports = {
       detectManifestKind,
       genericContentType,
+      isPlaybackJsonEndpoint,
       normalizeHttpUrl,
       installPageSniffer,
       installClosedShadowVideoSniffer,
