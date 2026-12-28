@@ -193,15 +193,34 @@ test("page scanner reads Resource Timing and inline scripts in Chromium isolated
   t.after(async () => {
     cdp?.close();
     if (browser && browser.exitCode === null) {
+      const waitForExit = () => browser.exitCode !== null
+        ? Promise.resolve()
+        : new Promise((resolve) => browser.once("exit", resolve));
+      const gracefulExit = waitForExit();
       browser.kill("SIGTERM");
-      await Promise.race([
-        new Promise((resolve) => browser.once("exit", resolve)),
-        delay(3_000),
+      const stopped = await Promise.race([
+        gracefulExit.then(() => true),
+        delay(3_000).then(() => false),
       ]);
-      if (browser.exitCode === null) browser.kill("SIGKILL");
+      if (!stopped && browser.exitCode === null) {
+        const forcedExit = waitForExit();
+        browser.kill("SIGKILL");
+        await Promise.race([
+          forcedExit,
+          delay(3_000),
+        ]);
+      }
+      if (browser.exitCode === null) {
+        throw new Error("Chromium did not exit; refusing to remove its active profile");
+      }
     }
     await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(temporary, { recursive: true, force: true });
+    fs.rmSync(temporary, {
+      recursive: true,
+      force: true,
+      maxRetries: 20,
+      retryDelay: 100,
+    });
   });
 
   browser = spawn(CHROME, [
