@@ -121,28 +121,25 @@ const videoSettingsReady = getSettings()
 const MAX_PAGE_SCAN_RESULTS = 32;
 const PAGE_SCAN_STORAGE_PREFIX = "pageScanFinds:";
 
-/// Execute in Chromium's default isolated world. This function intentionally
-/// has no dependencies on worker state so chrome.scripting can serialize it.
+/// Execute in the default isolated world. This function is self-contained so
+/// chrome.scripting can serialize it for each frame without adding page hooks.
 function grabPageScan() {
-  const expression = /["'`]([^"'\`\\s<>]+?\\.(?:m3u8|mpd)(?:\\?[^"'\`\\s<>]*)?)["'`]/gi;
+  const expression = /["'\x60]([^"'\x60\s<>]+?\.(?:m3u8|mpd)(?:\?[^"'\x60\s<>]*)?)["'\x60]/gi;
   const found = new Set();
   let budget = 2 * 1024 * 1024;
 
   const add = (value) => {
     if (found.size >= 32 || typeof value !== "string" || !value) return;
     // A bare filename can be a namespace/version token rather than a path.
-    if (
-      !value.includes("/") &&
-      !/^[\\w-]+\\.(?:m3u8|mpd)(?:\\?|$)/i.test(value)
-    ) return;
+    if (!value.includes("/") && !/^[\w-]+\.(?:m3u8|mpd)(?:\?|$)/i.test(value)) return;
     try {
-      const url = new URL(value.replace(/\\\\\\//g, "/"), location.href);
+      const url = new URL(value.replace(/\\\//g, "/"), location.href);
       if (
         (url.protocol === "http:" || url.protocol === "https:") &&
         !url.username &&
         !url.password &&
         url.href.length <= 2048 &&
-        /\\.(?:m3u8|mpd)$/i.test(url.pathname)
+        /\.(?:m3u8|mpd)$/i.test(url.pathname)
       ) found.add(url.href);
     } catch {
       // Invalid page-provided values are ignored.
@@ -176,19 +173,19 @@ function grabPageScan() {
   return { pageUrl: location.href, urls: [...found].slice(0, 32) };
 }
 
-/// Resolve and validate every page-referenced URL again in the worker. The
-/// page scan is discovery only; it cannot create body-verified candidates.
+/// Revalidate page-referenced URLs in the worker. References never enter the
+/// verified stream state and must not become manifest-body detections.
 function normalizePageScanUrl(value, baseUrl) {
   if (typeof value !== "string" || !value || value.length > 2048) return null;
   try {
-    const url = new URL(value.replace(/\\\\\\//g, "/"), baseUrl);
+    const url = new URL(value.replace(/\\\//g, "/"), baseUrl);
     if (
       (url.protocol !== "http:" && url.protocol !== "https:") ||
       !url.hostname ||
       url.username ||
       url.password ||
       url.href.length > 2048 ||
-      !/\\.(?:m3u8|mpd)$/i.test(url.pathname) ||
+      !/\.(?:m3u8|mpd)$/i.test(url.pathname) ||
       isPrivateNetworkHost(url.hostname)
     ) return null;
     return url.href;
@@ -302,8 +299,9 @@ async function scanPageForStreams(tabId, expectedTabUrl) {
       finalTab.url !== tab.url ||
       trackListGeneration(tabId) !== generation
     ) return { ok: false, reason: "tab-changed", results: [] };
-    const savedRecord = { tabUrl: tab.url, results };
-    await chrome.storage.session.set({ [storageKey]: savedRecord });
+    await chrome.storage.session.set({
+      [storageKey]: { tabUrl: tab.url, results },
+    });
     return { ok: true, results };
   } catch {
     await chrome.storage.session.remove(storageKey).catch(() => {});

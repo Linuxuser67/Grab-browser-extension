@@ -6646,7 +6646,7 @@ describe("one-shot page stream references", () => {
     const handoff = chrome._calls.find(([name]) => name === "handoff");
     assert.ok(handoff);
     assert.equal(handoff[2].url, "https://cdn.example.com/referenced/playlist.m3u8");
-    assert.equal(handoff[2].referer, "https://embed.example");
+    assert.equal(handoff[2].referer, "https://embed.example/");
     assert.equal("manifest_hint" in handoff[2], false);
   });
 
