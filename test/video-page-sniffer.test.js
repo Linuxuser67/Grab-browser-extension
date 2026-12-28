@@ -125,12 +125,95 @@ describe("opaque manifest body signatures", () => {
       isPlaybackJsonEndpoint("https://player.example/api/account/settings", target),
       false,
     );
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/api/source", target),
+      false,
+    );
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/graphql", target),
+      true,
+    );
   });
 
   test("identifies DASH XML after declarations and leading comments", () => {
     assert.equal(
       detectManifestKind('<?xml version="1.0"?>\n<!-- generated -->\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'),
       "dash",
+    );
+  });
+
+  test("does not inspect unrelated JSON responses during active video playback", async () => {
+    const body = JSON.stringify({
+      hls_url: "https://cdn.example.com/live/master.m3u8",
+    });
+    let cloneCalls = 0;
+    const page = createPage(async () => {
+      const response = new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        cloneCalls += 1;
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    const response = await page.fetch("https://player.example/api/account/settings");
+    assert.equal(await response.text(), body, "the page receives the original response");
+    await flushTasks();
+
+    assert.equal(cloneCalls, 0, "unrelated JSON must not be cloned during playback");
+    assert.deepEqual(candidates, []);
+  });
+
+  test("finds explicit HLS/DASH manifest URLs in a GraphQL POST response", async () => {
+    const requestBody = JSON.stringify({
+      operationName: "Playback",
+      variables: { episodeId: "episode-1" },
+    });
+    const responseBody = JSON.stringify({
+      data: {
+        playback: {
+          hls_manifest_url: "https://cdn.example.com/graphql/master",
+          dash_manifest_url: "https://cdn.example.com/graphql/stream?format=mpd",
+        },
+      },
+    });
+    const page = createPage(async (_url, options) => {
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, requestBody);
+      return new Response(responseBody, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const candidates = listenForCandidates(page);
+
+    installSniffer(page);
+    const response = await page.fetch("https://player.example/graphql", {
+      method: "POST",
+      body: requestBody,
+    });
+    assert.equal(await response.text(), responseBody);
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/graphql/master", kind: "hls" },
+        { url: "https://cdn.example.com/graphql/stream?format=mpd", kind: "dash" },
+      ],
+    );
+    assert.ok(
+      candidates.every((candidate) => !JSON.stringify(candidate).includes("episode-1")),
+      "request body values are never forwarded as candidates",
     );
   });
 
