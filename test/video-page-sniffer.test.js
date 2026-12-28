@@ -247,7 +247,9 @@ describe("page response observation", () => {
       data: {
         playback: {
           hls_manifest_url: "https://cdn.example.com/graphql/master",
-          dash_manifest_url: "https://cdn.example.com/graphql/stream?format=mpd",
+          adaptive: {
+            url: "https://cdn.example.com/graphql/stream?format=mpd",
+          },
         },
       },
     });
