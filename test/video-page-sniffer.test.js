@@ -24,6 +24,14 @@ function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
       entries.push(listener);
       listeners.set(type, entries);
     },
+    removeEventListener(type, listener) {
+      const remaining = (listeners.get(type) || []).filter((entry) => entry !== listener);
+      if (remaining.length > 0) listeners.set(type, remaining);
+      else listeners.delete(type);
+    },
+    listenerCount(type) {
+      return (listeners.get(type) || []).length;
+    },
     postMessage(data, _origin, transfer) {
       // Legacy "ready" handshake: deliver queued candidates through a
       // fake bridge port so candidate listeners observe the same events.
@@ -38,6 +46,9 @@ function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
       }
       const event = { source: page, data, origin: page.location.origin, isTrusted: true, ports: transfer || [] };
       for (const listener of listeners.get("message") || []) listener(event);
+    },
+    dispatchEvent(type, event) {
+      for (const listener of listeners.get(type) || []) listener(event);
     },
     setTimeout,
     clearTimeout,
@@ -2098,4 +2109,128 @@ describe("manifests hidden by response MIME and JSON shape", () => {
 
 });
 
+});
+
+describe("HLS.js playlist loading events", () => {
+  test("detects manifest and level URLs from the public Hls constructor and restores the hook", async () => {
+    class FakeHls {
+      static Events = Object.freeze({
+        MANIFEST_LOADING: "hlsManifestLoading",
+        LEVEL_LOADING: "hlsLevelLoading",
+        DESTROYING: "hlsDestroying",
+      });
+
+      constructor() {
+        this.listeners = new Map();
+      }
+
+      on(name, listener) {
+        const listeners = this.listeners.get(name) || [];
+        listeners.push(listener);
+        this.listeners.set(name, listeners);
+      }
+
+      off(name, listener) {
+        const listeners = (this.listeners.get(name) || []).filter(
+          (candidate) => candidate !== listener,
+        );
+        if (listeners.length > 0) this.listeners.set(name, listeners);
+        else this.listeners.delete(name);
+      }
+
+      emit(name, data) {
+        for (const listener of [...(this.listeners.get(name) || [])]) {
+          listener(name, data);
+        }
+      }
+
+      listenerCount() {
+        return [...this.listeners.values()].reduce(
+          (total, listeners) => total + listeners.length,
+          0,
+        );
+      }
+    }
+
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") {
+        candidates.push({ url: event.data.url, kind: event.data.kind });
+      }
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(page, "Hls"),
+      false,
+      "installing the sniffer must not create an Hls global on unrelated pages",
+    );
+    assert.equal(page.listenerCount("load"), 1);
+
+    // A UMD HLS.js script exposes window.Hls before its script load event.
+    page.Hls = FakeHls;
+    page.dispatchEvent("load", { target: { tagName: "IMG" } });
+    const unhooked = new page.Hls();
+    unhooked.emit(FakeHls.Events.MANIFEST_LOADING, {
+      url: "https://cdn.example.com/player/not-a-script-load",
+    });
+    await flushTasks();
+    assert.deepEqual(candidates, [], "non-script load events do not install the HLS hook");
+
+    page.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+    const hls = new page.Hls();
+    assert.ok(hls instanceof FakeHls);
+    assert.strictEqual(page.Hls.Events, FakeHls.Events);
+    hls.emit(FakeHls.Events.MANIFEST_LOADING, {
+      url: "https://cdn.example.com/player/master?session=one",
+    });
+    hls.emit(FakeHls.Events.LEVEL_LOADING, {
+      url: "/player/level?quality=high",
+    });
+    hls.emit(FakeHls.Events.LEVEL_LOADING, {
+      url: "javascript:alert(1)",
+    });
+    hls.emit(FakeHls.Events.MANIFEST_LOADING, {
+      url: "https://user:secret@cdn.example.com/player/private",
+    });
+    await flushTasks();
+
+    assert.deepEqual(candidates, [
+      { url: "https://cdn.example.com/player/master?session=one", kind: "hls" },
+      { url: "https://player.example/player/level?quality=high", kind: "hls" },
+    ]);
+
+    snifferChannel.onControl("disable");
+    assert.equal(page.listenerCount("load"), 0, "disabling removes the script-load listener");
+    assert.equal(hls.listenerCount(), 0, "disabling removes all HLS.js listeners");
+    assert.strictEqual(page.Hls, FakeHls,
+      "disabling restores the original global constructor");
+    assert.strictEqual(
+      Object.getOwnPropertyDescriptor(page, "Hls").value,
+      FakeHls,
+    );
+
+    const disabledInstance = new page.Hls();
+    disabledInstance.emit(FakeHls.Events.MANIFEST_LOADING, {
+      url: "https://cdn.example.com/player/disabled",
+    });
+    await flushTasks();
+    assert.equal(candidates.length, 2, "disabled instances do not emit candidates");
+
+    snifferChannel.onControl("enable");
+    assert.equal(page.listenerCount("load"), 1, "re-enabling restores the script-load listener");
+    const reenabledInstance = new page.Hls();
+    reenabledInstance.emit(FakeHls.Events.MANIFEST_LOADING, {
+      url: "https://cdn.example.com/player/reenabled",
+    });
+    await flushTasks();
+    assert.deepEqual(candidates, [
+      { url: "https://cdn.example.com/player/master?session=one", kind: "hls" },
+      { url: "https://player.example/player/level?quality=high", kind: "hls" },
+      { url: "https://cdn.example.com/player/reenabled", kind: "hls" },
+    ]);
+    snifferChannel.onControl("disable");
+  });
 });
