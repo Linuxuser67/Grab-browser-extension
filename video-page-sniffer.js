@@ -360,6 +360,17 @@
         !nativePerformance ||
         typeof nativePerformanceGetEntriesByType !== "function"
       ) return;
+      // Resource Timing belongs to the whole frame, not one player. Only
+      // consume it when the frame has a single ordinary video; multiple
+      // players use the per-request webRequest observations and their timing.
+      const document = target.document;
+      if (!document || typeof document.querySelectorAll !== "function") return;
+      try {
+        const videos = document.querySelectorAll("video");
+        if (videos && videos.length > 1) return;
+      } catch {
+        return;
+      }
       const now = Date.now();
       if (now - lastResourceTimingScanAt < RESOURCE_TIMING_SCAN_INTERVAL_MS) return;
       lastResourceTimingScanAt = now;
