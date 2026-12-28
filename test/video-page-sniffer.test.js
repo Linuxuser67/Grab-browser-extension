@@ -731,7 +731,7 @@ describe("page response observation", () => {
   });
 
 
-  test("does not inspect ambiguous XHR responseType json objects", async () => {
+  test("inspects XHR responseType json objects even with a generic MIME type", async () => {
     class JsonXhr {
       constructor(index) {
         this.listeners = new Map();
@@ -779,8 +779,11 @@ describe("page response observation", () => {
 
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
-      [],
-      "XHR JSON response objects are not inspected",
+      Array.from({ length: 4 }, (_, index) => ({
+        url: "https://cdn.example.com/xhr/master-" + index,
+        kind: "hls",
+      })),
+      "XHR JSON objects expose bounded manifest URL discovery without reading responseText",
     );
   });
 
