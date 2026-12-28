@@ -520,7 +520,7 @@ describe("page response observation", () => {
   test("rate-limits ambiguous octet-stream body inspection", async () => {
     let cloneCalls = 0;
     const page = createPage(async () => {
-      const response = new Response("#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n", {
+      const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
         status: 200,
         headers: { "content-type": "application/octet-stream" },
       });
@@ -547,6 +547,61 @@ describe("page response observation", () => {
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
       [{ url: "https://player.example/api/opaque/0", kind: "hls" }],
+    );
+  });
+
+
+  test("rate-limits ambiguous XHR JSON response inspection", async () => {
+    class JsonXhr {
+      constructor(index) {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "json";
+        this.responseURL = "https://player.example/api/opaque/" + index;
+        this.response = {
+          playback: {
+            hls_url: "https://cdn.example.com/xhr/master-" + index,
+          },
+        };
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/octet-stream" : null;
+      }
+      get responseText() {
+        throw new Error("responseText must not be read for responseType json");
+      }
+      open(method, url) { this.method = method; this.url = url; }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded: 128 });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = JsonXhr;
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    for (let index = 0; index < 4; index += 1) {
+      const xhr = new page.XMLHttpRequest(index);
+      xhr.open("GET", xhr.responseURL);
+      xhr.send();
+    }
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: "https://cdn.example.com/xhr/master-0", kind: "hls" }],
+      "parsed JSON with an ambiguous binary MIME must share the binary sampling budget",
     );
   });
 
