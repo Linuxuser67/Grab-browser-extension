@@ -83,6 +83,10 @@
     "application/dash+xml",
     "video/vnd.mpeg.dash.mpd",
   ]);
+  const MEDIA_SEGMENT_DIRECTORY_NAMES = new Set([
+    "segment", "segments", "chunk", "chunks",
+    "fragment", "fragments", "part", "parts",
+  ]);
 
   function stripXmlPreamble(value) {
     let text = nativeString(value || "").replace(/^\uFEFF/, "").trimStart();
@@ -185,19 +189,15 @@
 
       const basename = segments[segments.length - 1] || "";
       const parent = segments[segments.length - 2] || "";
-      const segmentDirectories = new Set([
-        "segment", "segments", "chunk", "chunks",
-        "fragment", "fragments", "part", "parts",
-      ]);
       if (
-        segmentDirectories.has(parent) &&
+        MEDIA_SEGMENT_DIRECTORY_NAMES.has(parent) &&
         basename.length > 0 &&
         !basename.includes(".") &&
         /^[a-z0-9_-]{1,128}$/.test(basename)
       ) return true;
 
       return !basename.includes(".") &&
-        /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\\d+)?$/i
+        /^(?:seg(?:ment)?|chunk|frag(?:ment)?|init(?:ialization)?|part)(?:[._-]?\d+)?$/i
           .test(basename);
     } catch {
       return true;
@@ -1397,7 +1397,8 @@
                   const inspectBlob = () => {
                     if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
                     else activeXhrBlobReads += 1;
-                    return Promise.resolve(prefixBlob.text())
+                    return Promise.resolve()
+                      .then(() => prefixBlob.text())
                       .then((text) => {
                         if (typeof text === "string") {
                           inspectText(url, contentType, text, blobSize <= limit);
@@ -1412,10 +1413,9 @@
                   else inspectBlob().catch(() => {});
                   return;
                 }
-                try {
-                  let responseText;
-                  let complete;
-                  if (this.responseType === "arraybuffer") {
+                let responseText;
+                let complete;
+                if (this.responseType === "arraybuffer") {
                     const response = this.response;
                     const byteLength = response && response.byteLength;
                     if (
@@ -1442,15 +1442,12 @@
                     complete = responseText.length <= limit;
                     responseText = responseText.slice(0, limit);
                   }
-                  if (isBinaryResponse) {
-                    const text = responseText;
-                    const isComplete = complete;
-                    scheduleBinaryInspection(() => inspectText(url, contentType, text, isComplete));
-                  } else {
-                    inspectText(url, contentType, responseText, complete);
-                  }
-                } finally {
-                  // XHR binary parsing is queued after its bounded prefix is captured.
+                if (isBinaryResponse) {
+                  const text = responseText;
+                  const isComplete = complete;
+                  scheduleBinaryInspection(() => inspectText(url, contentType, text, isComplete));
+                } else {
+                  inspectText(url, contentType, responseText, complete);
                 }
               } catch {
                 // Response access or decoding can fail in hardened page environments.
