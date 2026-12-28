@@ -6634,6 +6634,7 @@ describe("one-shot page stream references", () => {
     const tabId = 78;
     const shared = {
       tabUrl: "https://player.example/watch",
+      localSettings: pairedLocal(),
       scriptResults: [{ frameId: 3, result: {
         pageUrl: "https://embed.example/player",
         urls: ["https://cdn.example.com/referenced/playlist.m3u8"],

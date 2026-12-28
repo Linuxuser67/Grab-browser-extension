@@ -1825,12 +1825,13 @@ describe("response inspection stays limited to manifest evidence", () => {
     );
   });
 
-  test("does not inspect HTML, script, multipart or unrelated binary responses", async () => {
+  test("inspects HTML and JavaScript prefixes but not unrelated response types", async () => {
     const contentTypes = [
       "text/html",
       "text/css",
       "text/javascript",
       "application/javascript",
+      "application/x-javascript",
       "application/xhtml+xml",
       "multipart/mixed; boundary=grab-boundary",
       "video/mp2t",
@@ -1840,6 +1841,12 @@ describe("response inspection stays limited to manifest evidence", () => {
       "application/x-protobuf",
       "foo/bar",
     ];
+    const textManifestTypes = new Set([
+      "text/html",
+      "text/javascript",
+      "application/javascript",
+      "application/x-javascript",
+    ]);
 
     for (let index = 0; index < contentTypes.length; index += 1) {
       const contentType = contentTypes[index];
@@ -1866,8 +1873,17 @@ describe("response inspection stays limited to manifest evidence", () => {
       await page.fetch("https://player.example/api/unrelated/" + index);
       await flushTasks();
 
-      assert.equal(cloneCalls, 0, contentType + " response bodies are not inspected");
-      assert.deepEqual(candidates, [], contentType + " must not become a manifest candidate");
+      const expectedInspection = textManifestTypes.has(contentType);
+      assert.equal(
+        cloneCalls,
+        expectedInspection ? 1 : 0,
+        contentType + " must use only its assigned inspection class",
+      );
+      assert.equal(
+        candidates.length,
+        expectedInspection ? 1 : 0,
+        contentType + " must only report a start-of-body manifest signature",
+      );
     }
   });
 

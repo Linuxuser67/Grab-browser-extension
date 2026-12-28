@@ -62,10 +62,8 @@ test("page scan runs only after its button is pressed and results remain unverif
   button.click();
   await flush();
   const permission = calls.find(([kind]) => kind === "permission");
-  assert.deepEqual(permission[1], {
-    permissions: ["scripting"],
-    origins: ["https://player.example/*"],
-  });
+  assert.deepEqual(Array.from(permission[1].permissions), ["scripting"]);
+  assert.deepEqual(Array.from(permission[1].origins), ["https://player.example/*"]);
   assert.ok(calls.some(([kind, message]) => kind === "message" && message.type === "grab-page-scan"));
   const results = dom.window.document.getElementById("pageScanResults");
   assert.match(results.textContent, /Found on page \(not verified\)/);
