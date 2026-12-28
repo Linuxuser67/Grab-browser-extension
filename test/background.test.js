@@ -262,7 +262,7 @@ function makeChrome(shared) {
         if (cb) cb(result);
         return Promise.resolve(result);
       },
-      get: async (id) => shared.tabs?.[id] || { id, url: shared.tabUrl || "https://example.com/", incognito: false, cookieStoreId: "firefox-default" },
+      get: async (id) => ({ id, url: "https://example.com/" }),
       sendMessage: async (id, msg) => calls.push(["tabs.sendMessage", id, msg]),
       onActivated: capture("tabs.onActivated"),
       onRemoved: capture("tabs.onRemoved"),
@@ -335,18 +335,9 @@ function makeChrome(shared) {
     permissions: {
       // A detection-enabled install has both optional permissions granted;
       // opt-out tests replace this mock wholesale.
-      contains: async (query) => shared.permissionsContains ? shared.permissionsContains(query) : true,
+      contains: async () => true,
       onAdded: capture("permissions.onAdded"),
       onRemoved: capture("permissions.onRemoved"),
-    },
-    scripting: {
-      executeScript: async (details) => {
-        calls.push(["scripting.executeScript", details]);
-        if (typeof shared.executeScript === "function") {
-          return shared.executeScript(details);
-        }
-        return shared.scriptResults || [];
-      },
     },
     action: {
       onClicked: capture("action.onClicked"),
@@ -6551,175 +6542,5 @@ describe("completed browser downloads survive a queued handoff", () => {
       false,
       "the claim is released",
     );
-  });
-});
-
-
-describe("one-shot page stream references", () => {
-  test("page scan function inspects Resource Timing and inline scripts", () => {
-    const bg = loadBackground(makeChrome());
-    assert.equal(typeof bg.grabPageScan, "function");
-    const pageUrl = "https://player.example/watch";
-    const performance = {
-      getEntriesByType: () => [
-        { name: "https://cdn.example.com/timing/master.m3u8?token=1" },
-        { name: "https://cdn.example.com/timing/video.mp4" },
-      ],
-    };
-    const document = {
-      querySelectorAll: () => [{
-        textContent: [
-          `const absolute = "${"https://cdn.example.com/inline/main.mpd?sig=2".replaceAll("/", "\\/")}";`,
-          'const relative = \'/streams/playlist.m3u8\';',
-          'const namespace = "org.example.thing.m3u8";',
-          'const version = "v1.2";',
-        ].join("\n"),
-      }],
-    };
-    const run = new Function(
-      "location", "performance", "document",
-      `return (${bg.grabPageScan.toString()})();`,
-    );
-    assert.deepEqual(run({ href: pageUrl }, performance, document), {
-      pageUrl,
-      urls: [
-        "https://cdn.example.com/timing/master.m3u8?token=1",
-        "https://cdn.example.com/inline/main.mpd?sig=2",
-        "https://player.example/streams/playlist.m3u8",
-      ],
-    });
-  });
-
-  test("worker filters unsafe references and URLs already in the video menu", async () => {
-    const tabId = 77;
-    const shared = {
-      tabUrl: "https://player.example/watch",
-      scriptResults: [
-        { frameId: 0, result: {
-          pageUrl: "https://player.example/watch?session=secret",
-          urls: [
-            "https://cdn.example.com/existing.m3u8",
-            "https://cdn.example.com/found/master.m3u8?token=1",
-            "http://192.168.1.4/private.mpd",
-            "https://user:pass@cdn.example.com/credentials.m3u8",
-            "https://cdn.example.com/video.mp4",
-            "https://cdn.example.com/" + "a".repeat(2050) + ".m3u8",
-          ],
-        } },
-        { frameId: 4, result: {
-          pageUrl: "https://embed.example/player",
-          urls: ["https://cdn.example.com/found/master.m3u8?token=1"],
-        } },
-      ],
-    };
-    const chrome = makeChrome(shared);
-    chrome._session.set("menuTabId", tabId);
-    chrome._session.set("menuUrls", ["https://cdn.example.com/existing.m3u8"]);
-    const bg = loadBackground(chrome);
-    const result = await bg.scanPageForStreams(tabId);
-    assert.deepEqual(result, {
-      ok: true,
-      results: [{
-        url: "https://cdn.example.com/found/master.m3u8?token=1",
-        pageUrl: "https://player.example/watch?session=secret",
-        frameId: 0,
-      }],
-    });
-    const call = chrome._calls.find(([name]) => name === "scripting.executeScript");
-    assert.ok(call);
-    assert.deepEqual(call[1].target, { tabId, allFrames: true });
-    assert.equal("world" in call[1], false);
-    assert.equal(bg._videoFinds.has(tabId), false);
-    assert.deepEqual(chrome._session.get(`pageScanFinds:${tabId}`).results, result.results);
-  });
-
-  test("referenced URL handoff uses explicitSend without manifest_hint", async () => {
-    const tabId = 78;
-    const shared = {
-      tabUrl: "https://player.example/watch",
-      localSettings: pairedLocal(),
-      scriptResults: [{ frameId: 3, result: {
-        pageUrl: "https://embed.example/player",
-        urls: ["https://cdn.example.com/referenced/playlist.m3u8"],
-      } }],
-    };
-    const chrome = makeChrome(shared);
-    const bg = loadBackground(chrome);
-    const secret = "ab".repeat(32);
-    await chrome.storage.local.set({ pairingCode: secret, forwardCookies: true });
-    globalThis.fetch = async (url, opts = {}) => {
-      if (String(url).includes("/hello")) {
-        const hello = createStatelessHello(
-          secret,
-          opts.headers?.["X-Grab-Client-Nonce"],
-        );
-        return {
-          status: 200,
-          ok: true,
-          json: async () => hello,
-        };
-      }
-      const body = JSON.parse(opts.body);
-      chrome._calls.push(["handoff", body.url, body]);
-      return { status: 200, ok: true, headers: { get: () => null } };
-    };
-    const scanned = await bg.scanPageForStreams(tabId);
-    assert.equal(scanned.ok, true);
-    const sent = await bg.sendPageScanCandidate(tabId, "https://player.example/watch", 0);
-    assert.deepEqual(sent, { ok: true });
-    const handoff = chrome._calls.find(([name]) => name === "handoff");
-    assert.ok(handoff);
-    assert.equal(handoff[2].url, "https://cdn.example.com/referenced/playlist.m3u8");
-    assert.equal(handoff[2].referer, "https://embed.example/");
-    assert.equal("manifest_hint" in handoff[2], false);
-  });
-
-  test("tab navigation clears page references", async () => {
-    const tabId = 79;
-    const shared = {
-      tabUrl: "https://player.example/watch",
-      scriptResults: [{ frameId: 0, result: {
-        pageUrl: "https://player.example/watch",
-        urls: ["https://cdn.example.com/a.m3u8"],
-      } }],
-    };
-    const chrome = makeChrome(shared);
-    const bg = loadBackground(chrome);
-    await bg.scanPageForStreams(tabId);
-    assert.ok(chrome._session.has(`pageScanFinds:${tabId}`));
-    await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
-    assert.equal(chrome._session.has(`pageScanFinds:${tabId}`), false);
-  });
-});
-
-
-describe("one-shot page scan frame permissions", () => {
-  test("falls back to the main frame when Chrome denies a cross-origin child frame", async () => {
-    const tabId = 80;
-    const chrome = makeChrome({
-      tabUrl: "https://player.example/watch",
-      executeScript: async (details) => {
-        if (details.target.allFrames === true) {
-          throw new Error("Cannot access a cross-origin frame without host permission");
-        }
-        return [{
-          frameId: 0,
-          result: {
-            pageUrl: "https://player.example/watch",
-            urls: ["https://cdn.example.com/main/master.m3u8"],
-          },
-        }];
-      },
-    });
-    const bg = loadBackground(chrome);
-    const result = await bg.scanPageForStreams(tabId);
-    assert.equal(result.ok, true);
-    assert.deepEqual(result.results.map(({ url }) => url), [
-      "https://cdn.example.com/main/master.m3u8",
-    ]);
-    const calls = chrome._calls.filter(([name]) => name === "scripting.executeScript");
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls[0][1].target, { tabId, allFrames: true });
-    assert.deepEqual(calls[1][1].target, { tabId });
   });
 });
