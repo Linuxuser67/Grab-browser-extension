@@ -917,14 +917,6 @@
       if (decoder && decoder.prototype) {
         installPageFunctionHook(decoder.prototype, "decode", (value) => scanDecodedPageString(value));
       }
-      const pageString = target.String;
-      if (pageString) {
-        installPageFunctionHook(pageString, "fromCharCode", (value) => scanDecodedPageString(value));
-      }
-      const pageArray = target.Array;
-      if (pageArray && pageArray.prototype) {
-        installPageFunctionHook(pageArray.prototype, "join", (value) => scanDecodedPageString(value));
-      }
     }
 
     function restorePageDiscoveryHooks() {
