@@ -182,6 +182,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   const port = server.address().port;
   const pageUrl = "http://example.com:" + port + "/";
   let browser;
+  let browserStderr = "";
   let browserCdp;
   let workerSessionId;
   let pageSessionId;
@@ -213,7 +214,11 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "--disable-extensions-except=" + extensionDir,
     "--load-extension=" + extensionDir,
     "about:blank",
-  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  browser.stderr.setEncoding("utf8");
+  browser.stderr.on("data", (chunk) => {
+    browserStderr = (browserStderr + chunk).slice(-8_000);
+  });
 
   browserCdp = openCdpPipe(browser);
 
