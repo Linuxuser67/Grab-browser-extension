@@ -40,8 +40,11 @@
     portTarget: null,
     onPortReady: null,
     onControl: null,
+    onVideoActivity: null,
   };
   const MAX_SEEN_CANDIDATES = 128;
+  const BINARY_READ_MIN_INTERVAL_MS = 250;
+  const VIDEO_ACTIVITY_WINDOW_MS = 30_000;
   const RESPONSE_READ_TIMEOUT_MS = 1200;
   const MAX_CONCURRENT_BODY_READS = 4;
   const MAX_JSON_BYTES = MAX_PREFIX_BYTES;
@@ -113,6 +116,21 @@
     return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
   }
 
+  function isManifestLikeUrl(value, target) {
+    try {
+      const path = new nativeUrl(value, target && target.location && target.location.href)
+        .pathname.toLowerCase();
+      if ([".m3u8", ".m3u", ".mpd"].some((suffix) => path.endsWith(suffix))) return true;
+      const tokens = path.split("/").flatMap((segment) =>
+        segment.split(".").flatMap((part) => part.split("_").flatMap((piece) => piece.split("-")))
+      );
+      return ["manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash"]
+        .some((token) => tokens.includes(token));
+    } catch {
+      return false;
+    }
+  }
+
   function isLikelyMediaSegmentUrl(value, target) {
     try {
       const segments = new nativeUrl(value, target && target.location && target.location.href)
@@ -139,11 +157,13 @@
     }
   }
 
-  function responseInspectionClass(contentType, url, target) {
+  function responseInspectionClass(contentType, url, videoActive, target) {
     if (streamingManifestContentType(contentType)) return "manifest";
     if (jsonContentType(contentType)) return "json";
     if (isLikelyMediaSegmentUrl(url, target)) return null;
-    return genericContentType(contentType) ? "manifest" : null;
+    if (isManifestLikeUrl(url, target)) return "manifest";
+    if (!genericContentType(contentType)) return null;
+    return videoActive ? "binary" : "manifest";
   }
 
   const MAX_JSON_MANIFEST_DEPTH = 8;
@@ -343,9 +363,69 @@
     let snifferPort = null;
     let activeManifestBodyReads = 0;
     let activeJsonBodyReads = 0;
+    let activeBinaryBodyReads = 0;
+    let lastBinaryReadAt = 0;
+    let lastVideoActivityAt = 0;
+    const videoActivityListeners = [];
+    let removeVideoActivityListeners = () => {};
     const activeReaders = new Set();
     const pending = [];
     const seen = new Map();
+
+    function noteVideoActivity(event) {
+      try {
+        const video = event && event.target;
+        const tagName = video && (video.tagName || video.nodeName);
+        if (tagName && nativeString(tagName).toUpperCase() === "VIDEO") {
+          lastVideoActivityAt = Date.now();
+        }
+      } catch {
+        // Page-owned event targets are optional evidence only.
+      }
+    }
+
+    function installVideoActivityListeners() {
+      const document = target.document;
+      if (
+        videoActivityListeners.length > 0 ||
+        !document ||
+        typeof document.addEventListener !== "function"
+      ) return;
+      for (const type of ["loadstart", "play", "playing", "loadedmetadata"]) {
+        try {
+          document.addEventListener(type, noteVideoActivity, true);
+          videoActivityListeners.push(type);
+        } catch {
+          // Activity evidence is optional; retain the ordinary manifest path.
+        }
+      }
+      removeVideoActivityListeners = () => {
+        for (const type of videoActivityListeners) {
+          try { document.removeEventListener(type, noteVideoActivity, true); } catch {}
+        }
+        videoActivityListeners.length = 0;
+      };
+    }
+
+    function reserveBinaryRead() {
+      const now = Date.now();
+      if (
+        activeBinaryBodyReads >= 1 ||
+        now - lastBinaryReadAt < BINARY_READ_MIN_INTERVAL_MS
+      ) return false;
+      activeBinaryBodyReads += 1;
+      lastBinaryReadAt = now;
+      return true;
+    }
+
+    function releaseBinaryRead() {
+      activeBinaryBodyReads = Math.max(0, activeBinaryBodyReads - 1);
+    }
+
+    function hasRecentVideoActivity() {
+      return lastVideoActivityAt > 0 &&
+        Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
+    }
 
     function postCandidate(rawUrl, kind, allowManifestPath = false) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
@@ -633,12 +713,18 @@
     // Control arrives only over the bridge port (forwarded by the
     // closed-shadow sniffer); window messages are forgeable by page
     // scripts and are ignored.
+    snifferChannel.onVideoActivity = () => {
+      if (active) lastVideoActivityAt = Date.now();
+    };
+    installVideoActivityListeners();
     installHlsJsHook();
     installHlsScriptLoadListener();
 
     snifferChannel.onControl = (type) => {
       if (type === "disable") {
         active = false;
+        removeVideoActivityListeners();
+        snifferChannel.onVideoActivity = null;
         removeHlsScriptLoadListener();
         if (restoreHlsJsHook) restoreHlsJsHook();
         for (const reader of activeReaders) {
@@ -654,6 +740,10 @@
       if (type !== "enable") return;
       if (!wrappedFetch && !wrappedOpen && !wrappedSend) return;
       active = true;
+      snifferChannel.onVideoActivity = () => {
+        if (active) lastVideoActivityAt = Date.now();
+      };
+      installVideoActivityListeners();
       installHlsJsHook();
       installHlsScriptLoadListener();
       if (wrappedFetch && target.fetch === originalFetch) target.fetch = wrappedFetch;
@@ -884,9 +974,20 @@
               : "";
             const url = normalizeObservedResponseUrl(response.url || requestUrl(args[0]));
             if (!url) return;
-            const inspectionClass = responseInspectionClass(contentType, url, target);
+            const inspectionClass = responseInspectionClass(
+              contentType, url, hasRecentVideoActivity(), target,
+            );
             if (!inspectionClass) return;
             const isJsonResponse = inspectionClass === "json";
+            const isBinaryResponse = inspectionClass === "binary";
+            if (isBinaryResponse) {
+              if (!reserveBinaryRead()) return;
+              readPrefix(response, MAX_PREFIX_BYTES)
+                .then(({ text, complete }) => inspectText(url, contentType, text, complete))
+                .catch(() => {})
+                .finally(releaseBinaryRead);
+              return;
+            }
             const activeReads = isJsonResponse ? activeJsonBodyReads : activeManifestBodyReads;
             if (activeReads >= MAX_CONCURRENT_BODY_READS) return;
             if (isJsonResponse) activeJsonBodyReads += 1;
@@ -958,42 +1059,50 @@
                 if (declaredLengthExceedsLimit(this.getResponseHeader("content-length"))) return;
                 const url = normalizeObservedResponseUrl(this.responseURL || currentUrl);
                 if (!url) return;
-                const inspectionClass = responseInspectionClass(contentType, url, target);
+                const inspectionClass = responseInspectionClass(
+                  contentType, url, hasRecentVideoActivity(), target,
+                );
                 if (!inspectionClass) return;
-                if (this.responseType === "json") {
-                  inspectJson(url, this.response);
-                  return;
-                }
+                const isBinaryResponse = inspectionClass === "binary";
+                if (isBinaryResponse && !reserveBinaryRead()) return;
+                try {
+                  if (this.responseType === "json") {
+                    inspectJson(url, this.response);
+                    return;
+                  }
 
-                let responseText;
-                let complete;
-                if (this.responseType === "arraybuffer") {
-                  const response = this.response;
-                  const byteLength = response && response.byteLength;
-                  if (
-                    !nativeNumberIsFinite(byteLength) ||
-                    byteLength < 0 ||
-                    byteLength > MAX_XHR_INSPECTION_BYTES
-                  ) return;
-                  const prefixBytes = new nativeUint8Array(
-                    response,
-                    0,
-                    nativeMathMin(byteLength, MAX_PREFIX_BYTES),
-                  );
-                  if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
-                  responseText = nativeReflectApply(
-                    nativeTextDecode,
-                    new nativeTextDecoder(),
-                    [prefixBytes],
-                  );
-                  complete = byteLength <= MAX_PREFIX_BYTES;
-                } else {
-                  responseText = this.responseText;
-                  if (typeof responseText !== "string") return;
-                  complete = responseText.length <= MAX_PREFIX_BYTES;
-                  responseText = responseText.slice(0, MAX_PREFIX_BYTES);
+                  let responseText;
+                  let complete;
+                  if (this.responseType === "arraybuffer") {
+                    const response = this.response;
+                    const byteLength = response && response.byteLength;
+                    if (
+                      !nativeNumberIsFinite(byteLength) ||
+                      byteLength < 0 ||
+                      byteLength > MAX_XHR_INSPECTION_BYTES
+                    ) return;
+                    const prefixBytes = new nativeUint8Array(
+                      response,
+                      0,
+                      nativeMathMin(byteLength, MAX_PREFIX_BYTES),
+                    );
+                    if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
+                    responseText = nativeReflectApply(
+                      nativeTextDecode,
+                      new nativeTextDecoder(),
+                      [prefixBytes],
+                    );
+                    complete = byteLength <= MAX_PREFIX_BYTES;
+                  } else {
+                    responseText = this.responseText;
+                    if (typeof responseText !== "string") return;
+                    complete = responseText.length <= MAX_PREFIX_BYTES;
+                    responseText = responseText.slice(0, MAX_PREFIX_BYTES);
+                  }
+                  inspectText(url, contentType, responseText, complete);
+                } finally {
+                  if (isBinaryResponse) releaseBinaryRead();
                 }
-                inspectText(url, contentType, responseText, complete);
               } catch {
                 // Response access or decoding can fail in hardened page environments.
               }
