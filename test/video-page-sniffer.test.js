@@ -17,19 +17,25 @@ const CHANNEL = "grab-video-response-sniffer-v1";
 function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
   const listeners = new Map();
   const documentListeners = new Map();
+  const documentCapture = new Map();
   const documentTarget = {
-    addEventListener(type, listener) {
+    addEventListener(type, listener, options) {
       const entries = documentListeners.get(type) || [];
       entries.push(listener);
       documentListeners.set(type, entries);
+      documentCapture.set(listener, options === true);
     },
     removeEventListener(type, listener) {
       const remaining = (documentListeners.get(type) || []).filter((entry) => entry !== listener);
       if (remaining.length > 0) documentListeners.set(type, remaining);
       else documentListeners.delete(type);
+      documentCapture.delete(listener);
     },
     listenerCount(type) {
       return (documentListeners.get(type) || []).length;
+    },
+    listenerCaptureFlags(type) {
+      return (documentListeners.get(type) || []).map((listener) => documentCapture.get(listener));
     },
     dispatchEvent(type, event) {
       for (const listener of documentListeners.get(type) || []) listener(event);
@@ -2218,6 +2224,8 @@ describe("HLS.js playlist loading events", () => {
     );
     assert.equal(page.listenerCount("load"), 0, "window does not receive resource load events");
     assert.equal(page.document.listenerCount("load"), 1);
+    assert.deepEqual(page.document.listenerCaptureFlags("load"), [true],
+      "the document listener must capture non-bubbling script load events");
 
     // A UMD HLS.js script exposes window.Hls before its document load event.
     page.Hls = FakeHls;
