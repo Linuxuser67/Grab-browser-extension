@@ -14,7 +14,7 @@
   const nativeMathMax = Math.max;
   const nativeUint8Array = Uint8Array;
   const nativeUrl = URL;
-  const nativePerformance = page.performance || null;
+  const nativePerformance = page && page.performance || null;
   const nativePerformanceGetEntriesByType =
     nativePerformance && typeof nativePerformance.getEntriesByType === "function"
       ? nativePerformance.getEntriesByType
