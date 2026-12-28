@@ -487,7 +487,7 @@ describe("manifest handoff hints", () => {
     const finds = bg._videoFinds.get(tabId);
     assert.ok(finds);
     assert.equal(bg.manifestHintForHandoff(finds, hlsUrl, 2), "hls");
-    assert.equal(bg.manifestHintForHandoff(finds, pageConfigUrl, 2), "hls");
+    assert.equal(bg.manifestHintForHandoff(finds, pageConfigUrl, 2), undefined, "explicit HLS suffixes do not need a separate handoff hint");
   });
 
   test("rejects generic manifest hints for unsupported streaming formats", async () => {
