@@ -313,9 +313,16 @@ async function decidePending(id) {
 
 // Size-wait deadline: decide the parked download even if the worker was
 // restarted while it was parked (the pending set survived in session storage).
-chrome.alarms.onAlarm.addListener((alarm) => {
+chrome.alarms.onAlarm.addListener(async (alarm) => {
   const m = /^size-wait:(\d+)$/.exec(alarm.name);
-  if (m) decidePending(Number(m[1]));
+  if (!m) return;
+  try {
+    await decidePending(Number(m[1]));
+  } catch (error) {
+    // Storage can be unavailable mid-update. The parked state stays in
+    // session storage for the next event; a rejection must not escape here.
+    console.error("Grab: could not process a size-wait alarm", error);
+  }
 });
 
 // Cutoff offset applied to the session-start marker: downloads begun
@@ -324,6 +331,17 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 const STARTUP_GRACE_MS = 30_000;
 
 chrome.downloads.onCreated.addListener(async (item) => {
+  try {
+    await handleDownloadCreated(item);
+  } catch (error) {
+    // Unreadable settings/session storage leaves the download with the browser
+    // (the same fail-safe as an unknown handoff) instead of rejecting the
+    // listener inside the worker.
+    console.error("Grab: could not process a new download", error);
+  }
+});
+
+async function handleDownloadCreated(item) {
   // Private downloads are left entirely to the browser before any storage,
   // alarm, or claim side effect below can touch them.
   if (item.incognito === true || isPrivateCookieStoreId(item.cookieStoreId)) return;
@@ -417,7 +435,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
   } finally {
     deciding.delete(item.id);
   }
-});
+}
 
 chrome.downloads.onChanged.addListener(async (delta) => {
   try {
