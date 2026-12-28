@@ -113,21 +113,6 @@
     return STREAMING_MANIFEST_CONTENT_TYPES.has(normalizedContentType(value));
   }
 
-  function isManifestLikeUrl(value, target) {
-    try {
-      const path = new nativeUrl(value, target && target.location && target.location.href)
-        .pathname.toLowerCase();
-      if ([".m3u8", ".m3u", ".mpd"].some((suffix) => path.endsWith(suffix))) return true;
-      const tokens = path.split("/").flatMap((segment) =>
-        segment.split(".").flatMap((part) => part.split("_").flatMap((piece) => piece.split("-")))
-      );
-      return ["manifest", "playlist", "master", "chunklist", "stream", "live", "hls", "dash"]
-        .some((token) => tokens.includes(token));
-    } catch {
-      return false;
-    }
-  }
-
   function isLikelyMediaSegmentUrl(value, target) {
     try {
       const segments = new nativeUrl(value, target && target.location && target.location.href)
@@ -774,11 +759,11 @@
       return false;
     }
 
-    async function readPrefix(response, limit = MAX_PREFIX_BYTES, responseIsClone = false) {
+    async function readPrefix(response, limit = MAX_PREFIX_BYTES) {
       let reader;
       let timeout;
       try {
-        const clone = responseIsClone ? response : response.clone();
+        const clone = response.clone();
         if (!clone.body || typeof clone.body.getReader !== "function") {
           return { text: "", complete: false };
         }
@@ -788,9 +773,7 @@
         let length = 0;
         let complete = false;
         let overflowed = false;
-        let timedOut = false;
         timeout = nativeSetTimeout(() => {
-          timedOut = true;
           if (reader) {
             const cancelled = reader.cancel();
             if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -800,7 +783,7 @@
         while (length < limit) {
           const result = await reader.read();
           if (!result || result.done) {
-            complete = !timedOut;
+            complete = true;
             break;
           }
           if (!result.value) break;
@@ -821,13 +804,6 @@
           if (count === 0) break;
         }
 
-        // A full JSON buffer may still contain a complete document. Probe
-        // once for EOF so exactly-at-limit bodies are parsed, while any
-        // additional byte or a timeout keeps the prefix incomplete.
-        if (limit === MAX_JSON_BYTES && length === limit && !complete && !overflowed) {
-          const result = await reader.read();
-          complete = Boolean(result && result.done && !timedOut);
-        }
         return {
           text: nativeReflectApply(nativeTextDecode, new nativeTextDecoder("utf-8"),
             [prefix.subarray(0, length)]),
@@ -962,10 +938,6 @@
                    this.responseType !== "arraybuffer" &&
                    this.responseType !== "json")
                 ) return;
-                // Content-Length is not exposed to cross-origin XHR unless the
-                // server opts in. ProgressEvent.loaded is available regardless
-                // of CORS header exposure and must be checked before responseText
-                // materializes the complete response body.
                 if (
                   nativeNumberIsFinite(event && event.loaded) &&
                   event.loaded > MAX_XHR_INSPECTION_BYTES
@@ -980,7 +952,7 @@
                   inspectJson(url, this.response);
                   return;
                 }
-                const limit = inspectionClass === "json" ? MAX_JSON_BYTES : MAX_PREFIX_BYTES;
+
                 let responseText;
                 let complete;
                 if (this.responseType === "arraybuffer") {
@@ -994,7 +966,7 @@
                   const prefixBytes = new nativeUint8Array(
                     response,
                     0,
-                    nativeMathMin(byteLength, limit),
+                    nativeMathMin(byteLength, MAX_PREFIX_BYTES),
                   );
                   if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
                   responseText = nativeReflectApply(
@@ -1002,79 +974,14 @@
                     new nativeTextDecoder(),
                     [prefixBytes],
                   );
-                  complete = byteLength <= limit;
+                  complete = byteLength <= MAX_PREFIX_BYTES;
                 } else {
                   responseText = this.responseText;
                   if (typeof responseText !== "string") return;
-                  complete = responseText.length <= limit;
-                  responseText = responseText.slice(0, limit);
+                  complete = responseText.length <= MAX_PREFIX_BYTES;
+                  responseText = responseText.slice(0, MAX_PREFIX_BYTES);
                 }
                 inspectText(url, contentType, responseText, complete);
-              } catch {
-                    return;
-                  }
-                  const inspectBlob = () => {
-                    if (isDisguisedResponse) activeXhrDisguisedBlobReads += 1;
-                    else activeXhrBlobReads += 1;
-                    let textPromise;
-                    try {
-                      textPromise = Promise.resolve(prefixBlob.text());
-                    } catch (error) {
-                      if (isDisguisedResponse) activeXhrDisguisedBlobReads -= 1;
-                      else activeXhrBlobReads -= 1;
-                      return Promise.reject(error);
-                    }
-                    return textPromise
-                      .then((text) => {
-                        if (typeof text === "string") {
-                          inspectText(url, contentType, text, blobSize <= limit);
-                        }
-                      })
-                      .finally(() => {
-                        if (isDisguisedResponse) activeXhrDisguisedBlobReads -= 1;
-                        else activeXhrBlobReads -= 1;
-                      });
-                  };
-                  if (isBinaryResponse) scheduleBinaryInspection(inspectBlob);
-                  else inspectBlob().catch(() => {});
-                  return;
-                }
-                let responseText;
-                let complete;
-                if (this.responseType === "arraybuffer") {
-                  const response = this.response;
-                  const byteLength = response && response.byteLength;
-                  if (
-                    !nativeNumberIsFinite(byteLength) ||
-                    byteLength < 0 ||
-                    byteLength > MAX_XHR_INSPECTION_BYTES
-                  ) return;
-                  const prefixBytes = new nativeUint8Array(
-                    response,
-                    0,
-                    nativeMathMin(byteLength, limit),
-                  );
-                  const prefixContentType = isBinaryResponse ? "application/json" : contentType;
-                  if (!mayContainManifestPrefix(prefixBytes, prefixContentType)) return;
-                  responseText = nativeReflectApply(
-                    nativeTextDecode,
-                    new nativeTextDecoder(),
-                    [prefixBytes],
-                  );
-                  complete = byteLength <= limit;
-                } else {
-                  responseText = this.responseText;
-                  if (typeof responseText !== "string") return;
-                  complete = responseText.length <= limit;
-                  responseText = responseText.slice(0, limit);
-                }
-                if (isBinaryResponse) {
-                  const text = responseText;
-                  const isComplete = complete;
-                  scheduleBinaryInspection(() => inspectText(url, contentType, text, isComplete));
-                } else {
-                  inspectText(url, contentType, responseText, complete);
-                }
               } catch {
                 // Response access or decoding can fail in hardened page environments.
               }
