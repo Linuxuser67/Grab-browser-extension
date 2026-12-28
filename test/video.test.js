@@ -460,6 +460,41 @@ describe("manifest handoff hints", () => {
     assert.equal(bg.manifestHintForHandoff(finds, dashUrl, 4), "dash");
   });
 
+  test("captured playlist text becomes a bounded HLS inspection", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const tabId = 931;
+    const masterUrl = "https://cdn.example.com/hls/alpha.m3u8";
+    const master = [
+      "#EXTM3U",
+      "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080",
+      "gamma.m3u8",
+    ].join("\n");
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url: masterUrl, kind: "hls", playlist: master },
+      { tab: { id: tabId }, frameId: 2 },
+    );
+    assert.deepEqual(bg._capturedHlsInspection(tabId, masterUrl, 2), {
+      is_master: true,
+      child_keys: ["https://cdn.example.com/hls/gamma.m3u8"],
+      max_variant_height: 1080,
+    });
+
+    const badUrl = "https://cdn.example.com/hls/bad.m3u8";
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url: badUrl, kind: "hls", playlist: "<html>nope</html>" },
+      { tab: { id: tabId }, frameId: 2 },
+    );
+    assert.equal(bg._capturedHlsInspection(tabId, badUrl, 2), null, "non-#EXTM3U bodies are ignored");
+
+    const dashUrl = "https://cdn.example.com/dash/manifest.mpd";
+    await chrome._listeners["runtime.onMessage"](
+      { type: "grab-manifest-body-detected", url: dashUrl, kind: "dash", playlist: master },
+      { tab: { id: tabId }, frameId: 2 },
+    );
+    assert.equal(bg._capturedHlsInspection(tabId, dashUrl, 2), null, "only HLS candidates carry HLS text");
+  });
+
   test("accepts only explicitly marked adaptive player source hints", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
@@ -6405,6 +6440,77 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       assert.deepEqual(directGets, [], "the label never fetches the playlist directly");
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("page-captured playlist text labels and collapses renditions when inspection fails", async () => {
+    const chrome = makeChrome();
+    const created = new Map();
+    const orig = chrome.contextMenus.create;
+    chrome.contextMenus.create = (props) => {
+      created.set(props.id, props);
+      return orig(props);
+    };
+    const bg = loadBackground(chrome);
+    const master = [
+      "#EXTM3U",
+      "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360",
+      "https://cdn.example.com/hls/beta.m3u8",
+      "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080",
+      "https://cdn.example.com/hls/gamma.m3u8",
+    ].join("\n");
+    // A one-time signed CDN link: Grab cannot re-fetch the playlist, so both
+    // the paired app inspection and the label lookup return nothing.
+    bg._setManifestHeightInspector(async () => null);
+    try {
+      const L = chrome._listeners;
+      await L["tabs.onActivated"]({ tabId: 3 });
+      for (const url of [
+        "https://cdn.example.com/hls/alpha.m3u8",
+        "https://cdn.example.com/hls/beta.m3u8",
+        "https://cdn.example.com/hls/gamma.m3u8",
+      ]) {
+        await L["webRequest.onResponseStarted"]({
+          tabId: 3,
+          frameId: 0,
+          url,
+          responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+        });
+      }
+      await L["runtime.onMessage"](
+        {
+          type: "grab-manifest-body-detected",
+          url: "https://cdn.example.com/hls/alpha.m3u8",
+          kind: "hls",
+          playlist: master,
+        },
+        { tab: { id: 3 }, frameId: 0 },
+      );
+      L["runtime.onMessage"](
+        {
+          type: "grab-videos-detected",
+          videos: [{ src: null, blob: true, blobUrl: "blob:https://x.com/player", height: 720 }],
+          title: "My Show",
+        },
+        { tab: { id: 3 } },
+      );
+      for (let i = 0; i < 100 && !created.has("grabVideo:0"); i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      await new Promise((r) => setTimeout(r, 30));
+
+      const rows = [...created.values()].filter(
+        (item) => item.parentId === "grabVideos" && item.type !== "separator",
+      );
+      assert.deepEqual(
+        rows.map((item) => item.title),
+        ["My Show • 1080p"],
+        "the captured master declares the height and collapses its children",
+      );
+      await click(chrome, rows[0].id);
+      assert.deepEqual(sent(chrome), ["https://cdn.example.com/hls/alpha.m3u8"]);
+    } finally {
+      bg._setManifestHeightInspector(null);
     }
   });
 
