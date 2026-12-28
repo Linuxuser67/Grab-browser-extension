@@ -703,6 +703,7 @@
     async function readBoundedJson(response) {
       let reader;
       let timeout;
+      let timedOut = false;
       try {
         const clone = response.clone();
         if (!clone.body || typeof clone.body.getReader !== "function") return null;
@@ -711,6 +712,7 @@
         const chunks = [];
         let length = 0;
         timeout = nativeSetTimeout(() => {
+          timedOut = true;
           if (reader) {
             const cancelled = reader.cancel();
             if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
@@ -719,7 +721,7 @@
 
         while (true) {
           const result = await reader.read();
-          if (!result) return null;
+          if (!result || (result.done && timedOut)) return null;
           if (result.done) break;
           if (!result.value) continue;
           length += result.value.byteLength;
@@ -727,6 +729,7 @@
           chunks.push(result.value);
         }
 
+        if (timedOut) return null;
         const bytes = new nativeUint8Array(length);
         let offset = 0;
         for (const chunk of chunks) {
