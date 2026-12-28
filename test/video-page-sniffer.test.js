@@ -89,6 +89,14 @@ async function flushTasks() {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
+async function waitForCandidates(candidates, expectedCount, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (candidates.length < expectedCount && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await flushTasks();
+}
+
 describe("opaque manifest body signatures", () => {
   test("matches the shared extension/Grab URL candidate fixture", () => {
     for (const entry of URL_CASES.cases) {
@@ -594,6 +602,38 @@ describe("page response observation", () => {
     );
   });
 
+  test("keeps ambiguous response scheduling bounded and preserves FIFO order", async () => {
+    const inspectedUrls = [];
+    const page = createPage(async (url) => {
+      const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      const nativeClone = response.clone.bind(response);
+      response.clone = () => {
+        inspectedUrls.push(url);
+        return nativeClone();
+      };
+      return response;
+    });
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    activateVideo(page);
+    for (let index = 0; index < 12; index += 1) {
+      await page.fetch("https://player.example/api/opaque/" + index);
+    }
+    await waitForCandidates(candidates, 9, 3000);
+
+    assert.deepEqual(
+      inspectedUrls,
+      Array.from({ length: 9 }, (_, index) => "https://player.example/api/opaque/" + index),
+      "one in-flight response plus eight pending responses are processed FIFO",
+    );
+  });
+
   test("prioritizes manifest-looking URLs over ambiguous binary sampling", async () => {
     const paths = ["master", "playlist", "manifest", "chunklist"];
     let cloneCalls = 0;
@@ -650,8 +690,7 @@ describe("page response observation", () => {
     for (let index = 0; index < 4; index += 1) {
       await page.fetch("https://player.example/api/opaque/" + index);
     }
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    await flushTasks();
+    await waitForCandidates(candidates, 4);
 
     assert.equal(cloneCalls, 4, "every queued response is inspected within the bounded queue");
     assert.deepEqual(
@@ -708,8 +747,7 @@ describe("page response observation", () => {
       xhr.open("GET", xhr.responseURL);
       xhr.send();
     }
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    await flushTasks();
+    await waitForCandidates(candidates, 4);
 
     assert.deepEqual(
       candidates.map(({ url, kind }) => ({ url, kind })),
