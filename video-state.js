@@ -540,6 +540,22 @@ function rekeyAdaptiveQueryPath(finds, frameId, pathKey, oldIdentityForUrl) {
   rekeyMap(finds.sniffFirstSeenByFrame, Math.min);
   rekeyMap(finds.mediaSizesByFrame, Math.max);
 
+  // Page-captured HLS inspections use the same frame/identity key shape, so a
+  // newly promoted or expired rotating parameter must move them with the rest.
+  if (finds.capturedHlsInspections instanceof Map) {
+    const prefix = frameId + "\n";
+    const next = new Map();
+    for (const [storedKey, entry] of finds.capturedHlsInspections) {
+      if (!storedKey.startsWith(prefix)) {
+        next.set(storedKey, entry);
+        continue;
+      }
+      const oldKey = storedKey.slice(prefix.length);
+      next.set(prefix + (keyChanges.get(oldKey) || oldKey), entry);
+    }
+    finds.capturedHlsInspections = next;
+  }
+
   for (const listMap of listMaps) {
     if (!(listMap instanceof Map)) continue;
     const frameUrls = listMap.get(frameId);
