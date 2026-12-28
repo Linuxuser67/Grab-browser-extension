@@ -413,6 +413,8 @@
     let playerSourceMethodWrapperCount = 0;
     const MAX_PLAYER_SOURCE_METHOD_WRAPPERS = 128;
     const hookedHlsInstances = new WeakSet();
+    let hookedHlsInstanceCount = 0;
+    const MAX_HLS_PLAYER_INSTANCES = 32;
 
     function wrapPlayerMethod(targetObject, methodName, makeWrapper) {
       let owner = targetObject;
@@ -486,6 +488,7 @@
         !instance ||
         (typeof instance !== "object" && typeof instance !== "function") ||
         hookedHlsInstances.has(instance) ||
+        hookedHlsInstanceCount >= MAX_HLS_PLAYER_INSTANCES ||
         typeof instance.on !== "function"
       ) return;
       const eventNames = [
@@ -498,17 +501,34 @@
       );
       if (eventNames.length === 0) return;
       hookedHlsInstances.add(instance);
+      hookedHlsInstanceCount += 1;
+      const listeners = [];
       for (const eventName of eventNames) {
+        const listener = (_event, data) => {
+          if (!data || typeof data !== "object") return;
+          const details = data.details && typeof data.details === "object"
+            ? data.details
+            : data;
+          capturePlayerManifest(data.url || details.url, "hls");
+        };
         try {
-          instance.on(eventName, (_event, data) => {
-            if (!data || typeof data !== "object") return;
-            const details = data.details && typeof data.details === "object"
-              ? data.details
-              : data;
-            capturePlayerManifest(data.url || details.url, "hls");
-          });
+          instance.on(eventName, listener);
+          listeners.push([eventName, listener]);
         } catch {}
       }
+      playerSourceRestorers.push(() => {
+        for (const [eventName, listener] of listeners) {
+          try {
+            if (typeof instance.off === "function") {
+              instance.off(eventName, listener);
+            } else if (typeof instance.removeListener === "function") {
+              instance.removeListener(eventName, listener);
+            }
+          } catch {}
+        }
+        hookedHlsInstances.delete(instance);
+        hookedHlsInstanceCount = Math.max(0, hookedHlsInstanceCount - 1);
+      });
     }
 
     function hookHlsConstructor(Hls) {
