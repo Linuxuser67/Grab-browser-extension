@@ -268,9 +268,17 @@ if (chrome.permissions && chrome.permissions.onAdded) {
     // A grant may land while the popup that asked for it is gone (the
     // prompt closed it): recompute the gate from stored settings so
     // detection turns on without another toggle.
-    videoUi.detectVideosOn =
-      (await getSettings()).detectVideos !== false && (await hasVideoAccess());
-    if (!videoUi.detectVideosOn) clearAllVideoUi();
+    try {
+      videoUi.detectVideosOn =
+        (await getSettings()).detectVideos !== false && (await hasVideoAccess());
+      if (!videoUi.detectVideosOn) clearAllVideoUi();
+    } catch (error) {
+      // Unreadable settings fail closed: turn detection off instead of
+      // leaving a stale gate on and surfacing an unhandled rejection.
+      videoUi.detectVideosOn = false;
+      clearAllVideoUi();
+      console.error("Grab: could not apply a permission grant", error);
+    }
     syncVideoScript();
   });
 }
