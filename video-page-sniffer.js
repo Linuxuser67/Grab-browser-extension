@@ -200,16 +200,19 @@
   }
 
   function responseInspectionClass(contentType, url, videoActive, target) {
-    // A media-segment URL is not a manifest candidate, regardless of its MIME
-    // label. Check this before the generic/text MIME paths so common
-    // application/octet-stream segments never get cloned or materialized.
+    // Media-segment paths are never manifest candidates. Check before MIME
+    // classification so even generic application/octet-stream segments are
+    // excluded before fetch cloning or XHR body access.
     if (isLikelyMediaSegmentUrl(url, target)) return null;
     if (jsonContentType(contentType)) return "json";
     if (streamingManifestContentType(contentType)) return "manifest";
-    // Generic MIME labels are ambiguous: keep body-signature detection, but
-    // route them through the single-reader sampling budget rather than the
-    // four concurrent manifest reads.
-    if (genericContentType(contentType)) return "binary";
+    // Outside playback, retain the existing generic-body concurrency budget.
+    // During playback, an opaque generic response may be a high-rate media
+    // segment, so sample it through the single-reader binary budget.
+    if (genericContentType(contentType)) {
+      if (!videoActive) return "manifest";
+      return isLikelyStaticImageUrl(url, target) ? null : "binary";
+    }
     if (
       isTextualContentType(contentType) ||
       normalizedContentType(contentType).startsWith("multipart/")
@@ -219,9 +222,10 @@
       if (videoActive && !isLikelyStaticImageUrl(url, target)) return "binary";
       return null;
     }
-    // Unknown MIME labels remain detectable, but are sampled instead of
-    // competing with known manifest responses for multiple concurrent reads.
-    return "binary";
+    // Unknown labels remain detectable, with active-playback responses
+    // sampled rather than inspected as an unrestricted manifest pool.
+    if (!videoActive) return "manifest";
+    return isLikelyStaticImageUrl(url, target) ? null : "binary";
   }
 
   const MAX_JSON_MANIFEST_DEPTH = 8;
@@ -1285,7 +1289,12 @@
                 if (!inspectionClass) return;
                 const isBinaryResponse = inspectionClass === "binary";
                 if (this.responseType === "json") {
-                  inspectJson(url, this.response);
+                  if (isBinaryResponse && !reserveBinaryRead()) return;
+                  try {
+                    inspectJson(url, this.response);
+                  } finally {
+                    if (isBinaryResponse) releaseBinaryRead();
+                  }
                   return;
                 }
                 const limit = inspectionClass === "json" ? MAX_JSON_BYTES : MAX_PREFIX_BYTES;
@@ -1350,7 +1359,8 @@
                       0,
                       nativeMathMin(byteLength, limit),
                     );
-                    if (!mayContainManifestPrefix(prefixBytes, contentType)) return;
+                    const prefixContentType = isBinaryResponse ? "application/json" : contentType;
+                    if (!mayContainManifestPrefix(prefixBytes, prefixContentType)) return;
                     responseText = nativeReflectApply(
                       nativeTextDecode,
                       new nativeTextDecoder(),
