@@ -1800,6 +1800,7 @@
     module.exports = {
       detectManifestKind,
       genericContentType,
+      isPlaybackJsonEndpoint,
       normalizeHttpUrl,
       installPageSniffer,
       installClosedShadowVideoSniffer,

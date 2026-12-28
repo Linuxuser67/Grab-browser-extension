@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, describe } = require("node:test");
-const { detectManifestKind, normalizeHttpUrl, installPageSniffer, snifferChannel } = require("../video-page-sniffer.js");
+const { detectManifestKind, isPlaybackJsonEndpoint, normalizeHttpUrl, installPageSniffer, snifferChannel } = require("../video-page-sniffer.js");
 const URL_CASES = JSON.parse(fs.readFileSync(
   path.join(__dirname, "fixtures", "manifest-url-candidates.json"),
   "utf8",
@@ -113,6 +113,18 @@ describe("opaque manifest body signatures", () => {
 
   test("identifies HLS independently of the URL suffix and MIME", () => {
     assert.equal(detectManifestKind("\uFEFF  \n#EXTM3U\n#EXT-X-TARGETDURATION:6"), "hls");
+  });
+
+  test("recognizes exact playback endpoint path tokens", () => {
+    const target = { location: { href: "https://player.example/watch" } };
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/api/playback/session", target),
+      true,
+    );
+    assert.equal(
+      isPlaybackJsonEndpoint("https://player.example/api/account/settings", target),
+      false,
+    );
   });
 
   test("identifies DASH XML after declarations and leading comments", () => {
