@@ -16,6 +16,11 @@
   // fetch cap in video-page-sniffer.js): the MAIN world is page-controlled,
   // so nothing larger than the worker's budget may cross this boundary.
   const MAX_TRACK_LIST_BYTES = 65536;
+  // Keep in sync with MAX_PLAYLIST_PREFIX_CHARS (video-page-sniffer.js) and
+  // MAX_CAPTURED_HLS_TEXT_CHARS (video-menu.js): MAIN is page-controlled, so
+  // the playlist text crossing this boundary stays inside the worker's budget.
+  const MAX_PLAYLIST_TEXT_CHARS = 16 * 1024;
+  const PLAYLIST_SIGNATURE = /^\uFEFF?\s*#EXTM3U/;
   // Same shape the worker mints in captions.js fetchTrackListViaPage.
   const TRACK_LIST_REQUEST_ID = /^[0-9a-f]{32}$/;
   const RETRY_DELAY_MIN_MS = 50;
@@ -120,12 +125,20 @@
         url.username ||
         url.password
       ) return;
+      let playlist = null;
+      if (
+        kind === "hls" &&
+        typeof message.playlist === "string" &&
+        message.playlist.length <= MAX_PLAYLIST_TEXT_CHARS &&
+        PLAYLIST_SIGNATURE.test(message.playlist)
+      ) playlist = message.playlist;
       try {
         const result = runtimeExtension?.runtime?.sendMessage({
           type: "grab-manifest-body-detected",
           url: url.href,
           kind,
           ...(source === "player-api" || source === "page-config" ? { source } : {}),
+          ...(playlist ? { playlist } : {}),
         });
         if (result && typeof result.catch === "function") result.catch(() => {});
       } catch {

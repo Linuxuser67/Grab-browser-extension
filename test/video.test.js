@@ -6504,7 +6504,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       );
       assert.deepEqual(
         rows.map((item) => item.title),
-        ["My Show • 1080p"],
+        ["alpha.m3u8 • 1080p"],
         "the captured master declares the height and collapses its children",
       );
       await click(chrome, rows[0].id);

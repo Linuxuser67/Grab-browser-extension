@@ -26,6 +26,11 @@
   const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
   const INSTALL_FLAG = "__grabVideoResponseSnifferV1";
   const MAX_PREFIX_BYTES = 16 * 1024;
+  // Bounded HLS playlist prefix forwarded with a candidate so the worker can
+  // read a master's renditions without re-fetching a one-time signed link.
+  // Keep in sync with MAX_CAPTURED_HLS_TEXT_CHARS (video-menu.js).
+  const MAX_PLAYLIST_PREFIX_CHARS = 16 * 1024;
+  const PLAYLIST_SIGNATURE = /^\uFEFF?\s*#EXTM3U/;
   // XHR exposes the entire responseText, unlike fetch's streamed prefix read.
   // Bound that materialization separately from the smaller signature prefix.
   const MAX_XHR_INSPECTION_BYTES = 2 * 1024 * 1024;
@@ -330,19 +335,27 @@
         Date.now() - lastVideoActivityAt <= VIDEO_ACTIVITY_WINDOW_MS;
     }
 
-    function postCandidate(rawUrl, kind, allowManifestPath = false, source = null) {
+    function postCandidate(rawUrl, kind, allowManifestPath = false, source = null, playlist = null) {
       if (!active || (kind !== "hls" && kind !== "dash")) return;
       const url = normalizeHttpUrl(rawUrl, target, true, allowManifestPath);
       if (!url) return;
       const key = kind + "\u0000" + url;
-      if (seen.has(key)) return;
-      seen.set(key, true);
+      let boundedPlaylist = null;
+      if (kind === "hls" && typeof playlist === "string" && PLAYLIST_SIGNATURE.test(playlist)) {
+        boundedPlaylist = nativeString(playlist).slice(0, MAX_PLAYLIST_PREFIX_CHARS);
+      }
+      // A URL-only candidate posted earlier (player hook, page config) may be
+      // upgraded once the response body proves the playlist text.
+      const alreadySent = seen.get(key);
+      if (alreadySent !== undefined && (!boundedPlaylist || alreadySent === true)) return;
+      seen.set(key, Boolean(boundedPlaylist));
       if (seen.size > MAX_SEEN_CANDIDATES) {
         seen.delete(seen.keys().next().value);
       }
 
       const candidate = { channel: CHANNEL, type: "candidate", url, kind };
       if (source === "player-api" || source === "page-config") candidate.source = source;
+      if (boundedPlaylist) candidate.playlist = boundedPlaylist;
       let sent = false;
       if (snifferPort) {
         try {
@@ -729,7 +742,7 @@
 
     function inspectText(url, value) {
       const kind = findManifestKindInText(value);
-      if (kind) postCandidate(url, kind, true);
+      if (kind) postCandidate(url, kind, true, null, kind === "hls" ? value : null);
     }
 
     // HTML/JavaScript responses are accepted only when the signature is the
@@ -737,7 +750,7 @@
     // that mention a manifest for an actual manifest response.
     function inspectManifestPrefix(url, value) {
       const kind = detectManifestKind(value);
-      if (kind) postCandidate(url, kind, true);
+      if (kind) postCandidate(url, kind, true, null, kind === "hls" ? value : null);
     }
 
     function manifestKindFromHint(value) {
