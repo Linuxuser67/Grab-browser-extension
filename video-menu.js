@@ -2372,14 +2372,16 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   videoFinds.delete(tabId);
   forgetVideoFinds(tabId);
   warnedTabs.delete(tabId);
+  ignoreRejection(chrome.storage.session.remove(pageScanStorageKey(tabId)));
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   // New document loading in the tab: the page's videos are gone; the content
   // script reports fresh ones once it runs. (webNavigation.onCommitted would
   // need another manifest permission; tabs.onUpdated needs none.)
-  if (changeInfo && changeInfo.status === "loading") {
+  if (changeInfo && (changeInfo.status === "loading" || typeof changeInfo.url === "string")) {
     videoSnifferNotifiedByTab.delete(tabId);
+    ignoreRejection(chrome.storage.session.remove(pageScanStorageKey(tabId)));
     clearVideoUi(tabId);
     // The new document (re)injects persisted detector scripts, possibly
     // default-active: re-sync so it receives the final wanted state.

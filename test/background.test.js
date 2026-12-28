@@ -6570,7 +6570,7 @@ describe("one-shot page stream references", () => {
           'const relative = \'/streams/playlist.m3u8\';',
           'const namespace = "org.example.thing.m3u8";',
           'const version = "v1.2";',
-        ].join("\\n"),
+        ].join("\n"),
       }],
     };
     const run = new Function(

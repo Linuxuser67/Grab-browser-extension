@@ -123,9 +123,10 @@ const GENERIC_RESPONSE_MIME_TYPES = new Set([
   "binary/octet-stream",
 ]);
 
-const NON_MANIFEST_RESOURCE_PATH = /\.(?:aac|apng|ass|avi|avif|bmp|cjs|css|dfxp|flac|gif|heic|heif|ico|jpe?g|js|json5?|jsonl|m2ts|m4a|m4s|m4v|mkv|mjs|mov|mp2t|mp3|mp4|ogg|ogv|png|scc|scss|smi|srt|ssa|sub|svg|ts|ttml|tif|tiff|ttxt|vtt|wav|webm|webp)$/i;
+const NON_MANIFEST_RESOURCE_PATH = /\.(?:aac|apng|ass|avi|avif|bmp|cjs|css|dfxp|f4v|flac|flv|gif|heic|heif|ico|jpe?g|js|json5?|jsonl|m2ts|m4a|m4s|m4v|mkv|mjs|mov|mp2t|mp3|mp4|mpg|mpeg|ogg|ogv|png|scc|scss|smi|srt|ssa|sub|svg|ts|ttml|tif|tiff|ttxt|vtt|wav|webm|webp|wmv|asf|3gp)$/i;
 
 const PROGRESSIVE_VIDEO_MIME_TYPES = new Set([
+  "video/x-flv",
   "video/mp4",
   "video/webm",
   "video/ogg",
@@ -205,7 +206,7 @@ function classifyStream(url, contentType, responseDetails = null) {
   // endpoints are surfaced, and the body is deliberately not fetched here.
   if (ct === "text/plain" && isTextHlsManifestCandidate(url)) return "manifest";
   if (MANIFEST_MIME_TYPES.has(ct)) return "manifest";
-  if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(path)) return "media";
+  if (/\.(mp4|m4v|webm|ogv|mov|mkv|flv|f4v|avi|wmv|asf|mpg|mpeg|3gp)$/.test(path)) return "media";
   // MIME alone is insufficient: DASH/fMP4 fragments often use video/mp4.
   // Require a proven full-object response before treating an opaque URL as
   // a progressive video candidate.
