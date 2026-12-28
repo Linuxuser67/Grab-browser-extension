@@ -39,6 +39,9 @@ function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
       const event = { source: page, data, origin: page.location.origin, isTrusted: true, ports: transfer || [] };
       for (const listener of listeners.get("message") || []) listener(event);
     },
+    dispatchEvent(type, event) {
+      for (const listener of listeners.get(type) || []) listener(event);
+    },
     setTimeout,
     clearTimeout,
     setInterval,
@@ -2151,9 +2154,15 @@ describe("HLS.js playlist loading events", () => {
 
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(page, "Hls"),
+      false,
+      "installing the sniffer must not create an Hls global on unrelated pages",
+    );
 
-    // HLS.js is commonly assigned to window after document_start.
+    // A UMD HLS.js script exposes window.Hls before its script load event.
     page.Hls = FakeHls;
+    page.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
     const hls = new page.Hls();
     assert.ok(hls instanceof FakeHls);
     assert.strictEqual(page.Hls.Events, FakeHls.Events);
