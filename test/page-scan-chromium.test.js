@@ -134,7 +134,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   });
   const manifestPath = path.join(extensionDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.permissions = [...new Set([...manifest.permissions, "scripting"])];
+  manifest.permissions = [...new Set([...manifest.permissions, "scripting", "http://example.com/*"])];
   manifest.optional_permissions = manifest.optional_permissions.filter((name) => name !== "scripting");
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 
@@ -148,7 +148,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   const pageHtml = [
     "<!doctype html>",
     "<script>",
-    'const escapedAbsolute = "https:\\\\/\\\\/cdn.example.com\\\\/inline\\\\/main.mpd?sig=2";',
+    'const escapedAbsolute = "https:\\/\\/cdn.example.com\\/inline\\/main.mpd?sig=2";',
     "const relativeManifest = '/streams/playlist.m3u8';",
     'const namespace = "org.example.thing.m3u8";',
     'const version = "v1.2";',
@@ -180,7 +180,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     server.listen(0, "127.0.0.1", resolve);
   });
   const port = server.address().port;
-  const pageUrl = "http://127.0.0.1:" + port + "/";
+  const pageUrl = "http://example.com:" + port + "/";
   let browser;
   let browserCdp;
   let workerCdp;
@@ -211,6 +211,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "--no-default-browser-check",
     "--remote-debugging-port=0",
     "--remote-allow-origins=*",
+    "--host-resolver-rules=MAP example.com 127.0.0.1",
     "--user-data-dir=" + profileDir,
     "--disable-extensions-except=" + extensionDir,
     "--load-extension=" + extensionDir,
@@ -226,7 +227,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   );
   const debugPort = Number(activePort.split("\n")[0]);
   browserCdp = await openCdp(
-    "ws://127.0.0.1:" + debugPort + "/devtools/browser/" + activePort.trim().split("\n")[1],
+    "ws://127.0.0.1:" + debugPort + activePort.trim().split("\n")[1],
   );
 
   const created = await browserCdp.send("Target.createTarget", { url: pageUrl });
@@ -273,7 +274,7 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
 
   const workerExpression =
     "(async () => {" +
-    "const tabs = await chrome.tabs.query({ url: " + JSON.stringify("http://127.0.0.1/*") + " });" +
+    "const tabs = await chrome.tabs.query({ url: " + JSON.stringify("http://example.com/*") + " });" +
     "const tab = tabs.find((item) => item.url === " + JSON.stringify(pageUrl) + ");" +
     "if (!tab) throw new Error('The test tab is not visible to the extension');" +
     "const raw = await chrome.scripting.executeScript({" +
@@ -297,7 +298,8 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
   const results = workerResult.scan.results;
   const urls = results.map((item) => item.url);
   assert.ok(urls.includes("https://cdn.example.com/inline/main.mpd?sig=2"));
-  assert.ok(urls.includes("http://127.0.0.1:" + port + "/streams/playlist.m3u8"));
+  assert.ok(urls.includes("http://example.com:" + port + "/streams/playlist.m3u8"));
+  assert.ok(urls.includes("http://example.com:" + port + "/timing/master.m3u8"));
   assert.ok(urls.includes("https://cdn.example.com/frame/master.m3u8"));
   assert.ok(!urls.some((url) => url.includes("127.0.0.1")));
   assert.ok(!urls.some((url) => url.includes("@")));
