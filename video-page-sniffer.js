@@ -1490,6 +1490,9 @@
       record.onMediaEvent = (event) => {
         const video = event && event.target;
         if (!active || !video || video.tagName !== "VIDEO") return;
+        if (typeof snifferChannel.onVideoActivity === "function") {
+          snifferChannel.onVideoActivity();
+        }
         record.hasVideo = true;
         const now = Date.now();
         if (event.type === "loadstart" || !Number.isFinite(loadStartedAt.get(video))) {
