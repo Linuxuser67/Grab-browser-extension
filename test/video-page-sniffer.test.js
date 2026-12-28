@@ -139,6 +139,115 @@ describe("opaque manifest body signatures", () => {
     );
   });
 
+  test("captures opaque manifest URLs exposed by HLS player APIs", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    class FakeHls {
+      constructor() {
+        this.listeners = new Map();
+      }
+      on(eventName, listener) {
+        const listeners = this.listeners.get(eventName) || [];
+        listeners.push(listener);
+        this.listeners.set(eventName, listeners);
+      }
+      loadSource(url) {
+        this.source = url;
+        return "load-source-result";
+      }
+      emit(eventName, data) {
+        for (const listener of this.listeners.get(eventName) || []) {
+          listener(eventName, data);
+        }
+      }
+    }
+    FakeHls.Events = {
+      MANIFEST_LOADING: "manifestLoading",
+      MANIFEST_LOADED: "manifestLoaded",
+      LEVEL_LOADING: "levelLoading",
+      LEVEL_LOADED: "levelLoaded",
+    };
+
+    // Assign after detector installation to cover lazily loaded player libraries.
+    page.Hls = FakeHls;
+    const player = new page.Hls();
+    const manifestUrl = "/api/playback?session=opaque";
+    const levelUrl = "https://cdn.example.com/api/quality?id=720";
+
+    assert.equal(player.loadSource(manifestUrl), "load-source-result");
+    player.emit(FakeHls.Events.LEVEL_LOADING, { url: levelUrl });
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source }) => ({ url, kind, source })),
+      [
+        {
+          url: "https://player.example/api/playback?session=opaque",
+          kind: "hls",
+          source: "player-api",
+        },
+        { url: levelUrl, kind: "hls", source: "player-api" },
+      ],
+    );
+  });
+
+  test("captures opaque manifest URLs supplied to DASH player APIs", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const dashPlayer = {
+      initialize(_view, source) {
+        return this;
+      },
+      attachSource(source) {
+        return "attached";
+      },
+    };
+    page.dashjs = {
+      MediaPlayer() {
+        return {
+          create() {
+            return dashPlayer;
+          },
+        };
+      },
+    };
+
+    const player = page.dashjs.MediaPlayer().create();
+    assert.strictEqual(player.initialize({}, "https://cdn.example.com/api/manifest?id=opaque"), player);
+    assert.equal(player.attachSource("https://cdn.example.com/api/representation?quality=1080"), "attached");
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source }) => ({ url, kind, source })),
+      [
+        {
+          url: "https://cdn.example.com/api/manifest?id=opaque",
+          kind: "dash",
+          source: "player-api",
+        },
+        {
+          url: "https://cdn.example.com/api/representation?quality=1080",
+          kind: "dash",
+          source: "player-api",
+        },
+      ],
+    );
+  });
+
   test("identifies DASH XML after declarations and leading comments", () => {
     assert.equal(
       detectManifestKind('<?xml version="1.0"?>\n<!-- generated -->\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'),
