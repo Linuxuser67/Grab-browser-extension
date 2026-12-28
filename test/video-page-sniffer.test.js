@@ -139,6 +139,60 @@ describe("opaque adaptive manifest discovery", () => {
     );
   });
 
+  test("discovers HLS manifests in inline player configuration on video activity", async () => {
+    const page = createPage();
+    const candidates = [];
+    const video = { tagName: "VIDEO" };
+    const script = {
+      tagName: "SCRIPT",
+      textContent: 'window.player = {"file":"https:\\/\\/cdn.example.com\\/master.m3u8?token=abc","segment":"https://cdn.example.com/segment.ts"};',
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video] : [script];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: video });
+    await waitForCandidates(candidates, 1);
+
+    assert.deepEqual(
+      candidates.map(({ url, kind, source }) => ({ url, kind, source })),
+      [{
+        url: "https://cdn.example.com/master.m3u8?token=abc",
+        kind: "hls",
+        source: "page-config",
+      }],
+    );
+    snifferChannel.onControl("disable");
+  });
+
+  test("does not infer page-configured manifests on multi-video pages", async () => {
+    const page = createPage();
+    const candidates = [];
+    const video = { tagName: "VIDEO" };
+    const otherVideo = { tagName: "VIDEO" };
+    const script = {
+      tagName: "SCRIPT",
+      textContent: 'window.player = {"file":"https://cdn.example.com/master.m3u8"};',
+    };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video, otherVideo] : [script];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: video });
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
+    snifferChannel.onControl("disable");
+  });
+
   test("captures opaque manifest URLs exposed by HLS player APIs", async () => {
     const page = createPage();
     const candidates = [];
@@ -1950,6 +2004,12 @@ describe("isolated response-sniffer bridge", () => {
       });
       deliver({
         type: "candidate",
+        url: "https://cdn.example.com/master.m3u8?token=page-config",
+        kind: "hls",
+        source: "page-config",
+      });
+      deliver({
+        type: "candidate",
         url: "https://cdn.example.com/api/untrusted-source",
         kind: "hls",
         source: "arbitrary",
@@ -1970,7 +2030,7 @@ describe("isolated response-sniffer bridge", () => {
         kind: "auto",
       });
 
-      assert.equal(sent.length, 2);
+      assert.equal(sent.length, 3);
       assert.deepEqual(sent[0], {
         type: "grab-manifest-body-detected",
         url: "https://cdn.example.com/api/opaque?token=abc",
@@ -1981,6 +2041,12 @@ describe("isolated response-sniffer bridge", () => {
         url: "https://cdn.example.com/api/player-source?token=opaque",
         kind: "hls",
         source: "player-api",
+      });
+      assert.deepEqual(sent[2], {
+        type: "grab-manifest-body-detected",
+        url: "https://cdn.example.com/master.m3u8?token=page-config",
+        kind: "hls",
+        source: "page-config",
       });
 
       assert.equal(typeof runtimeListener, "function");
@@ -1994,7 +2060,7 @@ describe("isolated response-sniffer bridge", () => {
         bridgeReceived.some((m) => m.type === "enable"),
         "enable is forwarded over the port",
       );
-      assert.equal(sent.length, 2, "enable/disable is handled locally and never forwarded to the worker");
+      assert.equal(sent.length, 3, "enable/disable is handled locally and never forwarded to the worker");
     } finally {
       globalThis.__grabClosedShadowVideoBridge?.dispose();
     }

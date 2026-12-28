@@ -107,7 +107,7 @@
         typeof rawUrl !== "string" ||
         rawUrl.length > 8192 ||
         !ALLOWED_KINDS.has(kind) ||
-        (source !== undefined && source !== "player-api")
+        (source !== undefined && source !== "player-api" && source !== "page-config")
       ) return;
       let url;
       try {
@@ -125,7 +125,7 @@
           type: "grab-manifest-body-detected",
           url: url.href,
           kind,
-          ...(source === "player-api" ? { source } : {}),
+          ...(source === "player-api" || source === "page-config" ? { source } : {}),
         });
         if (result && typeof result.catch === "function") result.catch(() => {});
       } catch {
