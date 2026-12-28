@@ -106,7 +106,7 @@ describe("bounded JSON playback manifest discovery", () => {
     );
   });
 
-  test("finds HLS and DASH URLs in JSON from an opaque API endpoint", async () => {
+  test("finds HLS and DASH URLs in JSON from a player configuration endpoint", async () => {
     const body = JSON.stringify({
       sources: {
         hls_url: "https://cdn.example.com/live/master.m3u8?token=opaque-fetch",
@@ -136,7 +136,7 @@ describe("bounded JSON playback manifest discovery", () => {
     );
   });
 
-  test("finds JSON-object XHR manifests from an opaque API endpoint", async () => {
+  test("finds JSON-object XHR manifests from a player configuration endpoint", async () => {
     const endpoint = "https://player.example/api/v1/config?client=web";
     const response = {
       playback: {
