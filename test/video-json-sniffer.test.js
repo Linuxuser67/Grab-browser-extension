@@ -106,6 +106,88 @@ describe("bounded JSON playback manifest discovery", () => {
     );
   });
 
+  test("finds HLS and DASH URLs in JSON from an opaque API endpoint", async () => {
+    const body = JSON.stringify({
+      sources: {
+        hls_url: "https://cdn.example.com/live/master.m3u8?token=opaque-fetch",
+        dash_manifest_url: "https://cdn.example.com/live/stream.mpd?token=opaque-fetch",
+      },
+      poster: "https://cdn.example.com/poster.jpg",
+      website: "https://example.com/watch",
+    });
+    const endpoint = "https://player.example/api/v1/config?client=web";
+    const page = createPage(async () => new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const candidates = listenForCandidates(page);
+
+    installSniffer(page);
+    await page.fetch(endpoint);
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/live/master.m3u8?token=opaque-fetch", kind: "hls" },
+        { url: "https://cdn.example.com/live/stream.mpd?token=opaque-fetch", kind: "dash" },
+      ],
+      "bounded JSON parsing must not depend on endpoint path names",
+    );
+  });
+
+  test("finds JSON-object XHR manifests from an opaque API endpoint", async () => {
+    const endpoint = "https://player.example/api/v1/config?client=web";
+    const response = {
+      playback: {
+        hls_url: "https://cdn.example.com/live/xhr-master.m3u8?token=opaque-xhr",
+      },
+      poster: "https://cdn.example.com/poster.jpg",
+    };
+    const loaded = Buffer.byteLength(JSON.stringify(response));
+    class JsonXhr {
+      constructor() {
+        this.listeners = new Map();
+        this.status = 200;
+        this.responseType = "json";
+        this.responseURL = endpoint;
+        this.response = response;
+      }
+      addEventListener(type, listener) {
+        const entries = this.listeners.get(type) || [];
+        entries.push(listener);
+        this.listeners.set(type, entries);
+      }
+      getResponseHeader(name) {
+        return name.toLowerCase() === "content-type" ? "application/json" : null;
+      }
+      open(method, url) {
+        this.method = method;
+        this.url = url;
+      }
+      send() {
+        for (const listener of this.listeners.get("load") || []) {
+          listener.call(this, { isTrusted: true, loaded });
+        }
+      }
+    }
+    const page = createPage();
+    page.XMLHttpRequest = JsonXhr;
+    const candidates = listenForCandidates(page);
+
+    installSniffer(page);
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", endpoint);
+    xhr.send();
+    await flushTasks();
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [{ url: response.playback.hls_url, kind: "hls" }],
+      "native JSON XHR responses must retain bounded manifest discovery on opaque paths",
+    );
+  });
+
   test("finds manifest URLs embedded in JSON text without promoting ordinary URLs", async () => {
     const body = JSON.stringify({
       description: "Use https://cdn.example.com/live/master.m3u8?token=abc for HLS",
