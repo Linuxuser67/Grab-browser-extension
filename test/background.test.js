@@ -6566,7 +6566,7 @@ describe("one-shot page stream references", () => {
     const document = {
       querySelectorAll: () => [{
         textContent: [
-          'const absolute = "https:\\\\/\\\\/cdn.example.com\\\\/inline\\\\/main.mpd?sig=2";',
+          `const absolute = "${"https://cdn.example.com/inline/main.mpd?sig=2".replaceAll("/", "\\/")}";`,
           'const relative = \'/streams/playlist.m3u8\';',
           'const namespace = "org.example.thing.m3u8";',
           'const version = "v1.2";',

@@ -2064,10 +2064,10 @@ describe("manifests served as HTML or JavaScript", () => {
 
   test("recognizes HLS and DASH signatures at the start of HTML and JavaScript bodies", async () => {
     const cases = [
-      ["text/html", "#EXTM3U\\n#EXT-X-TARGETDURATION:6", "hls"],
+      ["text/html", "#EXTM3U\n#EXT-X-TARGETDURATION:6", "hls"],
       ["text/javascript", '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">', "dash"],
-      ["application/javascript", "#EXTM3U\\n#EXT-X-VERSION:3", "hls"],
-      ["application/x-javascript", '<?xml version="1.0"?>\\n<MPD type="static">', "dash"],
+      ["application/javascript", "#EXTM3U\n#EXT-X-VERSION:3", "hls"],
+      ["application/x-javascript", '<?xml version="1.0"?>\n<MPD type="static">', "dash"],
     ];
     for (const [contentType, body, kind] of cases) {
       const candidates = await detect(contentType, body);
@@ -2077,9 +2077,9 @@ describe("manifests served as HTML or JavaScript", () => {
 
   test("does not search JavaScript strings, comments or ordinary HTML for signatures", async () => {
     const cases = [
-      ["text/javascript", 'const value = "\\'<MPD type=static>\\'";'],
-      ["application/javascript", "/* #EXTM3U is mentioned here */\\nconst player = true;"],
-      ["application/x-javascript", "// #EXTM3U\\nconst player = true;"],
+      ["text/javascript", `const value = "'<MPD type=static>'";`],
+      ["application/javascript", "/* #EXTM3U is mentioned here */\nconst player = true;"],
+      ["application/x-javascript", "// #EXTM3U\nconst player = true;"],
       ["text/html", "<!doctype html><html><body>#EXTM3U</body></html>"],
     ];
     for (const [contentType, body] of cases) {
@@ -2099,7 +2099,7 @@ describe("manifests served as HTML or JavaScript", () => {
           return {
             async read() {
               reads += 1;
-              return { done: false, value: new TextEncoder().encode("#EXTM3U\\n") };
+              return { done: false, value: new TextEncoder().encode("#EXTM3U\n") };
             },
             cancel() { cancels += 1; return Promise.resolve(); },
           };
