@@ -909,6 +909,11 @@ async function resolveOpaqueVideoUrl(
   const best = await bestManifestForVideo(tabId, finds, frameId, attributed, video);
   if (best) return best;
 
+  // Only an opaque (blob:) player may fall back to a complete progressive file.
+  // A segment-valued <video src> is a slice of a segmented stream, so a
+  // complete MP4 observed in the same frame (a preroll, a preview) is not that
+  // player's stream and must never be attributed to it.
+  if (!video || video.blob !== true) return null;
   const wholeMedia = wholeMediaUrlsForFrame(finds, frameId);
   const attributedMedia = attributedManifestUrlsForVideo(
     videos,

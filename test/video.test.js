@@ -1978,6 +1978,24 @@ describe("per-video menu candidates", () => {
     assert.deepEqual(await bg.menuVideoCandidatesForFrame(findings, 0), [playlist]);
   });
 
+  test("a segment source never falls back to an unrelated progressive media file", async () => {
+    const segment = "https://cdn.example.com/video/segment-0002.ts";
+    const preview = "https://cdn.example.com/video/complete.mp4";
+    const findings = makeFinds(
+      [{ src: segment, blob: false, elementId: 6, loadStartedAt: 2_000 }],
+      [],
+      new Map([[pathKey(preview), 1_000]]),
+      [preview],
+    );
+    findings.wholeMediaByFrame = new Map([[0, [preview]]]);
+    findings.mediaSizesByFrame = new Map([[0, new Map([[pathKey(preview), 8 * 1024 * 1024]])]]);
+    assert.deepEqual(
+      await bg.menuVideoCandidatesForFrame(findings, 0),
+      [],
+      "a complete MP4 in the frame is not this segment player's stream",
+    );
+  });
+
   test("a manifest requested shortly after loadstart resolves for a single player", async () => {
     const manifest = "https://cdn.example.com/main/master.m3u8";
     const findings = makeFinds(
