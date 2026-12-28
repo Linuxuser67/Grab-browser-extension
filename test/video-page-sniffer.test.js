@@ -247,8 +247,10 @@ describe("opaque adaptive manifest discovery", () => {
         return entries;
       },
     };
-    const candidates = [];
     const video = { tagName: "VIDEO" };
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? [video] : [];
+    const candidates = [];
     page.addEventListener("message", (event) => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
