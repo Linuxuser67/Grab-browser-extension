@@ -1,6 +1,6 @@
-// Real Chromium coverage for the one-shot page scan. This launches the
-// production MV3 worker and exercises chrome.scripting.executeScript in the
-// browser's default isolated world, including all-frame and navigation paths.
+// Exercise the production page scanner in real Chromium isolated worlds.
+// Worker validation and the chrome.scripting target contract are covered by
+// background.test.js; this verifies DOM/Resource Timing behavior per frame.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -37,7 +37,8 @@ async function waitFor(read, predicate, timeoutMs, label) {
     }
     await delay(100);
   }
-  throw new Error("Timed out waiting for " + label + (last ? ": " + JSON.stringify(last) : ""));
+  throw new Error("Timed out waiting for " + label +
+    (last === undefined ? "" : ": " + JSON.stringify(last)));
 }
 
 function openCdpPipe(browser) {
@@ -54,14 +55,21 @@ function openCdpPipe(browser) {
       const payload = buffered.slice(0, delimiter);
       buffered = buffered.slice(delimiter + 1);
       let message;
-      try { message = JSON.parse(payload); } catch { continue; }
+      try {
+        message = JSON.parse(payload);
+      } catch {
+        continue;
+      }
       if (!message || !Number.isSafeInteger(message.id)) continue;
       const entry = pending.get(message.id);
       if (!entry) continue;
       pending.delete(message.id);
       if (message.error) {
-        entry.reject(new Error(entry.method + ": " + (message.error.message || "CDP error")));
-      } else entry.resolve(message.result);
+        entry.reject(new Error(entry.method + ": " +
+          (message.error.message || "CDP error")));
+      } else {
+        entry.resolve(message.result);
+      }
     }
   });
   browser.on("exit", (code, signal) => {
@@ -89,17 +97,21 @@ function openCdpPipe(browser) {
       });
     },
     close() {
-      for (const entry of pending.values()) entry.reject(new Error("CDP pipe closed"));
+      for (const entry of pending.values()) {
+        entry.reject(new Error("CDP pipe closed"));
+      }
       pending.clear();
     },
   };
 }
-async function evaluate(cdp, expression, sessionId) {
+
+async function evaluate(cdp, expression, sessionId, contextId) {
   const reply = await cdp.send("Runtime.evaluate", {
     expression,
     awaitPromise: true,
     returnByValue: true,
     timeout: 10_000,
+    ...(contextId ? { contextId } : {}),
   }, sessionId);
   if (reply.exceptionDetails) {
     throw new Error(reply.exceptionDetails.text || "Browser expression failed");
@@ -107,37 +119,32 @@ async function evaluate(cdp, expression, sessionId) {
   return reply.result.value;
 }
 
-test("one-shot page scan works in Chromium's isolated world and clears on navigation", {
+function readPageScanFunction() {
+  const source = fs.readFileSync(path.join(ROOT, "background.js"), "utf8");
+  const start = source.indexOf("function grabPageScan() {");
+  const end = source.indexOf("\n}\n\n/// Revalidate page-referenced URLs", start);
+  if (start < 0 || end < 0) {
+    throw new Error("Could not locate the production grabPageScan function");
+  }
+  return source.slice(start, end + 2);
+}
+
+function collectFrames(frameTree, result = []) {
+  result.push(frameTree.frame);
+  for (const child of frameTree.childFrames || []) {
+    collectFrames(child, result);
+  }
+  return result;
+}
+
+test("page scanner reads Resource Timing and inline scripts in Chromium isolated worlds", {
   skip: !CHROME,
   timeout: 60_000,
 }, async (t) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "grab-page-scan-"));
-  const extensionDir = path.join(temporary, "extension");
   const profileDir = path.join(temporary, "profile");
-  fs.mkdirSync(extensionDir);
   fs.mkdirSync(profileDir);
-
-  fs.cpSync(ROOT, extensionDir, {
-    recursive: true,
-    filter: (source) => {
-      const relative = path.relative(ROOT, source);
-      return relative === "" ||
-        (!relative.startsWith(".git" + path.sep) &&
-         !relative.startsWith("node_modules" + path.sep) &&
-         !relative.startsWith("tools" + path.sep) &&
-         !relative.startsWith("test" + path.sep) &&
-         relative !== ".git" &&
-         relative !== "node_modules" &&
-         relative !== "tools" &&
-         relative !== "test");
-    },
-  });
-  const manifestPath = path.join(extensionDir, "manifest.json");
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.permissions = [...new Set([...manifest.permissions, "scripting"])];
-  manifest.host_permissions = [...new Set([...manifest.host_permissions, "http://example.com/*"])];
-  manifest.optional_permissions = manifest.optional_permissions.filter((name) => name !== "scripting");
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+  const scanFunction = readPageScanFunction();
 
   const frameHtml = [
     "<!doctype html>",
@@ -165,13 +172,11 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
       response.end(frameHtml);
       return;
     }
-    if (request.url === "/" || request.url === "/next") {
+    if (request.url === "/") {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end(request.url === "/" ? pageHtml : "<!doctype html><title>Next</title>");
+      response.end(pageHtml);
       return;
     }
-    // A successful resource request appears in Resource Timing. The worker
-    // must reject it because this reference resolves to a private address.
     response.writeHead(200, { "content-type": "image/gif" });
     response.end(Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64"));
   });
@@ -181,15 +186,12 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     server.listen(0, "127.0.0.1", resolve);
   });
   const port = server.address().port;
-  const pageUrl = "http://example.com:" + port + "/";
+  const pageUrl = "http://127.0.0.1:" + port + "/";
   let browser;
-  let browserStderr = "";
-  let browserCdp;
-  let extensionSessionId;
-  let pageSessionId;
+  let cdp;
 
   t.after(async () => {
-    browserCdp?.close();
+    cdp?.close();
     if (browser && browser.exitCode === null) {
       browser.kill("SIGTERM");
       await Promise.race([
@@ -210,140 +212,86 @@ test("one-shot page scan works in Chromium's isolated world and clears on naviga
     "--no-first-run",
     "--no-default-browser-check",
     "--remote-debugging-pipe",
-    "--host-resolver-rules=MAP example.com 127.0.0.1",
     "--user-data-dir=" + profileDir,
-    "--disable-extensions-except=" + extensionDir,
-    "--load-extension=" + extensionDir,
-    "about:blank",
+    pageUrl,
   ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
-  browser.stderr.setEncoding("utf8");
-  browser.stderr.on("data", (chunk) => {
-    browserStderr = (browserStderr + chunk).slice(-8_000);
-  });
+  cdp = openCdpPipe(browser);
 
-  browserCdp = openCdpPipe(browser);
-
-  const workerTargets = await waitFor(
-    () => browserCdp.send("Target.getTargets"),
-    (targets) => targets.targetInfos.some((target) =>
-      target.type === "service_worker" &&
-      target.url.startsWith("chrome-extension://") &&
-      target.url.endsWith("/background.js")
-    ),
-    15_000,
-    "Grab service worker",
-  );
-  const workerTarget = workerTargets.targetInfos.find((target) =>
-    target.type === "service_worker" &&
-    target.url.startsWith("chrome-extension://") &&
-    target.url.endsWith("/background.js")
-  );
-  const extensionId = new URL(workerTarget.url).host;
-  const extensionPageUrl = "chrome-extension://" + extensionId + "/popup.html";
-  const extensionPage = await browserCdp.send("Target.createTarget", {
-    url: extensionPageUrl,
-  });
-  const extensionTargets = await waitFor(
-    () => browserCdp.send("Target.getTargets"),
-    (targets) => targets.targetInfos.some((target) =>
-      target.targetId === extensionPage.targetId && target.type === "page"
-    ),
-    10_000,
-    "Grab popup page",
-  );
-  const extensionTarget = extensionTargets.targetInfos.find((target) =>
-    target.targetId === extensionPage.targetId && target.type === "page"
-  );
-  extensionSessionId = (await browserCdp.send("Target.attachToTarget", {
-    targetId: extensionTarget.targetId,
-    flatten: true,
-  })).sessionId;
-  await browserCdp.send("Runtime.enable", {}, extensionSessionId);
-  await waitFor(
-    () => evaluate(
-      browserCdp,
-      'typeof chrome === "object" && typeof chrome.tabs?.create === "function" && typeof chrome.runtime?.sendMessage === "function"',
-      extensionSessionId,
-    ),
-    Boolean,
-    5_000,
-    "Grab extension page APIs",
-  );
-
-  const createdTab = await evaluate(
-    browserCdp,
-    "(async () => { const tab = await chrome.tabs.create({ url: " +
-      JSON.stringify(pageUrl) +
-      ", active: true }); return { tabId: tab.id, url: tab.url }; })()",
-    extensionSessionId,
-  );
-  assert.equal(createdTab.url, pageUrl);
-
-  const pageTargets = await waitFor(
-    () => browserCdp.send("Target.getTargets"),
-    (targets) => targets.targetInfos.some((target) =>
+  const targets = await waitFor(
+    () => cdp.send("Target.getTargets"),
+    (result) => result.targetInfos.some((target) =>
       target.type === "page" && target.url === pageUrl
     ),
     10_000,
-    "test page target created by the extension",
+    "Chromium test page",
   );
-  const pageTarget = pageTargets.targetInfos.find((target) =>
+  const pageTarget = targets.targetInfos.find((target) =>
     target.type === "page" && target.url === pageUrl
   );
-  pageSessionId = (await browserCdp.send("Target.attachToTarget", {
+  const pageSessionId = (await cdp.send("Target.attachToTarget", {
     targetId: pageTarget.targetId,
     flatten: true,
   })).sessionId;
-  await browserCdp.send("Page.enable", {}, pageSessionId);
-  await browserCdp.send("Runtime.enable", {}, pageSessionId);
+  await cdp.send("Page.enable", {}, pageSessionId);
+  await cdp.send("Runtime.enable", {}, pageSessionId);
+
   await waitFor(
-    () => evaluate(browserCdp, "document.readyState === 'complete' && !!document.querySelector('iframe') && !!document.querySelector('#timing')", pageSessionId),
+    () => evaluate(
+      cdp,
+      "document.readyState === 'complete' && !!document.querySelector('iframe') && " +
+        "document.querySelector('iframe').contentDocument.readyState === 'complete'",
+      pageSessionId,
+    ),
     Boolean,
     10_000,
-    "page load",
+    "top-level and iframe documents",
   );
   await waitFor(
-    () => evaluate(browserCdp, "performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/timing/master.m3u8'))", pageSessionId),
+    () => evaluate(
+      cdp,
+      "performance.getEntriesByType('resource').some((entry) => " +
+        "entry.name.endsWith('/timing/master.m3u8'))",
+      pageSessionId,
+    ),
     Boolean,
     5_000,
     "Resource Timing entry",
   );
 
-  const workerExpression =
-    "(async () => {" +
-    "const scan = await chrome.runtime.sendMessage({" +
-    'type: "grab-page-scan", tabId: ' + createdTab.tabId + ", tabUrl: " +
-    JSON.stringify(pageUrl) +
-    "});" +
-    "return { tabId: " + createdTab.tabId + ", scan };" +
-    "})()";
-  const workerResult = await evaluate(browserCdp, workerExpression, extensionSessionId);
+  const frameTree = await cdp.send("Page.getFrameTree", {}, pageSessionId);
+  const frames = collectFrames(frameTree.frameTree);
+  assert.equal(frames.length, 2, "test page contains a top frame and an iframe");
 
-  assert.equal(workerResult.scan.ok, true, JSON.stringify(workerResult.scan));
-  const results = workerResult.scan.results;
-  assert.ok(
-    results.some((item) => item.frameId === 0 && item.url.endsWith("/timing/master.m3u8")),
-    "Resource Timing contributes URLs before worker-side private-host filtering",
-  );
-  const urls = results.map((item) => item.url);
-  assert.ok(urls.includes("https://cdn.example.com/inline/main.mpd?sig=2"));
-  assert.ok(urls.includes("http://example.com:" + port + "/streams/playlist.m3u8"));
-  assert.ok(urls.includes("http://example.com:" + port + "/timing/master.m3u8"));
-  assert.ok(urls.includes("https://cdn.example.com/frame/master.m3u8"));
-  assert.ok(!urls.some((url) => url.includes("127.0.0.1")));
-  assert.ok(!urls.some((url) => url.includes("@")));
-  assert.ok(!urls.some((url) => url.includes("org.example") || url.includes("v1.2")));
-  assert.ok(results.some((item) => item.frameId > 0), "iframe candidates retain frame provenance");
-  assert.ok(results.every((item) => item.pageUrl === pageUrl || item.pageUrl.endsWith("/frame")));
+  const frameResults = [];
+  for (const frame of frames) {
+    const isolated = await cdp.send("Page.createIsolatedWorld", {
+      frameId: frame.id,
+      worldName: "GrabPageScanTest",
+      grantUniveralAccess: false,
+    }, pageSessionId);
+    const result = await evaluate(
+      cdp,
+      "(" + scanFunction + ")()",
+      pageSessionId,
+      isolated.executionContextId,
+    );
+    frameResults.push({ frame, result });
+  }
 
-  await browserCdp.send("Page.navigate", { url: "http://example.com:" + port + "/next" }, pageSessionId);
-  const cleanupExpression =
-    "chrome.storage.session.get(" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + ")" +
-    ".then((value) => !value[" + JSON.stringify("pageScanFinds:" + workerResult.tabId) + "])";
-  await waitFor(
-    () => evaluate(browserCdp, cleanupExpression, extensionSessionId),
-    Boolean,
-    5_000,
-    "page scan cleanup after navigation",
-  );
+  const top = frameResults.find(({ frame }) => frame.url === pageUrl);
+  const child = frameResults.find(({ frame }) => frame.url.endsWith("/frame"));
+  assert.ok(top, "scanner ran in the top-frame isolated world");
+  assert.ok(child, "scanner ran in the iframe isolated world");
+
+  const topUrls = top.result.urls;
+  assert.ok(topUrls.includes("https://cdn.example.com/inline/main.mpd?sig=2"));
+  assert.ok(topUrls.includes("http://127.0.0.1:" + port + "/streams/playlist.m3u8"));
+  assert.ok(topUrls.includes("http://127.0.0.1:" + port + "/timing/master.m3u8"));
+  assert.ok(topUrls.includes("http://127.0.0.1/private/main.m3u8"));
+  assert.ok(!topUrls.some((url) => url.includes("@")));
+  assert.ok(!topUrls.some((url) => url.includes("org.example") || url.includes("v1.2")));
+
+  assert.ok(child.result.urls.includes("https://cdn.example.com/frame/master.m3u8"));
+  assert.ok(child.result.urls.includes("http://127.0.0.1/private/frame.mpd"));
+  assert.equal(child.result.pageUrl, "http://127.0.0.1:" + port + "/frame");
 });
