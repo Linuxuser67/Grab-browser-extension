@@ -596,12 +596,58 @@
       });
     }
 
-    function hookDashjs(dashjs) {
-      if (!dashjs || (typeof dashjs !== "object" && typeof dashjs !== "function")) return;
-      wrapPlayerMethod(dashjs, "MediaPlayer", (original) => function (...args) {
-        const factory = nativeReflectApply(original, this, args);
-        hookDashFactory(factory);
-        return factory;
+    function shakaManifestKind(source, mimeType) {
+      const mime = typeof mimeType === "string"
+        ? mimeType.toLowerCase().split(";")[0].trim()
+        : "";
+      if ([
+        "application/vnd.apple.mpegurl",
+        "application/x-mpegurl",
+        "application/mpegurl",
+        "audio/x-mpegurl",
+        "audio/mpegurl",
+      ].includes(mime)) return "hls";
+      if (mime === "application/dash+xml" || mime === "video/vnd.mpeg.dash.mpd") {
+        return "dash";
+      }
+      try {
+        const pathname = new nativeUrl(source, target.location && target.location.href).pathname;
+        if (/\\.m3u8?$/i.test(pathname)) return "hls";
+        if (/\\.mpd$/i.test(pathname)) return "dash";
+      } catch {
+        // An invalid URL is rejected by the shared candidate validator.
+      }
+      return null;
+    }
+
+    function hookShakaPlayerLibrary(shaka) {
+      const prototype = shaka && shaka.Player && shaka.Player.prototype;
+      if (!prototype || typeof prototype.load !== "function") return;
+      wrapPlayerMethod(prototype, "load", (original) => function (source, ...args) {
+        const kind = typeof source === "string"
+          ? shakaManifestKind(source, args[1])
+          : null;
+        const result = nativeReflectApply(original, this, [source, ...args]);
+        if (kind) {
+          capturePlayerManifest(source, kind);
+        } else if (
+          typeof source === "string" &&
+          result &&
+          typeof result.then === "function" &&
+          typeof this.getMimeType === "function"
+        ) {
+          // Shaka resolves opaque URLs using the loaded response MIME. Observe
+          // the settled type without replacing or wrapping its returned promise.
+          result.then(() => {
+            try {
+              const resolvedKind = shakaManifestKind(source, this.getMimeType());
+              if (resolvedKind) capturePlayerManifest(source, resolvedKind);
+            } catch {
+              // Player metadata is optional; never affect its load promise.
+            }
+          }, () => {});
+        }
+        return result;
       });
     }
 
@@ -610,6 +656,7 @@
       playerSourceHooksInstalled = true;
       observePlayerGlobal("Hls", hookHlsConstructor);
       observePlayerGlobal("dashjs", hookDashjs);
+      observePlayerGlobal("shaka", hookShakaPlayerLibrary);
     }
 
     function restorePlayerSourceHooks() {
