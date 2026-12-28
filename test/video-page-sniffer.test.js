@@ -270,6 +270,36 @@ describe("opaque adaptive manifest discovery", () => {
     snifferChannel.onControl("disable");
   });
 
+  test("does not use page-wide Resource Timing manifests to attribute concurrent videos", async () => {
+    const page = createPage();
+    const videos = [
+      { tagName: "VIDEO" },
+      { tagName: "VIDEO" },
+    ];
+    page.document.querySelectorAll = (selector) =>
+      selector === "video" ? videos : [];
+    page.performance = {
+      getEntriesByType() {
+        return [
+          { name: "https://cdn.example.com/a/master.m3u8" },
+          { name: "https://cdn.example.com/b/master.m3u8" },
+        ];
+      },
+    };
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    page.document.dispatchEvent("playing", { target: videos[0] });
+    await flushTasks();
+
+    assert.deepEqual(candidates, []);
+    snifferChannel.onControl("disable");
+  });
+
   test("captures opaque manifest URLs exposed by HLS player APIs", async () => {
     const page = createPage();
     const candidates = [];
