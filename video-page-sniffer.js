@@ -1395,6 +1395,8 @@
   const CLOSED_SHADOW_MAX_VIDEOS = 50;
   const CLOSED_SHADOW_ID_MIN = 900_000_000;
   const CLOSED_SHADOW_ID_MAX = 999_999_999;
+  // Mirror content.js MIN_VIDEO_PX; MAIN and isolated worlds cannot share modules.
+  const MIN_VISIBLE_VIDEO_PX = 120;
   const CLOSED_SHADOW_EVENTS = ["loadstart", "play", "playing", "pause", "ended", "emptied", "loadedmetadata", "resize"];
 
   function installClosedShadowVideoSniffer(target) {
@@ -1867,10 +1869,16 @@
     }
 
     function hasVisibleSize(video) {
-      if ((video.videoWidth || 0) >= 120 || (video.videoHeight || 0) >= 120) return true;
+      if (
+        (video.videoWidth || 0) >= MIN_VISIBLE_VIDEO_PX ||
+        (video.videoHeight || 0) >= MIN_VISIBLE_VIDEO_PX
+      ) return true;
       try {
         const rect = video.getBoundingClientRect && video.getBoundingClientRect();
-        return Boolean(rect && (rect.width >= 120 || rect.height >= 120));
+        return Boolean(
+          rect &&
+          (rect.width >= MIN_VISIBLE_VIDEO_PX || rect.height >= MIN_VISIBLE_VIDEO_PX)
+        );
       } catch {
         return false;
       }
@@ -2548,6 +2556,7 @@
       normalizeHttpUrl,
       installPageSniffer,
       installClosedShadowVideoSniffer,
+      MIN_VISIBLE_VIDEO_PX,
       snifferChannel,
     };
   }
