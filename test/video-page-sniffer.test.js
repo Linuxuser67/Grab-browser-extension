@@ -781,6 +781,8 @@ describe("page response observation", () => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
 
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
     for (let index = 0; index < 4; index += 1) {
       const xhr = new page.XMLHttpRequest(index);
       xhr.open("GET", xhr.responseURL);

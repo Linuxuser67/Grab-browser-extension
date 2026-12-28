@@ -51,9 +51,13 @@ function createPage(fetchImpl = async () => new Response("", { status: 200 })) {
   return page;
 }
 
-function activateVideo(page) {
+function installSniffer(page) {
   installPageSniffer(page);
   page.postMessage({ channel: CHANNEL, type: "ready" });
+}
+
+function activateVideo(page) {
+  installSniffer(page);
   page.document.dispatchEvent("loadstart", { target: { tagName: "VIDEO" } });
 }
 
@@ -88,6 +92,7 @@ describe("bounded JSON playback manifest discovery", () => {
     }));
     const candidates = listenForCandidates(page);
 
+    installSniffer(page);
     const response = await page.fetch(endpoint);
     assert.equal(await response.text(), body, "the page retains its original response body");
     await flushTasks();
@@ -113,6 +118,7 @@ describe("bounded JSON playback manifest discovery", () => {
     }));
     const candidates = listenForCandidates(page);
 
+    installSniffer(page);
     await page.fetch("https://player.example/api/playback");
     await flushTasks();
 
@@ -174,6 +180,7 @@ describe("bounded JSON playback manifest discovery", () => {
     page.XMLHttpRequest = JsonXhr;
     const candidates = listenForCandidates(page);
 
+    installSniffer(page);
     const xhr = new page.XMLHttpRequest();
     xhr.open("GET", xhr.responseURL);
     xhr.send();
@@ -221,6 +228,7 @@ describe("bounded JSON playback manifest discovery", () => {
     page.XMLHttpRequest = TextXhr;
     const candidates = listenForCandidates(page);
 
+    installSniffer(page);
     const xhr = new page.XMLHttpRequest();
     xhr.open("GET", xhr.responseURL);
     xhr.send();
