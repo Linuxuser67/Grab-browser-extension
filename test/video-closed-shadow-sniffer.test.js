@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { test, describe, afterEach } = require("node:test");
 const {
   installClosedShadowVideoSniffer,
+  MIN_VISIBLE_VIDEO_PX,
   snifferChannel,
 } = require("../video-page-sniffer.js");
 const {
@@ -14,6 +15,7 @@ const {
   markMediaSourceVideos,
   emptyVideoSnapshotRetirement,
   normalizeClosedShadowVideoLifecycle,
+  MIN_VIDEO_PX,
 } = require("../content.js");
 
 const CHANNEL = "grab-video-response-sniffer-v1";
@@ -309,6 +311,39 @@ async function waitForReport(reports, predicate = () => true, timeoutMs = 1000) 
 }
 
 describe("closed Shadow DOM observer", () => {
+  test("closed-shadow and isolated-world visible-video thresholds stay in sync", () => {
+    assert.equal(MIN_VISIBLE_VIDEO_PX, MIN_VIDEO_PX);
+  });
+
+  test("closed-shadow detection excludes sub-threshold players and includes the threshold", async () => {
+    const page = createPage();
+    const reports = [];
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    connectClosedShadowReportBridge(page, reports);
+
+    const root = new page.Element().attachShadow({ mode: "closed" });
+    const video = makeVideo("https://cdn.example.test/threshold.mp4", {
+      videoWidth: MIN_VIDEO_PX - 1,
+      videoHeight: MIN_VIDEO_PX - 1,
+      getBoundingClientRect() {
+        return { width: MIN_VIDEO_PX - 1, height: MIN_VIDEO_PX - 1 };
+      },
+    });
+    root.videos.push(video);
+    root.dispatch("playing", video);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(bridgeRequestSnapshot(), true);
+    assert.deepEqual(reports.at(-1).videos, [], "a player below the shared threshold is ignored");
+
+    video.videoWidth = MIN_VIDEO_PX;
+    root.dispatch("resize", video);
+    const report = await waitForReport(reports, (message) =>
+      message.videos.some((entry) => entry.src === video.src)
+    );
+    assert.equal(report.videos.length, 1);
+    assert.equal(report.videos[0].src, video.src);
+  });
+
   test("closed-shadow snapshots cross into the isolated world only through a transferred port", async () => {
     const page = createPage();
     const pageVisibleMessages = [];
