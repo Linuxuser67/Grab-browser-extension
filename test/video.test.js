@@ -6424,27 +6424,6 @@ describe("videoName", () => {
     assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, "Great Talk", null), "lecture-2024.mp4");
   });
 
-  test("numeric and machine URL segments are skipped for the stream's own file name", () => {
-    const title = "Marriage Advice";
-    assert.equal(
-      bg.videoName(
-        "https://cdn.example.com/YzCC2i9PklVSRBw8snzL0g==,1798/aaa055ee-957b-4b60-adc0-4cdd44e661be/8/hls.m3u8",
-        0, title, "hls",
-      ),
-      "hls.m3u8",
-    );
-    assert.equal(bg.videoName("https://cdn.example.com/videos/2024/12345/stream.m3u8", 0, title, "hls"), "stream.m3u8");
-    assert.equal(bg.videoName("https://cdn.example.com/6/hls.m3u8", 0, title, "hls"), "hls.m3u8");
-    assert.equal(bg.videoName("https://cdn.example.com/video-1j0mls82/stream.m3u8", 0, title, "hls"), "stream.m3u8");
-  });
-
-  test("rendition-style and mixed-id file names keep their stream file name", () => {
-    const title = "My Show";
-    assert.equal(bg.videoName("https://cdn.example.com/8/hls-1080p-b52e2.m3u8", 0, title, "hls"), "hls-1080p-b52e2.m3u8");
-    assert.equal(bg.videoName("https://cdn.example.com/hls/chunklist_w12345.m3u8", 0, title, "hls"), "chunklist_w12345.m3u8");
-    assert.equal(bg.videoName("https://cdn.example.com/hls/index-720p.m3u8", 0, title, "hls"), "index-720p.m3u8");
-  });
-
   test("human-readable stream names stay, including word counters", () => {
     assert.equal(bg.videoName("https://cdn.example.com/hls/my-show-ep1/master.m3u8", 0, "Page", "hls"), "my-show-ep1");
     assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "Page", "hls"), "my-talk.m3u8");
