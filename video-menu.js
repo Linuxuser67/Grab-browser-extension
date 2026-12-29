@@ -320,8 +320,7 @@ function descriptiveFolderOf(url) {
 
 /// Name a stream from its own player/URL evidence. The shared page title is
 /// deliberately ignored: several streams on one page would all share it.
-/// `pageTitle` stays in the signature for existing callers.
-function videoName(url, index, pageTitle, kind, playerTitle = "") {
+function videoName(url, index, kind, playerTitle = "") {
   const file = fileNameOf(url);
   const ownTitle = String(playerTitle || "").replace(/\s+/g, " ").trim();
   const informativeFile = file && !isUninformativeName(file);
@@ -1718,7 +1717,7 @@ async function doRefreshVideoMenu(tabId) {
   }
   const names = uniqueLabels(
     entries.map((e, i) =>
-      videoName(e.url, i, finds && finds.title, e.kind, videoTitleForUrl(finds, e.url)),
+      videoName(e.url, i, e.kind, videoTitleForUrl(finds, e.url)),
     ),
   );
   // Menu item IDs and labels depend on the visible shape, not URL query
@@ -1811,12 +1810,6 @@ async function doRefreshVideoMenu(tabId) {
   // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
   // suspends the worker; a click after a restart must still resolve.
   persistMenuSnapshot(videoUi.menuTabId, videoUi.menuUrls, videoUi.menuFrames);
-  if (entries.length === 0) {
-    lastMenuSignatureTabId = tabId;
-    lastMenuSignature = signature;
-    clearUnwarnedVideoMenuBadge(tabId);
-    return;
-  }
   // A warned tab keeps its "!" badge: the count must not overwrite it.
   const badged = isTabWarned(tabId)
     ? null

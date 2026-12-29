@@ -6370,38 +6370,38 @@ describe("videoName", () => {
   });
 
   test("a direct file is named by its file name, whatever the page title", () => {
-    assert.equal(bg.videoName("https://cdn.example.com/v/clip.mp4?t=1", 0, "Some Page Title", null), "clip.mp4");
-    assert.equal(bg.videoName("https://cdn.example.com/v/clip.mp4", 0, "", null), "clip.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/v/clip.mp4?t=1", 0, null), "clip.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/v/clip.mp4", 0, null), "clip.mp4");
   });
 
   test("a stream with no descriptive URL name keeps its own file name, never the page title", () => {
     assert.equal(
-      bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "  Example   Video Title ", "hls"),
+      bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "hls"),
       "master.m3u8"
     );
   });
 
   test("player-specific titles take priority for manifests and direct media", () => {
     assert.equal(
-      bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "Shared page title", "hls", "Episode One"),
+      bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "hls", "Episode One"),
       "Episode One",
     );
     assert.equal(
-      bg.videoName("https://cdn.example.com/video.mp4", 0, "Shared page title", null, "Episode Two"),
+      bg.videoName("https://cdn.example.com/video.mp4", 0, null, "Episode Two"),
       "Episode Two",
     );
   });
 
   test("a descriptive manifest path is preferred over the shared page title", () => {
     assert.equal(
-      bg.videoName("https://cdn.example.com/series/episode-two/master.m3u8", 0, "Shared page title", "hls"),
+      bg.videoName("https://cdn.example.com/series/episode-two/master.m3u8", 0, "hls"),
       "episode-two",
     );
   });
 
   test("long titles stay within 32 grapheme clusters including the ellipsis", () => {
     const long = "The Complete History of Mechanical Watches From the First Pocket Clocks to Modern Tourbillons";
-    const name = bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "", "hls", long);
+    const name = bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "hls", long);
     const count = (value) =>
       Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)).length;
     assert.ok(name.endsWith("…"));
@@ -6409,22 +6409,22 @@ describe("videoName", () => {
     assert.ok(long.startsWith(name.slice(0, -1)), name);
     assert.ok(/[a-z]…$/i.test(name) && long.charAt(name.length - 1) === " ", name);
     const exactly32 = "x".repeat(32);
-    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, "", "hls", exactly32), exactly32);
+    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, "hls", exactly32), exactly32);
     const overLimit = "x".repeat(33);
-    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, "", "hls", overLimit), `${"x".repeat(31)}…`);
+    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, "hls", overLimit), `${"x".repeat(31)}…`);
   });
 
   test("file names stay within 32 grapheme clusters and never split a character", () => {
     const longFile = `${"a".repeat(60)}.mp4`;
-    assert.equal(bg.videoName(`https://c.example.com/${longFile}`, 0, "", null), `${"a".repeat(31)}…`);
+    assert.equal(bg.videoName(`https://c.example.com/${longFile}`, 0, null), `${"a".repeat(31)}…`);
     const exactly32File = `${"x".repeat(28)}.mp4`;
-    assert.equal(bg.videoName(`https://c.example.com/${exactly32File}`, 0, "", null), exactly32File);
+    assert.equal(bg.videoName(`https://c.example.com/${exactly32File}`, 0, null), exactly32File);
     const overLimitFile = `${"x".repeat(29)}.mp4`;
-    assert.equal(bg.videoName(`https://c.example.com/${overLimitFile}`, 0, "", null), `${"x".repeat(29)}.m…`);
+    assert.equal(bg.videoName(`https://c.example.com/${overLimitFile}`, 0, null), `${"x".repeat(29)}.m…`);
     const spacedFile = `${"a ".repeat(30)}file.mp4`;
-    assert.equal(bg.videoName(`https://c.example.com/${encodeURIComponent(spacedFile)}`, 0, "", null), `${"a ".repeat(15)}a…`);
+    assert.equal(bg.videoName(`https://c.example.com/${encodeURIComponent(spacedFile)}`, 0, null), `${"a ".repeat(15)}a…`);
     const emoji = "👨‍👩‍👧‍👦".repeat(60);
-    const cut = bg.videoName("https://c.example.com/hls/master.m3u8", 0, "", "hls", emoji);
+    const cut = bg.videoName("https://c.example.com/hls/master.m3u8", 0, "hls", emoji);
     assert.equal(cut, `${"👨‍👩‍👧‍👦".repeat(31)}…`);
     assert.equal(
       Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(cut)).length,
@@ -6433,38 +6433,38 @@ describe("videoName", () => {
   });
 
   test("a generic stream file name falls back to the nearest descriptive folder", () => {
-    assert.equal(bg.videoName("https://cdn.example.com/hls/my-show-ep1/master.m3u8", 0, "", "hls"), "my-show-ep1");
-    assert.equal(bg.videoName("https://cdn.example.com/videos/Big%20Buck/720p/index.m3u8", 0, "", "hls"), "Big Buck");
-    assert.equal(bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "", "hls"), "master.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/my-show-ep1/master.m3u8", 0, "hls"), "my-show-ep1");
+    assert.equal(bg.videoName("https://cdn.example.com/videos/Big%20Buck/720p/index.m3u8", 0, "hls"), "Big Buck");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "hls"), "master.m3u8");
   });
 
   test("a descriptive stream file name is preferred over the shared page title", () => {
-    assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "", "hls"), "my-talk.m3u8");
-    assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "Page Title", "hls"), "my-talk.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "hls"), "my-talk.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "hls"), "my-talk.m3u8");
   });
 
   test("a generic or machine-generated direct file name keeps its own file name", () => {
     for (const file of ["video.mp4", "index.mp4", "3f2a9c1e7b4d5a60.mp4", "123456789.mp4", "9b1d6f0e-3c1a-4e57-8b2f-0c6d9a1e4f7b.mp4"]) {
       const expected = file.length <= 32 ? file : `${file.slice(0, 31)}…`;
-      assert.equal(bg.videoName(`https://cdn.example.com/v/${file}`, 0, "Great Talk", null), expected, file);
+      assert.equal(bg.videoName(`https://cdn.example.com/v/${file}`, 0, null), expected, file);
     }
-    assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, "Great Talk", null), "lecture-2024.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, null), "lecture-2024.mp4");
   });
 
   test("human-readable stream names stay, including word counters", () => {
-    assert.equal(bg.videoName("https://cdn.example.com/hls/my-show-ep1/master.m3u8", 0, "Page", "hls"), "my-show-ep1");
-    assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "Page", "hls"), "my-talk.m3u8");
-    assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, "Page", null), "lecture-2024.mp4");
-    assert.equal(bg.videoName("https://cdn.example.com/v/Episode-10.mp4", 0, "Page", null), "Episode-10.mp4");
-    assert.equal(bg.videoName("https://cdn.example.com/v/ep1.m3u8", 0, "Page", "hls"), "ep1.m3u8");
-    assert.equal(bg.videoName("https://cdn.example.com/v/clip2.mp4", 0, "Page", null), "clip2.mp4");
-    assert.equal(bg.videoName("https://cdn.example.com/videos/Big%20Buck/720p/index.m3u8", 0, "", "hls"), "Big Buck");
-    assert.equal(bg.videoName("https://cdn.example.com/Cat/index.m3u8", 0, "Page Title", "hls"), "Cat");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/my-show-ep1/master.m3u8", 0, "hls"), "my-show-ep1");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "hls"), "my-talk.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, null), "lecture-2024.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/v/Episode-10.mp4", 0, null), "Episode-10.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/v/ep1.m3u8", 0, "hls"), "ep1.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/v/clip2.mp4", 0, null), "clip2.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/videos/Big%20Buck/720p/index.m3u8", 0, "hls"), "Big Buck");
+    assert.equal(bg.videoName("https://cdn.example.com/Cat/index.m3u8", 0, "hls"), "Cat");
   });
 
   test("Video N is the last resort", () => {
-    assert.equal(bg.videoName("https://cdn.example.com/", 2, "", null), "Video 3");
-    assert.equal(bg.videoName("not a url", 0, "", null), "Video 1");
+    assert.equal(bg.videoName("https://cdn.example.com/", 2, null), "Video 3");
+    assert.equal(bg.videoName("not a url", 0, null), "Video 1");
   });
 
   test("menuRowTitle joins name and quality and escapes %", () => {

@@ -682,9 +682,6 @@
         document.removeEventListener("DOMContentLoaded", onPlayerDocumentReady, { once: true });
       });
       captureAvailablePlayerLibraries();
-      if (document.readyState && document.readyState !== "loading") {
-        captureAvailablePlayerLibraries();
-      }
     }
 
     function restorePlayerSourceHooks() {
@@ -1755,7 +1752,7 @@
 
           const { src, blobUrl } = sourceFor(video);
           if (!src && !blobUrl) continue;
-          if (src || blobUrl) lastSources.set(video, src || blobUrl);
+          lastSources.set(video, src || blobUrl);
 
           let elementId = elementIds.get(video);
           if (!Number.isSafeInteger(elementId)) {
@@ -1794,8 +1791,7 @@
           .filter((source) => !currentSources.has(source));
         if (removedSources.length > 0) {
           const soleRemovedSource = removedSources.length === 1 ? removedSources[0] : null;
-          const lifecycleSource = soleRemovedSource;
-          noteLifecycle("reset", lifecycleSource, Date.now());
+          noteLifecycle("reset", soleRemovedSource, Date.now());
         }
       }
 
