@@ -286,15 +286,52 @@ const OPAQUE_NAME_BASE = [
   /^\d{5,}$/,
 ];
 
+// Universal media vocabulary: protocol, container, codec, quality and generic
+// stream words. A name made only of these says nothing about the video.
+const MEDIA_NAME_TOKEN = /^(?:master|index|playlist|manifest|main|stream|video|videos|media|movie|output|source|default|hls|dash|vod|file|files|content|play|chunklist|prog|prog_index|chunk|chunks|segment|segments|seg|frag|fragment|init|part|cdn|static|assets?|m3u8?|mpd|ts|mp4|webm|mkv|mov|avi|flv|f4v|wmv|3gp|ogv|m4v|m4s|m4f|cmfv|cmfa|cmft|mp3|m4a|aac|opus|vtt|srt|thumbnail|thumb|poster|sprite|hd|sd|fhd|uhd|hdr|h264|h265|hevc|av1|vp9|4k|8k)(?:[._-]?\d+p?)?$/i;
+
 function withoutExtension(name) {
   return String(name || "").replace(/\.[a-z0-9]{2,5}$/i, "");
 }
 
+/// Split a URL segment or file name into alphanumeric word tokens after
+/// percent-decoding, so signed/escaped tokens are judged as a whole.
+function nameTokens(value) {
+  let decoded = String(value || "");
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Malformed escaping: judge the raw text.
+  }
+  return decoded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+/// One token that reads like a word a person would type as a title.
+/// Pure numbers (ids, years, quality tiers), mixed letters+digits (hash/id
+/// fragments), media vocabulary and long vowel-less Latin runs are rejected.
+/// Non-Latin scripts pass as long as they contain letters.
+function isHumanLabelToken(token) {
+  if (!token || token.length > 32) return false;
+  if (!/\p{L}/u.test(token)) return false;
+  if (/\p{N}/u.test(token)) return false;
+  if (MEDIA_NAME_TOKEN.test(token)) return false;
+  if (/^[A-Za-z]+$/.test(token) && token.length >= 4 && !/[aeiouy]/i.test(token)) return false;
+  return true;
+}
+
+function hasHumanLabel(name) {
+  return nameTokens(withoutExtension(name)).some(isHumanLabelToken);
+}
+
 /// True when a file or folder name is generic or machine-generated and so
-/// would be a poor label.
+/// would be a poor label. The check is universal: it never relies on a site
+/// name or a known CDN pattern, only on whether any token reads like a word.
 function isUninformativeName(name) {
   const base = withoutExtension(name);
-  return !base || GENERIC_NAME_BASE.test(base) || OPAQUE_NAME_BASE.some((re) => re.test(base));
+  if (!base) return true;
+  if (GENERIC_NAME_BASE.test(base)) return true;
+  if (OPAQUE_NAME_BASE.some((re) => re.test(base))) return true;
+  return !hasHumanLabel(base);
 }
 
 /// Nearest folder above the file whose name is descriptive, decoded
