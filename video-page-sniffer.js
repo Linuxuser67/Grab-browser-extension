@@ -770,9 +770,15 @@
 
     function manifestKindFromHint(value) {
       if (typeof value !== "string") return null;
-      const hint = value.toLowerCase();
-      if (hint.includes("hls") || hint.includes("m3u8") || hint.includes("mpegurl")) return "hls";
-      if (hint.includes("dash") || hint.includes("mpd")) return "dash";
+      const tokens = value
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+      if (tokens.some((token) => token === "hls" || token === "m3u8" || token === "mpegurl")) {
+        return "hls";
+      }
+      if (tokens.some((token) => token === "dash" || token === "mpd")) return "dash";
       return null;
     }
 
