@@ -689,6 +689,30 @@ describe("page response observation", () => {
     }
   });
 
+  test("does not treat a dashboardUrl key as a DASH manifest hint", async () => {
+    const responseBody = JSON.stringify({
+      playback: {
+        dashboardUrl: "https://cdn.example.com/account",
+      },
+    });
+    const page = createPage(async () =>
+      new Response(responseBody, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }));
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+    await page.fetch("https://player.example/api/config", { method: "POST", body: "{}" });
+    await flushTasks();
+
+    assert.deepEqual(candidates, [], "dashboardUrl is not a DASH hint");
+  });
+
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
     const response = new Response("#EXTM3U\n#EXT-X-TARGETDURATION:6\n", {
       status: 200,
