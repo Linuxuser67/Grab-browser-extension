@@ -4524,6 +4524,39 @@ describe("detection wiring", () => {
     assert.deepEqual(await videoUrls(bg, tabId), [manifest]);
   });
 
+  test("a new manifest sniff after a pause resumes a retired frame", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 146;
+    const first = "https://cdn.example.com/old/master.m3u8";
+    const second = "https://cdn.example.com/real/master.m3u8";
+    const ad = { src: "https://ads.example.com/preroll.mp4", blob: false };
+    const sender = { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 };
+
+    await L["webRequest.onResponseStarted"]({
+      tabId, frameId: 0, url: first,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await L["runtime.onMessage"]({ type: "grab-videos-detected", videos: [ad] }, sender);
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [], replaceFrame: true, lifecycle: "pause", lifecycleSource: ad.src },
+      sender,
+    );
+    const finds = bg._videoFinds.get(tabId);
+    assert.ok(finds.retiredFrames.has(0));
+    assert.deepEqual(await videoUrls(bg, tabId), [], "the paused ad frame is hidden");
+
+    // The ad ended and the page starts its real stream. A manifest sniffed
+    // after the pause is new evidence and must show without a DOM report.
+    await L["webRequest.onResponseStarted"]({
+      tabId, frameId: 0, url: second,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    assert.equal(finds.retiredFrames.has(0), false, "the new manifest resumes the frame");
+    assert.deepEqual(await videoUrls(bg, tabId), [second]);
+  });
+
   test("a re-sniff of the same manifest path keeps the first request time and latest URL", async () => {
     const shared = {};
     const chrome = makeChrome(shared);
