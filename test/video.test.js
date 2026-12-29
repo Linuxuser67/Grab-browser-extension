@@ -3388,7 +3388,7 @@ describe("detection wiring", () => {
       "initial menu exists",
     );
 
-    await L["tabs.onUpdated"](tabId, { status: "loading" });
+    await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
     chrome._calls.length = 0;
     await L["menus.onClicked"](
       { menuItemId: "grabVideo:0" },
@@ -3513,7 +3513,7 @@ describe("detection wiring", () => {
         responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
       });
       await tick();
-      await L["tabs.onUpdated"](tabId, { status: "loading" });
+      await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
       gated = false;
       releaseGate();
       await sniffing;
@@ -3561,7 +3561,7 @@ describe("detection wiring", () => {
         responseHeaders: [{ name: "content-type", value: "text/vtt" }],
       });
       await tick();
-      await L["tabs.onUpdated"](tabId, { status: "loading" });
+      await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
       gated = false;
       releaseGate();
       await sniffing;
@@ -4522,6 +4522,39 @@ describe("detection wiring", () => {
     assert.equal(finds.retiredFrames.has(0), false, "resume clears the paused marker");
     assert.deepEqual(await bg.resolvedBlobVideoUrlForFrame(tabId, 0), manifest);
     assert.deepEqual(await videoUrls(bg, tabId), [manifest]);
+  });
+
+  test("a new manifest sniff after a pause resumes a retired frame", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    const tabId = 146;
+    const first = "https://cdn.example.com/old/master.m3u8";
+    const second = "https://cdn.example.com/real/master.m3u8";
+    const ad = { src: "https://ads.example.com/preroll.mp4", blob: false };
+    const sender = { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 };
+
+    await L["webRequest.onResponseStarted"]({
+      tabId, frameId: 0, url: first,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await L["runtime.onMessage"]({ type: "grab-videos-detected", videos: [ad] }, sender);
+    await L["runtime.onMessage"](
+      { type: "grab-videos-detected", videos: [], replaceFrame: true, lifecycle: "pause", lifecycleSource: ad.src },
+      sender,
+    );
+    const finds = bg._videoFinds.get(tabId);
+    assert.ok(finds.retiredFrames.has(0));
+    assert.deepEqual(await videoUrls(bg, tabId), [], "the paused ad frame is hidden");
+
+    // The ad ended and the page starts its real stream. A manifest sniffed
+    // after the pause is new evidence and must show without a DOM report.
+    await L["webRequest.onResponseStarted"]({
+      tabId, frameId: 0, url: second,
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    assert.equal(finds.retiredFrames.has(0), false, "the new manifest resumes the frame");
+    assert.deepEqual(await videoUrls(bg, tabId), [second]);
   });
 
   test("a re-sniff of the same manifest path keeps the first request time and latest URL", async () => {
@@ -5923,6 +5956,32 @@ describe("detection wiring", () => {
     assert.equal(bg._videoFinds.has(7), false, "the opt-out clear is not undone");
   });
 
+  test("a same-URL reload keeps the tab's detected streams", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    await L["tabs.onActivated"]({ tabId: 6 });
+    await L["webRequest.onResponseStarted"]({
+      tabId: 6,
+      url: "https://cdn.example.com/s/stream.m3u8",
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await tick();
+    assert.ok(bg._videoFinds.has(6), "the manifest was recorded before the reload");
+
+    // A site-initiated reload of the same page fires status "loading" without
+    // a URL change. The reloaded document may reuse cached playlists without
+    // new webRequest events, so the detected stream must survive.
+    await L["tabs.onUpdated"](6, { status: "loading" });
+    await tick();
+    assert.ok(bg._videoFinds.has(6), "a same-URL reload keeps the finds");
+    assert.ok(
+      bg._videoFinds.get(6).sniffedByFrame.get(0)
+        .includes("https://cdn.example.com/s/stream.m3u8"),
+      "the sniffed manifest survives the reload",
+    );
+  });
+
   test("navigation clears the tab's finds", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
@@ -5943,7 +6002,7 @@ describe("detection wiring", () => {
     assert.ok(chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:0"));
 
     chrome._calls.length = 0;
-    await L["tabs.onUpdated"](5, { status: "loading" });
+    await L["tabs.onUpdated"](5, { status: "loading", url: "https://example.com/next" });
     await tick();
     assert.equal(
       chrome._calls.some(([n, id]) => n === "menus.create" && String(id).startsWith("grabVideo")),
@@ -10052,7 +10111,7 @@ describe("caption sniffing", () => {
           responseHeaders: [{ name: "content-type", value: "application/json" }],
         });
         await new Promise((r) => setTimeout(r, 30));
-        await L["tabs.onUpdated"](tabId, { status: "loading" });
+        await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
         gated = false;
         releaseGate();
         await sniffing;
@@ -10492,7 +10551,7 @@ describe("caption sniffing", () => {
       await sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 1000);
       assert.equal(trackFetches, 0, "queued while no video is detected");
 
-      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
+      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
 
       await chrome._listeners["tabs.onActivated"]({ tabId });
       await new Promise((r) => setTimeout(r, 10));
@@ -10580,7 +10639,7 @@ describe("caption sniffing", () => {
       }
       assert.equal(fetchStarted, true, "the re-fetch is in flight");
 
-      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
+      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
       resolveFetch({
         ok: true,
         text: async () => JSON.stringify([{
@@ -11473,7 +11532,7 @@ describe("warned badge survives navigation", () => {
     await tick();
     chrome._calls.length = 0;
 
-    await L["tabs.onUpdated"](tabId, { status: "loading" });
+    await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
     await tick();
 
     assert.ok(
