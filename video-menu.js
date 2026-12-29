@@ -1913,16 +1913,80 @@ function onVideoEvent(tabId) {
   });
 }
 
+/// Page origin of a webRequest `initiator`/URL string, "" when it is not an
+/// http(s) URL: a sandboxed frame reports "null" and a worker reports its own
+/// origin, neither of which may be guessed into an http origin here.
+function pageOriginOf(raw) {
+  if (typeof raw !== "string" || raw === "" || raw === "null") return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
+/// Promise wrapper for the callback form of chrome.tabs.query (the same form
+/// onVideoEvent uses), accepting the promise form too. A browser without the
+/// API resolves to no tabs, which stays a drop.
+function queryOpenTabs(query) {
+  return new Promise((resolve) => {
+    try {
+      const result = chrome.tabs.query(query, (tabs) => {
+        resolve(Array.isArray(tabs) ? tabs : []);
+      });
+      if (result && typeof result.then === "function") {
+        result.then(
+          (tabs) => resolve(Array.isArray(tabs) ? tabs : []),
+          () => resolve([]),
+        );
+      }
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+/// Resolve the tab that owns a response Chrome reported without one (tabId -1:
+/// worker prefetch, prerender, or a fetch brokered outside a frame). Live HLS
+/// players reload their playlists that way, so a manifest is matched back to an
+/// open tab by the request's initiator origin.
+///
+/// Attribution is deliberately narrow: only a unique origin match, or the
+/// active tab among several tabs on that origin, is accepted. Anything else
+/// drops — the tab id decides which submenu shows the candidate and which
+/// cookies a later handoff may carry, so an ambiguous match must not be guessed.
+async function sniffedTabIdForInitiator(details) {
+  const requestOrigin = pageOriginOf(details && details.initiator);
+  if (requestOrigin === "") return null;
+  const matches = (await queryOpenTabs({})).filter((tab) =>
+    tab && Number.isInteger(tab.id) && pageOriginOf(tab.url) === requestOrigin);
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0].id;
+  const active = matches.find((tab) => tab.active === true);
+  return active ? active.id : null;
+}
+
 /// Sniff stream manifests and media responses. Registered by registerSniffer().
 async function onSniffedResponse(details) {
-  if (details.tabId == null || details.tabId < 0) return;
-  const tabGeneration = trackListGeneration(details.tabId);
-  const globalEpoch = trackListEpoch;
+  if (details.tabId == null) return;
   // Classify first: it is synchronous and rejects nearly every response,
   // so unrelated traffic is discarded before touching detection state
   // (including the settings-ready await below).
   const contentType = sniffedHeader(details.responseHeaders, "content-type");
   const kind = classifyStream(details.url, contentType, details);
+  // A response without a tab is dropped as before, except for a manifest:
+  // the live-stream reloads that detection needs arrive tab-less, and the
+  // initiator names the page that asked for them.
+  let tabId = details.tabId;
+  if (tabId < 0) {
+    if (kind !== "manifest") return;
+    tabId = await sniffedTabIdForInitiator(details);
+    if (tabId === null) return;
+  }
+  const tabGeneration = trackListGeneration(tabId);
+  const globalEpoch = trackListEpoch;
   await videoSettingsReady;
   if (!videoUi.detectVideosOn) return;
   // Error responses are not streams: never store them or re-fetch track
@@ -1945,25 +2009,25 @@ async function onSniffedResponse(details) {
   if (
     (kind === "manifest" || kind === "media") &&
     !allowManifestBodyCandidate(
-      details.tabId,
+      tabId,
       Number.isInteger(details.frameId) && details.frameId >= 0 ? details.frameId : 0,
       Date.now(),
       MANIFEST_SNIFF_LIMITS,
     )
   ) return;
-  await restoreVideoFinds(details.tabId);
+  await restoreVideoFinds(tabId);
   // Detection may have been turned off while the restore was in flight;
   // recording now would resurrect the finds the opt-out just cleared.
   if (!videoUi.detectVideosOn) return;
   // Navigation during the restore bumped the generation: this response
   // belongs to the previous page, not the finds now being rebuilt.
-  if (trackListGeneration(details.tabId) !== tabGeneration || trackListEpoch !== globalEpoch) return;
+  if (trackListGeneration(tabId) !== tabGeneration || trackListEpoch !== globalEpoch) return;
   const observedAt = Number.isFinite(details.timeStamp) ? details.timeStamp : Date.now();
   // Captions are stored as bounded candidates for the later handoff; they do
   // not become menu rows or trigger a player rescan.
   if (kind === "caption") {
     const added = noteCaption(
-      details.tabId,
+      tabId,
       details.frameId,
       details.url,
       contentType,
@@ -1974,14 +2038,14 @@ async function onSniffedResponse(details) {
       ),
       true,
     );
-    if (added) await persistVideoFinds(details.tabId);
+    if (added) await persistVideoFinds(tabId);
     return;
   }
   const storedKind = kind === "manifest"
     ? manifestProtocolHint(details.url, contentType) || "manifest"
     : kind;
   const changed = noteSniffed(
-    details.tabId,
+    tabId,
     details.frameId,
     details.url,
     storedKind,
@@ -1992,14 +2056,14 @@ async function onSniffedResponse(details) {
   // A live stream re-fetches the same playlist every few seconds. The
   // observation time was refreshed above; nothing else needs to happen.
   if (!changed) return;
-  await persistVideoFinds(details.tabId);
-  onVideoEvent(details.tabId);
-  drainPendingTrackLists(details.tabId);
+  await persistVideoFinds(tabId);
+  onVideoEvent(tabId);
+  drainPendingTrackLists(tabId);
   // A sniffed manifest may belong to a shadow-root player whose play
   // events never reach the document. Nudge the requesting frame to re-sweep
   // (wiring shadow roots); debounced, with one retry in case the player mounts
   // just after the sniff.
-  requestRescan(details.tabId, details.frameId);
+  requestRescan(tabId, details.frameId);
 }
 
 /// "webRequest" is an optional permission (granted with video detection), so

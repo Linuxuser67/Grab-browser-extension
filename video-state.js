@@ -101,6 +101,23 @@ function isTextHlsManifestCandidate(url) {
   }
 }
 
+/// Smallest body a playlist can have: `#EXTM3U` plus at least one tag. Real
+/// masters and media playlists are hundreds of bytes; endpoints that only
+/// advertise a manifest MIME type over a tiny JSON status body declare far
+/// less. The body is never fetched on the sniff path, so the declared
+/// Content-Length is the only signal available here.
+const MIN_MANIFEST_BODY_BYTES = 32;
+
+/// True when the response already declares a body too small to be a playlist.
+/// An absent or unparsable length stays a manifest: the sniff path is
+/// conservative and the app verifies `#EXTM3U` before downloading.
+function manifestBodyTooSmall(responseDetails) {
+  if (!responseDetails) return false;
+  const raw = sniffedHeader(responseDetails.responseHeaders, "content-length");
+  if (!/^\d+$/.test(raw)) return false;
+  return Number(raw) < MIN_MANIFEST_BODY_BYTES;
+}
+
 const MANIFEST_MIME_TYPES = new Set([
   "application/vnd.apple.mpegurl",
   "application/x-mpegurl",
@@ -201,11 +218,14 @@ function classifyStream(url, contentType, responseDetails = null) {
     isAudioOnlyPlaylistUrl(url, ct) ||
     (/^audio\//.test(ct) && ct !== "audio/x-mpegurl" && ct !== "audio/mpegurl")
   ) return null;
-  if (/\.(m3u8|m3u|mpd)$/.test(path)) return "manifest";
+  const bodyTooSmall = manifestBodyTooSmall(responseDetails);
+  if (/\.(m3u8|m3u|mpd)$/.test(path)) return bodyTooSmall ? null : "manifest";
   // text/plain is not generally evidence of media. Only the named HLS
   // endpoints are surfaced, and the body is deliberately not fetched here.
-  if (ct === "text/plain" && isTextHlsManifestCandidate(url)) return "manifest";
-  if (MANIFEST_MIME_TYPES.has(ct)) return "manifest";
+  if (ct === "text/plain" && isTextHlsManifestCandidate(url)) {
+    return bodyTooSmall ? null : "manifest";
+  }
+  if (MANIFEST_MIME_TYPES.has(ct)) return bodyTooSmall ? null : "manifest";
   if (/\.(mp4|m4v|webm|ogv|mov|mkv|flv|f4v|avi|wmv|asf|mpg|mpeg|3gp)$/.test(path)) return "media";
   // MIME alone is insufficient: DASH/fMP4 fragments often use video/mp4.
   // Require a proven full-object response before treating an opaque URL as

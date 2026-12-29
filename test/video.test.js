@@ -12099,3 +12099,210 @@ describe("additional direct video formats", () => {
     }), null);
   });
 });
+
+
+describe("tab-less manifest attribution", () => {
+  const MANIFEST_URL = "https://cdn.example.net/live/room/llhls.m3u8?token=abc";
+  const playlistHeaders = [
+    { name: "content-type", value: "application/vnd.apple.mpegurl" },
+    { name: "content-length", value: "3998" },
+  ];
+  const sniff = (L, overrides) => L["webRequest.onResponseStarted"]({
+    tabId: -1,
+    frameId: -1,
+    url: MANIFEST_URL,
+    initiator: "https://live.example.com",
+    statusCode: 200,
+    timeStamp: 2000,
+    responseHeaders: playlistHeaders,
+    ...overrides,
+  });
+  const sniffedNames = (bg, tabId) => {
+    const finds = bg._videoFinds.get(tabId);
+    if (!finds || !finds.sniffedByFrame) return [];
+    return [...finds.sniffedByFrame.values()]
+      .flat()
+      .map((url) => url.split("/").pop().split("?")[0]);
+  };
+
+  test("a manifest without a tab id lands on the tab its initiator belongs to", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.query = (query, cb) => cb([
+      { id: 5, url: "https://live.example.com/room/", active: true },
+      { id: 6, url: "https://example.com/", active: false },
+    ]);
+    const bg = loadBackground(chrome);
+    await sniff(chrome._listeners, {});
+
+    assert.deepEqual(sniffedNames(bg, 5), ["llhls.m3u8"]);
+    assert.equal(bg._videoFinds.get(6), undefined, "an unrelated tab stays untouched");
+  });
+
+  test("a tab-less manifest with no matching open tab is dropped", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.query = (query, cb) => cb([
+      { id: 6, url: "https://example.com/", active: true },
+    ]);
+    const bg = loadBackground(chrome);
+    await sniff(chrome._listeners, {});
+
+    assert.equal(bg._videoFinds.get(6), undefined);
+    assert.deepEqual(sniffedNames(bg, 6), []);
+  });
+
+  test("two tabs on the initiator origin resolve to the active one", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.query = (query, cb) => cb([
+      { id: 5, url: "https://live.example.com/room/", active: false },
+      { id: 7, url: "https://live.example.com/other/", active: true },
+    ]);
+    const bg = loadBackground(chrome);
+    await sniff(chrome._listeners, {});
+
+    assert.deepEqual(sniffedNames(bg, 7), ["llhls.m3u8"]);
+    assert.equal(bg._videoFinds.get(5), undefined);
+  });
+
+  test("an ambiguous match with no active tab is dropped rather than guessed", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.query = (query, cb) => cb([
+      { id: 5, url: "https://live.example.com/one/", active: false },
+      { id: 7, url: "https://live.example.com/two/", active: false },
+    ]);
+    const bg = loadBackground(chrome);
+    await sniff(chrome._listeners, {});
+
+    assert.equal(bg._videoFinds.get(5), undefined);
+    assert.equal(bg._videoFinds.get(7), undefined);
+  });
+
+  test("a tab-less response with no initiator keeps the old discard", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.query = (query, cb) => cb([
+      { id: 5, url: "https://live.example.com/room/", active: true },
+    ]);
+    const bg = loadBackground(chrome);
+    await sniff(chrome._listeners, { initiator: undefined });
+
+    assert.equal(bg._videoFinds.get(5), undefined);
+  });
+
+  test("only manifests are attributed: a tab-less media response is still dropped", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.query = (query, cb) => cb([
+      { id: 5, url: "https://live.example.com/room/", active: true },
+    ]);
+    const bg = loadBackground(chrome);
+    await sniff(chrome._listeners, {
+      url: "https://cdn.example.net/live/room/video.mp4",
+      responseHeaders: [
+        { name: "content-type", value: "video/mp4" },
+        { name: "content-length", value: "9000000" },
+      ],
+    });
+
+    assert.equal(bg._videoFinds.get(5), undefined);
+  });
+
+  test("a tab id Chrome did provide is used as before, without a tab lookup", async () => {
+    const chrome = makeChrome();
+    let queries = 0;
+    chrome.tabs.query = (query, cb) => {
+      if (query && Object.keys(query).length === 0) queries += 1;
+      cb([]);
+    };
+    const bg = loadBackground(chrome);
+    await sniff(chrome._listeners, { tabId: 42, frameId: 0 });
+
+    assert.deepEqual(sniffedNames(bg, 42), ["llhls.m3u8"]);
+    assert.equal(queries, 0, "the fast path never enumerates every tab");
+  });
+});
+
+
+describe("playlist body size floor", () => {
+  const tinyHeaders = [
+    { name: "content-type", value: "application/vnd.apple.mpegurl" },
+    { name: "content-length", value: "14" },
+  ];
+
+  test("a manifest whose declared body cannot hold #EXTM3U is ignored", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const url = "https://hls.example.net/status.m3u8";
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 9,
+      frameId: 0,
+      url,
+      statusCode: 200,
+      timeStamp: 3000,
+      responseHeaders: tinyHeaders,
+    });
+
+    assert.equal(bg._videoFinds.get(9), undefined);
+    assert.equal(
+      bg.classifyStream(url, "application/vnd.apple.mpegurl", {
+        url, statusCode: 200, responseHeaders: tinyHeaders,
+      }),
+      null,
+    );
+  });
+
+  test("the same MIME type with a real playlist body is still a manifest", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const url = "https://hls.example.net/live/master.m3u8";
+    assert.equal(
+      bg.classifyStream(url, "application/vnd.apple.mpegurl", {
+        url,
+        statusCode: 200,
+        responseHeaders: [
+          { name: "content-type", value: "application/vnd.apple.mpegurl" },
+          { name: "content-length", value: "1505" },
+        ],
+      }),
+      "manifest",
+    );
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId: 10,
+      frameId: 0,
+      url,
+      statusCode: 200,
+      timeStamp: 3100,
+      responseHeaders: [
+        { name: "content-type", value: "application/vnd.apple.mpegurl" },
+        { name: "content-length", value: "1505" },
+      ],
+    });
+    assert.ok(bg._videoFinds.get(10), "the real playlist is still recorded");
+  });
+
+  test("a manifest response with no content-length stays a manifest", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    assert.equal(
+      bg.classifyStream("https://cdn.example.com/live/index.m3u8", "application/vnd.apple.mpegurl", {
+        url: "https://cdn.example.com/live/index.m3u8",
+        statusCode: 200,
+        responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+      }),
+      "manifest",
+    );
+  });
+
+  test("an extensionless or DASH manifest obeys the same floor", () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const mpd = "https://cdn.example.com/live/manifest.mpd";
+    assert.equal(
+      bg.classifyStream(mpd, "application/dash+xml", {
+        url: mpd, statusCode: 200,
+        responseHeaders: [
+          { name: "content-type", value: "application/dash+xml" },
+          { name: "content-length", value: "0" },
+        ],
+      }),
+      null,
+    );
+  });
+});
