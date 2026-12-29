@@ -1557,17 +1557,9 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
     return false;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  // A capture at the character cap is a prefix: its last line may have been
-  // cut in the middle of a URI, which would otherwise become a child key.
-  let source = text;
-  if (text.length >= MAX_CAPTURED_HLS_TEXT_CHARS) {
-    const lastBreak = text.lastIndexOf("\n");
-    if (lastBreak < 0) return false;
-    source = text.slice(0, lastBreak + 1);
-  }
   const childKeys = [];
   let childKeyBytes = 0;
-  for (const key of hlsChildPlaylistKeys(source, parsed.href)) {
+  for (const key of hlsChildPlaylistKeys(text, parsed.href)) {
     if (childKeys.length >= MAX_HLS_INSPECT_CHILDREN) break;
     const bytes = utf8Bytes(key);
     if (childKeyBytes + bytes > MAX_CAPTURED_HLS_CHILD_KEY_BYTES) break;
@@ -1575,9 +1567,9 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
     childKeyBytes += bytes;
   }
   const inspection = normalizeHlsInspection({
-    is_master: source.includes("#EXT-X-STREAM-INF:"),
+    is_master: text.includes("#EXT-X-STREAM-INF:"),
     child_keys: childKeys,
-    max_variant_height: hlsMaxVariantHeight(source),
+    max_variant_height: hlsMaxVariantHeight(text),
   });
   if (!inspection) return false;
   if (!(finds.capturedHlsInspections instanceof Map)) {

@@ -495,29 +495,30 @@ describe("manifest handoff hints", () => {
     assert.equal(bg._capturedHlsInspection(tabId, dashUrl, 2), null, "only HLS candidates carry HLS text");
   });
 
-  test("a truncated playlist capture drops its cut trailing line", async () => {
+  test("a complete playlist at the capture cap keeps its trailing variant", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const tabId = 932;
-    const url = "https://cdn.example.com/hls/trunc.m3u8";
-    const head = [
+    const url = "https://cdn.example.com/hls/full.m3u8";
+    const variant = "https://cdn.example.com/hls/variant.m3u8";
+    const base = [
       "#EXTM3U",
       "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080",
-      "https://cdn.example.com/hls/full.m3u8",
-      "#EXT-X-STREAM-INF:BANDWIDTH=800000",
-      "https://cdn.example.com/hls/part",
+      variant,
     ].join("\n");
-    const truncated = head.padEnd(16 * 1024, "x");
+    const fillerLength = 16 * 1024 - base.length - 2;
+    const text = base.replace(
+      "#EXTM3U\n",
+      "#EXTM3U\n#" + "x".repeat(fillerLength) + "\n",
+    );
+    assert.equal(text.length, 16 * 1024);
     await chrome._listeners["runtime.onMessage"](
-      { type: "grab-manifest-body-detected", url, kind: "hls", playlist: truncated },
+      { type: "grab-manifest-body-detected", url, kind: "hls", playlist: text },
       { tab: { id: tabId }, frameId: 2 },
     );
     const captured = bg._capturedHlsInspection(tabId, url, 2);
-    assert.deepEqual(
-      captured.child_keys,
-      ["https://cdn.example.com/hls/full.m3u8"],
-      "the URI cut at the 16 KB boundary is not kept as a child playlist",
-    );
+    assert.deepEqual(captured.child_keys, [variant]);
+    assert.equal(captured.max_variant_height, 1080);
   });
 
   test("captured child keys stay inside their byte budget", async () => {

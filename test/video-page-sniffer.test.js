@@ -658,28 +658,35 @@ describe("page response observation", () => {
     snifferChannel.onControl("disable");
   });
 
-  test("caps the captured playlist prefix and keeps only #EXTM3U bodies", async () => {
-    const oversized = "#EXTM3U\n" + "x".repeat(40 * 1024);
-    const page = createPage(async () =>
-      new Response(oversized, {
-        status: 200,
-        headers: { "content-type": "application/vnd.apple.mpegurl" },
-      }));
-    const candidates = [];
-    page.addEventListener("message", (event) => {
-      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
-    });
-    installPageSniffer(page);
-    page.postMessage({ channel: CHANNEL, type: "ready" });
-    await page.fetch("https://cdn.example.com/hls/live.m3u8");
-    await flushTasks();
+  test("omits playlist text when the body exceeds the prefix cap", async () => {
+    for (const body of [
+      "#EXTM3U\n" + "x".repeat(40 * 1024),
+      // Over 16 KiB in bytes (18,000) while still under 16 KiB characters.
+      "#EXTM3U\n" + "€".repeat(6000),
+    ]) {
+      const page = createPage(async () =>
+        new Response(body, {
+          status: 200,
+          headers: { "content-type": "application/vnd.apple.mpegurl" },
+        }));
+      const candidates = [];
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+      });
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      await page.fetch("https://cdn.example.com/hls/live.m3u8");
+      await flushTasks();
 
-    assert.equal(candidates.length, 1);
-    assert.ok(candidates[0].playlist.startsWith("#EXTM3U"));
-    assert.ok(
-      candidates[0].playlist.length <= 16 * 1024,
-      "the captured text stays inside the shared playlist budget",
-    );
+      assert.equal(candidates.length, 1);
+      assert.equal(candidates[0].kind, "hls");
+      assert.equal(
+        candidates[0].playlist,
+        undefined,
+        "a body cut at the byte cap is not captured as playlist text",
+      );
+      snifferChannel.onControl("disable");
+    }
   });
 
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {

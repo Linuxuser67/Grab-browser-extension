@@ -751,17 +751,21 @@
       return null;
     }
 
-    function inspectText(url, value) {
+    function inspectText(url, value, complete = false) {
       const kind = findManifestKindInText(value);
-      if (kind) postCandidate(url, kind, true, null, kind === "hls" ? value : null);
+      if (kind) {
+        postCandidate(url, kind, true, null, kind === "hls" && complete ? value : null);
+      }
     }
 
     // HTML/JavaScript responses are accepted only when the signature is the
     // document prefix. Searching their body would mistake literals/comments
     // that mention a manifest for an actual manifest response.
-    function inspectManifestPrefix(url, value) {
+    function inspectManifestPrefix(url, value, complete = false) {
       const kind = detectManifestKind(value);
-      if (kind) postCandidate(url, kind, true, null, kind === "hls" ? value : null);
+      if (kind) {
+        postCandidate(url, kind, true, null, kind === "hls" && complete ? value : null);
+      }
     }
 
     function manifestKindFromHint(value) {
@@ -1072,28 +1076,49 @@
       return false;
     }
 
+    /// Read at most `limit` bytes of a response body and report whether the
+    /// reader reached `done` inside the cap (never timed out or cut short).
     async function readPrefix(response, limit = MAX_PREFIX_BYTES, singleChunk = false) {
       let reader;
       let timeout;
+      let complete = false;
       try {
         const clone = response.clone();
-        if (!clone.body || typeof clone.body.getReader !== "function") return "";
+        if (!clone.body || typeof clone.body.getReader !== "function") {
+          return { text: "", complete: false };
+        }
         reader = clone.body.getReader();
         activeReaders.add(reader);
         let prefix = new nativeUint8Array(nativeMathMin(limit, MAX_PREFIX_BYTES));
         let length = 0;
+        let timedOut = false;
         timeout = nativeSetTimeout(() => {
+          timedOut = true;
           if (reader) {
             const cancelled = reader.cancel();
             if (cancelled && typeof cancelled.catch === "function") cancelled.catch(() => {});
           }
         }, RESPONSE_READ_TIMEOUT_MS);
 
-        while (length < limit) {
+        while (true) {
           const result = await reader.read();
-          if (!result || result.done) break;
-          if (!result.value) break;
-          const requiredCapacity = length + result.value.byteLength;
+          if (!result) break;
+          if (result.done) {
+            complete = !timedOut;
+            break;
+          }
+          const chunk = result.value;
+          if (!chunk || chunk.byteLength === 0) break;
+          const remaining = limit - length;
+          if (remaining <= 0 || chunk.byteLength > remaining) {
+            const count = nativeMathMax(0, remaining);
+            if (count > 0) {
+              prefix.set(chunk.subarray(0, count), length);
+              length += count;
+            }
+            break;
+          }
+          const requiredCapacity = length + chunk.byteLength;
           if (requiredCapacity > prefix.byteLength) {
             const capacity = nativeMathMin(
               limit,
@@ -1103,19 +1128,21 @@
             grownPrefix.set(prefix.subarray(0, length));
             prefix = grownPrefix;
           }
-          const count = nativeMathMin(result.value.byteLength, limit - length);
-          prefix.set(result.value.subarray(0, count), length);
-          length += count;
-          if (count === 0 || singleChunk) break;
+          prefix.set(chunk, length);
+          length += chunk.byteLength;
+          if (singleChunk) break;
         }
 
-        return nativeReflectApply(
-          nativeTextDecode,
-          new nativeTextDecoder("utf-8"),
-          [prefix.subarray(0, length)],
-        );
+        return {
+          complete,
+          text: nativeReflectApply(
+            nativeTextDecode,
+            new nativeTextDecoder("utf-8"),
+            [prefix.subarray(0, length)],
+          ),
+        };
       } catch {
-        return "";
+        return { text: "", complete: false };
       } finally {
         if (timeout) nativeClearTimeout(timeout);
         if (reader) {
@@ -1255,7 +1282,7 @@
               if (activeTextBodyReads >= MAX_CONCURRENT_TEXT_BODY_READS) return;
               activeTextBodyReads += 1;
               readPrefix(response, MAX_PREFIX_BYTES, true)
-                .then((text) => inspectManifestPrefix(url, text))
+                .then(({ text, complete }) => inspectManifestPrefix(url, text, complete))
                 .catch(() => {})
                 .finally(() => {
                   activeTextBodyReads = Math.max(0, activeTextBodyReads - 1);
@@ -1266,7 +1293,7 @@
             if (isBinaryResponse) {
               if (!reserveBinaryRead()) return;
               readPrefix(response, MAX_PREFIX_BYTES)
-                .then((text) => inspectText(url, text))
+                .then(({ text, complete }) => inspectText(url, text, complete))
                 .catch(() => {})
                 .finally(releaseBinaryRead);
               return;
@@ -1274,7 +1301,7 @@
             if (activeManifestBodyReads >= MAX_CONCURRENT_BODY_READS) return;
             activeManifestBodyReads += 1;
             readPrefix(response, MAX_PREFIX_BYTES)
-              .then((text) => inspectText(url, text))
+              .then(({ text, complete }) => inspectText(url, text, complete))
               .catch(() => {})
               .finally(() => {
                 activeManifestBodyReads -= 1;
@@ -1396,6 +1423,7 @@
                 if (isBinaryResponse && !reserveBinaryRead()) return;
                 try {
                   let responseText;
+                  let complete = false;
                   if (responseType === "arraybuffer") {
                     const response = this.response;
                     const byteLength = response && response.byteLength;
@@ -1404,6 +1432,7 @@
                       byteLength < 0 ||
                       byteLength > MAX_XHR_INSPECTION_BYTES
                     ) return;
+                    complete = byteLength <= MAX_PREFIX_BYTES;
                     const prefixBytes = new nativeUint8Array(
                       response,
                       0,
@@ -1416,12 +1445,16 @@
                       [prefixBytes],
                     );
                   } else {
-                    responseText = this.responseText;
-                    if (typeof responseText !== "string") return;
-                    responseText = responseText.slice(0, MAX_PREFIX_BYTES);
+                    const fullText = this.responseText;
+                    if (typeof fullText !== "string") return;
+                    complete = fullText.length <= MAX_PREFIX_BYTES;
+                    responseText = fullText.slice(0, MAX_PREFIX_BYTES);
                   }
-                  if (isTextManifestResponse) inspectManifestPrefix(url, responseText);
-                  else inspectText(url, responseText);
+                  if (isTextManifestResponse) {
+                    inspectManifestPrefix(url, responseText, complete);
+                  } else {
+                    inspectText(url, responseText, complete);
+                  }
                 } finally {
                   if (isBinaryResponse) releaseBinaryRead();
                 }
