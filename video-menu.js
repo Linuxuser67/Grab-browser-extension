@@ -1407,6 +1407,24 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
     firstSeen.set(key, validLifecycleTime(observedAt));
   }
 
+  // A frame retired by a pause/end (an ad video, or a player reset) must not
+  // keep hiding a stream that starts afterwards. A manifest sniffed beyond
+  // the retired sequence is fresh evidence: resume the frame so the menu can
+  // show the new stream even without a DOM video report.
+  if (f.retiredFrames instanceof Map && f.retiredFrames.has(sourceFrame)) {
+    const retired = f.retiredFrames.get(sourceFrame);
+    // Only a retired direct-media source (an ended preroll/ad MP4) yields to
+    // fresh manifest evidence. A retired blob player keeps the existing
+    // contract: it resumes when the player reports again, not on a sniff.
+    if (
+      retired &&
+      typeof retired.source === "string" &&
+      /^https?:\/\//i.test(retired.source) &&
+      hasManifestSniffedAfter(f, sourceFrame, retired.retiredAtSeq) &&
+      resumeRetiredFrame(f, sourceFrame, [])
+    ) changed = true;
+  }
+
   const limit = isManifestKind(kind)
     ? MAX_MANIFESTS_PER_FRAME
     : MAX_MEDIA_SNIFFS_PER_FRAME;
