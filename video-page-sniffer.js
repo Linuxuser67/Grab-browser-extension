@@ -619,15 +619,10 @@
       const mime = typeof mimeType === "string"
         ? mimeType.toLowerCase().split(";")[0].trim()
         : "";
-      if ([
-        "application/vnd.apple.mpegurl",
-        "application/x-mpegurl",
-        "application/mpegurl",
-        "audio/x-mpegurl",
-        "audio/mpegurl",
-      ].includes(mime)) return "hls";
-      if (mime === "application/dash+xml" || mime === "video/vnd.mpeg.dash.mpd") {
-        return "dash";
+      if (STREAMING_MANIFEST_CONTENT_TYPES.has(mime)) {
+        return mime === "application/dash+xml" || mime === "video/vnd.mpeg.dash.mpd"
+          ? "dash"
+          : "hls";
       }
       try {
         const pathname = new nativeUrl(source, target.location && target.location.href).pathname;
