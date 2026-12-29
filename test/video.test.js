@@ -3388,7 +3388,7 @@ describe("detection wiring", () => {
       "initial menu exists",
     );
 
-    await L["tabs.onUpdated"](tabId, { status: "loading" });
+    await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
     chrome._calls.length = 0;
     await L["menus.onClicked"](
       { menuItemId: "grabVideo:0" },
@@ -3513,7 +3513,7 @@ describe("detection wiring", () => {
         responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
       });
       await tick();
-      await L["tabs.onUpdated"](tabId, { status: "loading" });
+      await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
       gated = false;
       releaseGate();
       await sniffing;
@@ -3561,7 +3561,7 @@ describe("detection wiring", () => {
         responseHeaders: [{ name: "content-type", value: "text/vtt" }],
       });
       await tick();
-      await L["tabs.onUpdated"](tabId, { status: "loading" });
+      await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
       gated = false;
       releaseGate();
       await sniffing;
@@ -10078,7 +10078,7 @@ describe("caption sniffing", () => {
           responseHeaders: [{ name: "content-type", value: "application/json" }],
         });
         await new Promise((r) => setTimeout(r, 30));
-        await L["tabs.onUpdated"](tabId, { status: "loading" });
+        await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
         gated = false;
         releaseGate();
         await sniffing;
@@ -10518,7 +10518,7 @@ describe("caption sniffing", () => {
       await sniff(chrome, tabId, tracksUrl, [header("content-type", "application/json")], 0, 1000);
       assert.equal(trackFetches, 0, "queued while no video is detected");
 
-      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
+      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
 
       await chrome._listeners["tabs.onActivated"]({ tabId });
       await new Promise((r) => setTimeout(r, 10));
@@ -10606,7 +10606,7 @@ describe("caption sniffing", () => {
       }
       assert.equal(fetchStarted, true, "the re-fetch is in flight");
 
-      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading" });
+      await chrome._listeners["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
       resolveFetch({
         ok: true,
         text: async () => JSON.stringify([{
@@ -11499,7 +11499,7 @@ describe("warned badge survives navigation", () => {
     await tick();
     chrome._calls.length = 0;
 
-    await L["tabs.onUpdated"](tabId, { status: "loading" });
+    await L["tabs.onUpdated"](tabId, { status: "loading", url: "https://example.com/next" });
     await tick();
 
     assert.ok(

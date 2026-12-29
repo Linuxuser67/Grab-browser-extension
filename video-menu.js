@@ -2516,7 +2516,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   // need another manifest permission; tabs.onUpdated needs none.)
   if (changeInfo && changeInfo.status === "loading") {
     videoSnifferNotifiedByTab.delete(tabId);
-    clearVideoUi(tabId);
+    // A reload of the same page carries no URL change. Sites often reload
+    // themselves right after the player starts, and the reloaded document can
+    // reuse cached playlists without firing new webRequest events; clearing
+    // here would lose the detected stream entirely. A navigation that changes
+    // the URL still discards the previous page's findings.
+    if (changeInfo.url !== undefined) clearVideoUi(tabId);
     // The new document (re)injects persisted detector scripts, possibly
     // default-active: re-sync so it receives the final wanted state.
     // Coalesced: tab-restores fire one loading event per tab.
