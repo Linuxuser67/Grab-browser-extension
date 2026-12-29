@@ -8,6 +8,8 @@
   // document_start install and can replace any global (hostile or just a
   // polyfill), so the originals are captured once here.
   const nativeReflectApply = Reflect.apply;
+  const nativeReflectConstruct = Reflect.construct;
+  const nativeProxy = Proxy;
   const nativeString = String;
   const nativeNumberIsFinite = Number.isFinite;
   const nativeMathMin = Math.min;
@@ -597,11 +599,20 @@
 
     function hookDashjs(dashjs) {
       if (!dashjs || (typeof dashjs !== "object" && typeof dashjs !== "function")) return;
-      wrapPlayerMethod(dashjs, "MediaPlayer", (original) => function (...args) {
-        const factory = nativeReflectApply(original, this, args);
-        hookDashFactory(factory);
-        return factory;
-      });
+      // A Proxy keeps MediaPlayer.events / MediaPlayer.errors and every other
+      // static property reachable while still hooking the factory call.
+      wrapPlayerMethod(dashjs, "MediaPlayer", (original) => new nativeProxy(original, {
+        apply(target, thisArg, args) {
+          const factory = nativeReflectApply(target, thisArg, args);
+          hookDashFactory(factory);
+          return factory;
+        },
+        construct(target, args, newTarget) {
+          const factory = nativeReflectConstruct(target, args, newTarget);
+          hookDashFactory(factory);
+          return factory;
+        },
+      }));
     }
 
     function shakaManifestKind(source, mimeType) {

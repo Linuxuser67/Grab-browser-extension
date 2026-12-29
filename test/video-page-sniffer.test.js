@@ -378,6 +378,28 @@ describe("opaque adaptive manifest discovery", () => {
     );
   });
 
+  test("hooking dash.js keeps MediaPlayer statics such as events and errors", async () => {
+    const page = createPage();
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const events = { STREAM_INITIALIZED: "streamInitialized" };
+    const errors = { MANIFEST_LOAD_ERROR: 1 };
+    const dashPlayer = { initialize() { return this; } };
+    function MediaPlayer() {
+      return { create() { return dashPlayer; } };
+    }
+    MediaPlayer.events = events;
+    MediaPlayer.errors = errors;
+    page.dashjs = { MediaPlayer };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+
+    assert.strictEqual(page.dashjs.MediaPlayer.events, events);
+    assert.strictEqual(page.dashjs.MediaPlayer.errors, errors);
+    assert.strictEqual(page.dashjs.MediaPlayer().create(), dashPlayer);
+    snifferChannel.onControl("disable");
+  });
+
   test("captures opaque manifest URLs from Shaka after MIME resolution", async () => {
     const page = createPage();
     const candidates = [];
