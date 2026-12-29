@@ -5923,6 +5923,32 @@ describe("detection wiring", () => {
     assert.equal(bg._videoFinds.has(7), false, "the opt-out clear is not undone");
   });
 
+  test("a same-URL reload keeps the tab's detected streams", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    await L["tabs.onActivated"]({ tabId: 6 });
+    await L["webRequest.onResponseStarted"]({
+      tabId: 6,
+      url: "https://cdn.example.com/s/stream.m3u8",
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await tick();
+    assert.ok(bg._videoFinds.has(6), "the manifest was recorded before the reload");
+
+    // A site-initiated reload of the same page fires status "loading" without
+    // a URL change. The reloaded document may reuse cached playlists without
+    // new webRequest events, so the detected stream must survive.
+    await L["tabs.onUpdated"](6, { status: "loading" });
+    await tick();
+    assert.ok(bg._videoFinds.has(6), "a same-URL reload keeps the finds");
+    assert.ok(
+      bg._videoFinds.get(6).sniffedByFrame.get(0)
+        .includes("https://cdn.example.com/s/stream.m3u8"),
+      "the sniffed manifest survives the reload",
+    );
+  });
+
   test("navigation clears the tab's finds", async () => {
     const chrome = makeChrome();
     loadBackground(chrome);
@@ -5943,7 +5969,7 @@ describe("detection wiring", () => {
     assert.ok(chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:0"));
 
     chrome._calls.length = 0;
-    await L["tabs.onUpdated"](5, { status: "loading" });
+    await L["tabs.onUpdated"](5, { status: "loading", url: "https://example.com/next" });
     await tick();
     assert.equal(
       chrome._calls.some(([n, id]) => n === "menus.create" && String(id).startsWith("grabVideo")),
