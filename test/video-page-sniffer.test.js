@@ -439,6 +439,43 @@ describe("opaque adaptive manifest discovery", () => {
     );
   });
 
+  test("Shaka MIME resolution recognizes video/mpegurl and video/x-mpegurl as HLS", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    class FakeShakaPlayer {
+      load(source, startTime, mimeType) {
+        this.mimeType = mimeType;
+        return Promise.resolve("loaded");
+      }
+      getMimeType() {
+        return this.mimeType;
+      }
+    }
+    page.shaka = { Player: FakeShakaPlayer };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+
+    for (const [index, mime] of ["video/mpegurl", "video/x-mpegurl"].entries()) {
+      const player = new page.shaka.Player();
+      await player.load(`https://cdn.example.com/api/opaque-${index}`, null, mime);
+      await flushTasks();
+    }
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/api/opaque-0", kind: "hls" },
+        { url: "https://cdn.example.com/api/opaque-1", kind: "hls" },
+      ],
+    );
+  });
+
   test("identifies DASH XML after declarations and leading comments", () => {
     assert.equal(
       detectManifestKind('<?xml version="1.0"?>\n<!-- generated -->\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'),
