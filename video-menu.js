@@ -1532,8 +1532,9 @@ const MAX_CAPTURED_HLS_TEXT_CHARS = 16 * 1024;
 /// relative references resolve against a long master path, so a 16 KB prefix
 /// could otherwise retain ~256 × 2 KB of URLs.
 const MAX_CAPTURED_HLS_CHILD_KEY_BYTES = 16 * 1024;
-/// A capture belongs to the playback session that produced it; an SPA view
-/// reusing the same path with rotating tokens must not reuse a stale one.
+/// A capture expires for a different URL mapping to the same identity (for
+/// example an SPA view with a rotated token), while the exact captured URL
+/// keeps its text: one-time links cannot be re-fetched to replace it.
 const CAPTURED_HLS_TTL_MS = 60_000;
 const CAPTURED_PLAYLIST_SIGNATURE = /^\uFEFF?\s*#EXTM3U/;
 
@@ -1578,7 +1579,7 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
   const store = finds.capturedHlsInspections;
   const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
   store.delete(key);
-  store.set(key, { inspection, savedAt: Date.now() });
+  store.set(key, { inspection, savedAt: Date.now(), url: parsed.href });
   while (store.size > MAX_CAPTURED_HLS_INSPECTIONS) {
     store.delete(store.keys().next().value);
   }
@@ -1593,9 +1594,16 @@ function capturedHlsInspection(finds, url, frameId) {
   const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
   const entry = finds.capturedHlsInspections.get(key);
   if (!entry) return null;
+  let requested = url;
+  try {
+    requested = new URL(url).href;
+  } catch {
+    // Keep the caller's string for comparison.
+  }
   if (
-    !Number.isFinite(entry.savedAt) ||
-    Date.now() - entry.savedAt > CAPTURED_HLS_TTL_MS
+    entry.url !== requested &&
+    (!Number.isFinite(entry.savedAt) ||
+      Date.now() - entry.savedAt > CAPTURED_HLS_TTL_MS)
   ) {
     finds.capturedHlsInspections.delete(key);
     return null;
