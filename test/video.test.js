@@ -6367,6 +6367,38 @@ describe("videoName", () => {
     assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, "Great Talk", null), "lecture-2024.mp4");
   });
 
+  test("numeric and machine URL segments never become the menu label", () => {
+    const title = "Marriage Advice";
+    // Signed CDN tokens, UUIDs, short numeric folders and years all pass through
+    // the same universal "does this look like a human label" gate.
+    assert.equal(
+      bg.videoName(
+        "https://cdn.example.com/YzCC2i9PklVSRBw8snzL0g==,1798/aaa055ee-957b-4b60-adc0-4cdd44e661be/8/hls.m3u8",
+        0, title, "hls",
+      ),
+      title,
+    );
+    assert.equal(bg.videoName("https://cdn.example.com/videos/2024/12345/stream.m3u8", 0, title, "hls"), title);
+    assert.equal(bg.videoName("https://cdn.example.com/6/hls.m3u8", 0, title, "hls"), title);
+    assert.equal(bg.videoName("https://cdn.example.com/video-1j0mls82/stream.m3u8", 0, title, "hls"), title);
+  });
+
+  test("rendition-style and mixed-id file names fall through to the page title", () => {
+    const title = "My Show";
+    assert.equal(bg.videoName("https://cdn.example.com/8/hls-1080p-b52e2.m3u8", 0, title, "hls"), title);
+    assert.equal(bg.videoName("https://cdn.example.com/hls/chunklist_w12345.m3u8", 0, title, "hls"), title);
+    assert.equal(bg.videoName("https://cdn.example.com/hls/index-720p.m3u8", 0, title, "hls"), title);
+  });
+
+  test("human-readable names still win over the page title", () => {
+    assert.equal(bg.videoName("https://cdn.example.com/hls/my-show-ep1/master.m3u8", 0, "Page", "hls"), "my-show-ep1");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "Page", "hls"), "my-talk.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, "Page", null), "lecture-2024.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/v/Episode-10.mp4", 0, "Page", null), "Episode-10.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/videos/Big%20Buck/720p/index.m3u8", 0, "", "hls"), "Big Buck");
+    assert.equal(bg.videoName("https://cdn.example.com/Cat/index.m3u8", 0, "Page Title", "hls"), "Cat");
+  });
+
   test("Video N is the last resort", () => {
     assert.equal(bg.videoName("https://cdn.example.com/", 2, "", null), "Video 3");
     assert.equal(bg.videoName("not a url", 0, "", null), "Video 1");
