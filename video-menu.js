@@ -320,8 +320,7 @@ function descriptiveFolderOf(url) {
 
 /// Name a stream from its own player/URL evidence. The shared page title is
 /// deliberately ignored: several streams on one page would all share it.
-/// `pageTitle` stays in the signature for existing callers.
-function videoName(url, index, pageTitle, kind, playerTitle = "") {
+function videoName(url, index, kind, playerTitle = "") {
   const file = fileNameOf(url);
   const ownTitle = String(playerTitle || "").replace(/\s+/g, " ").trim();
   const informativeFile = file && !isUninformativeName(file);
@@ -1532,8 +1531,9 @@ const MAX_CAPTURED_HLS_TEXT_CHARS = 16 * 1024;
 /// relative references resolve against a long master path, so a 16 KB prefix
 /// could otherwise retain ~256 × 2 KB of URLs.
 const MAX_CAPTURED_HLS_CHILD_KEY_BYTES = 16 * 1024;
-/// A capture belongs to the playback session that produced it; an SPA view
-/// reusing the same path with rotating tokens must not reuse a stale one.
+/// A capture expires for a different URL mapping to the same identity (for
+/// example an SPA view with a rotated token), while the exact captured URL
+/// keeps its text: one-time links cannot be re-fetched to replace it.
 const CAPTURED_HLS_TTL_MS = 60_000;
 const CAPTURED_PLAYLIST_SIGNATURE = /^\uFEFF?\s*#EXTM3U/;
 
@@ -1557,17 +1557,9 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
     return false;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  // A capture at the character cap is a prefix: its last line may have been
-  // cut in the middle of a URI, which would otherwise become a child key.
-  let source = text;
-  if (text.length >= MAX_CAPTURED_HLS_TEXT_CHARS) {
-    const lastBreak = text.lastIndexOf("\n");
-    if (lastBreak < 0) return false;
-    source = text.slice(0, lastBreak + 1);
-  }
   const childKeys = [];
   let childKeyBytes = 0;
-  for (const key of hlsChildPlaylistKeys(source, parsed.href)) {
+  for (const key of hlsChildPlaylistKeys(text, parsed.href)) {
     if (childKeys.length >= MAX_HLS_INSPECT_CHILDREN) break;
     const bytes = utf8Bytes(key);
     if (childKeyBytes + bytes > MAX_CAPTURED_HLS_CHILD_KEY_BYTES) break;
@@ -1575,9 +1567,9 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
     childKeyBytes += bytes;
   }
   const inspection = normalizeHlsInspection({
-    is_master: source.includes("#EXT-X-STREAM-INF:"),
+    is_master: text.includes("#EXT-X-STREAM-INF:"),
     child_keys: childKeys,
-    max_variant_height: hlsMaxVariantHeight(source),
+    max_variant_height: hlsMaxVariantHeight(text),
   });
   if (!inspection) return false;
   if (!(finds.capturedHlsInspections instanceof Map)) {
@@ -1586,7 +1578,7 @@ function noteCapturedHlsInspection(finds, frameId, url, text) {
   const store = finds.capturedHlsInspections;
   const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
   store.delete(key);
-  store.set(key, { inspection, savedAt: Date.now() });
+  store.set(key, { inspection, savedAt: Date.now(), url: parsed.href });
   while (store.size > MAX_CAPTURED_HLS_INSPECTIONS) {
     store.delete(store.keys().next().value);
   }
@@ -1601,9 +1593,16 @@ function capturedHlsInspection(finds, url, frameId) {
   const key = frameId + "\n" + videoUrlIdentityKey(url, finds, frameId);
   const entry = finds.capturedHlsInspections.get(key);
   if (!entry) return null;
+  let requested = url;
+  try {
+    requested = new URL(url).href;
+  } catch {
+    // Keep the caller's string for comparison.
+  }
   if (
-    !Number.isFinite(entry.savedAt) ||
-    Date.now() - entry.savedAt > CAPTURED_HLS_TTL_MS
+    entry.url !== requested &&
+    (!Number.isFinite(entry.savedAt) ||
+      Date.now() - entry.savedAt > CAPTURED_HLS_TTL_MS)
   ) {
     finds.capturedHlsInspections.delete(key);
     return null;
@@ -1718,7 +1717,7 @@ async function doRefreshVideoMenu(tabId) {
   }
   const names = uniqueLabels(
     entries.map((e, i) =>
-      videoName(e.url, i, finds && finds.title, e.kind, videoTitleForUrl(finds, e.url)),
+      videoName(e.url, i, e.kind, videoTitleForUrl(finds, e.url)),
     ),
   );
   // Menu item IDs and labels depend on the visible shape, not URL query
@@ -1811,12 +1810,6 @@ async function doRefreshVideoMenu(tabId) {
   // Persist for worker restarts: videoUi.menuUrls is in-memory and MV3
   // suspends the worker; a click after a restart must still resolve.
   persistMenuSnapshot(videoUi.menuTabId, videoUi.menuUrls, videoUi.menuFrames);
-  if (entries.length === 0) {
-    lastMenuSignatureTabId = tabId;
-    lastMenuSignature = signature;
-    clearUnwarnedVideoMenuBadge(tabId);
-    return;
-  }
   // A warned tab keeps its "!" badge: the count must not overwrite it.
   const badged = isTabWarned(tabId)
     ? null
@@ -2527,18 +2520,16 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   warnedTabs.delete(tabId);
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   // New document loading in the tab: the page's videos are gone; the content
   // script reports fresh ones once it runs. (webNavigation.onCommitted would
   // need another manifest permission; tabs.onUpdated needs none.)
   if (changeInfo && changeInfo.status === "loading") {
     videoSnifferNotifiedByTab.delete(tabId);
-    // A reload of the same page carries no URL change. Sites often reload
-    // themselves right after the player starts, and the reloaded document can
-    // reuse cached playlists without firing new webRequest events; clearing
-    // here would lose the detected stream entirely. A navigation that changes
-    // the URL still discards the previous page's findings.
-    if (changeInfo.url !== undefined) clearVideoUi(tabId);
+    // A reload of the same page carries no URL change and keeps findings.
+    // Chrome also omits the URL for pages the extension cannot access
+    // (chrome://, file:): an unknown URL is not a same-page reload, so clear.
+    if (changeInfo.url !== undefined || !tab?.url) clearVideoUi(tabId);
     // The new document (re)injects persisted detector scripts, possibly
     // default-active: re-sync so it receives the final wanted state.
     // Coalesced: tab-restores fire one loading event per tab.

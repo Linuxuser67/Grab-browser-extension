@@ -164,8 +164,8 @@ function normalizeClosedShadowVideoReport(rawVideos) {
     ) continue;
 
     const identity = src || blobUrl;
-    if (identity && seen.has(identity)) continue;
-    if (identity) seen.add(identity);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
 
     const item = { src, blob: !src && blobUrl !== null };
     if (blobUrl) item.blobUrl = blobUrl;
@@ -200,7 +200,7 @@ function mergeClosedShadowVideoSnapshot(openVideos, closedVideos) {
       ? video.src
       : (video.blob === true && typeof video.blobUrl === "string" ? video.blobUrl : null);
     if (!identity || seen.has(identity)) continue;
-    if (identity) seen.add(identity);
+    seen.add(identity);
     merged.push(video);
     if (merged.length >= MAX_CLOSED_SHADOW_VIDEO_ITEMS) break;
   }
@@ -216,10 +216,9 @@ function emptyVideoSnapshotRetirement(previousSources, currentVideos, lifecycle)
     currentVideos.length > 0
   ) return null;
   const soleSource = previousSources.length === 1 ? previousSources[0] : null;
-  const lifecycleSource = soleSource;
   return {
     lifecycle: "reset",
-    source: lifecycleSource,
+    source: soleSource,
   };
 }
 

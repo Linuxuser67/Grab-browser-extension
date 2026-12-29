@@ -378,6 +378,28 @@ describe("opaque adaptive manifest discovery", () => {
     );
   });
 
+  test("hooking dash.js keeps MediaPlayer statics such as events and errors", async () => {
+    const page = createPage();
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    const events = { STREAM_INITIALIZED: "streamInitialized" };
+    const errors = { MANIFEST_LOAD_ERROR: 1 };
+    const dashPlayer = { initialize() { return this; } };
+    function MediaPlayer() {
+      return { create() { return dashPlayer; } };
+    }
+    MediaPlayer.events = events;
+    MediaPlayer.errors = errors;
+    page.dashjs = { MediaPlayer };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+
+    assert.strictEqual(page.dashjs.MediaPlayer.events, events);
+    assert.strictEqual(page.dashjs.MediaPlayer.errors, errors);
+    assert.strictEqual(page.dashjs.MediaPlayer().create(), dashPlayer);
+    snifferChannel.onControl("disable");
+  });
+
   test("captures opaque manifest URLs from Shaka after MIME resolution", async () => {
     const page = createPage();
     const candidates = [];
@@ -414,6 +436,43 @@ describe("opaque adaptive manifest discovery", () => {
         source: discoverySource,
       })),
       [{ url: source, kind: "hls", source: "player-api" }],
+    );
+  });
+
+  test("Shaka MIME resolution recognizes video/mpegurl and video/x-mpegurl as HLS", async () => {
+    const page = createPage();
+    const candidates = [];
+    page.addEventListener("message", (event) => {
+      if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+    });
+
+    installPageSniffer(page);
+    page.postMessage({ channel: CHANNEL, type: "ready" });
+
+    class FakeShakaPlayer {
+      load(source, startTime, mimeType) {
+        this.mimeType = mimeType;
+        return Promise.resolve("loaded");
+      }
+      getMimeType() {
+        return this.mimeType;
+      }
+    }
+    page.shaka = { Player: FakeShakaPlayer };
+    page.document.dispatchEvent("load", { target: { tagName: "SCRIPT" } });
+
+    for (const [index, mime] of ["video/mpegurl", "video/x-mpegurl"].entries()) {
+      const player = new page.shaka.Player();
+      await player.load(`https://cdn.example.com/api/opaque-${index}`, null, mime);
+      await flushTasks();
+    }
+
+    assert.deepEqual(
+      candidates.map(({ url, kind }) => ({ url, kind })),
+      [
+        { url: "https://cdn.example.com/api/opaque-0", kind: "hls" },
+        { url: "https://cdn.example.com/api/opaque-1", kind: "hls" },
+      ],
     );
   });
 
@@ -636,28 +695,59 @@ describe("page response observation", () => {
     snifferChannel.onControl("disable");
   });
 
-  test("caps the captured playlist prefix and keeps only #EXTM3U bodies", async () => {
-    const oversized = "#EXTM3U\n" + "x".repeat(40 * 1024);
+  test("omits playlist text when the body exceeds the prefix cap", async () => {
+    for (const body of [
+      "#EXTM3U\n" + "x".repeat(40 * 1024),
+      // Over 16 KiB in bytes (18,000) while still under 16 KiB characters.
+      "#EXTM3U\n" + "€".repeat(6000),
+    ]) {
+      const page = createPage(async () =>
+        new Response(body, {
+          status: 200,
+          headers: { "content-type": "application/vnd.apple.mpegurl" },
+        }));
+      const candidates = [];
+      page.addEventListener("message", (event) => {
+        if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
+      });
+      installPageSniffer(page);
+      page.postMessage({ channel: CHANNEL, type: "ready" });
+      await page.fetch("https://cdn.example.com/hls/live.m3u8");
+      await flushTasks();
+
+      assert.equal(candidates.length, 1);
+      assert.equal(candidates[0].kind, "hls");
+      assert.equal(
+        candidates[0].playlist,
+        undefined,
+        "a body cut at the byte cap is not captured as playlist text",
+      );
+      snifferChannel.onControl("disable");
+    }
+  });
+
+  test("does not treat a dashboardUrl key as a DASH manifest hint", async () => {
+    const responseBody = JSON.stringify({
+      playback: {
+        dashboardUrl: "https://cdn.example.com/account",
+      },
+    });
     const page = createPage(async () =>
-      new Response(oversized, {
+      new Response(responseBody, {
         status: 200,
-        headers: { "content-type": "application/vnd.apple.mpegurl" },
+        headers: { "content-type": "application/json" },
       }));
     const candidates = [];
     page.addEventListener("message", (event) => {
       if (event.source === page && event.data?.type === "candidate") candidates.push(event.data);
     });
+
     installPageSniffer(page);
     page.postMessage({ channel: CHANNEL, type: "ready" });
-    await page.fetch("https://cdn.example.com/hls/live.m3u8");
+    await page.fetch("https://player.example/api/config", { method: "POST", body: "{}" });
     await flushTasks();
 
-    assert.equal(candidates.length, 1);
-    assert.ok(candidates[0].playlist.startsWith("#EXTM3U"));
-    assert.ok(
-      candidates[0].playlist.length <= 16 * 1024,
-      "the captured text stays inside the shared playlist budget",
-    );
+    assert.deepEqual(candidates, [], "dashboardUrl is not a DASH hint");
   });
 
   test("sniffs fetch prefixes without consuming or replacing the original response", async () => {
