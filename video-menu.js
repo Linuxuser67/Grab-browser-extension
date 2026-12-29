@@ -313,8 +313,12 @@ function nameTokens(value) {
 function isHumanLabelToken(token) {
   if (!token || token.length > 32) return false;
   if (!/\p{L}/u.test(token)) return false;
-  if (/\p{N}/u.test(token)) return false;
   if (MEDIA_NAME_TOKEN.test(token)) return false;
+  if (/\p{N}/u.test(token)) {
+    // A word followed by a short counter ("ep1", "clip2", "episode10") reads
+    // like a human name; interleaved digits ("b52e2", "1j0mls82") are ids.
+    return /^\p{L}{2,}\p{N}{1,4}$/u.test(token);
+  }
   if (/^[A-Za-z]+$/.test(token) && token.length >= 4 && !/[aeiouy]/i.test(token)) return false;
   return true;
 }
@@ -355,11 +359,11 @@ function descriptiveFolderOf(url) {
   return "";
 }
 
-/// Prefer a title attached to the player, then a descriptive source name.
-/// The shared page title is only a fallback when the source carries no name.
+/// Name a stream from its own player/URL evidence. The shared page title is
+/// deliberately ignored: several streams on one page would all share it.
+/// `pageTitle` stays in the signature for existing callers.
 function videoName(url, index, pageTitle, kind, playerTitle = "") {
   const file = fileNameOf(url);
-  const title = String(pageTitle || "").replace(/\s+/g, " ").trim();
   const ownTitle = String(playerTitle || "").replace(/\s+/g, " ").trim();
   const informativeFile = file && !isUninformativeName(file);
 
@@ -369,7 +373,6 @@ function videoName(url, index, pageTitle, kind, playerTitle = "") {
     const folder = descriptiveFolderOf(url);
     if (folder) return shorten(folder);
   }
-  if (title) return shortenTitle(title);
   return file ? shorten(file) : "Video " + (index + 1);
 }
 
