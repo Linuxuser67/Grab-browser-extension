@@ -6347,10 +6347,10 @@ describe("videoName", () => {
     assert.equal(bg.videoName("https://cdn.example.com/v/clip.mp4", 0, "", null), "clip.mp4");
   });
 
-  test("a stream falls back to the page title when its URL has no descriptive name", () => {
+  test("a stream with no descriptive URL name keeps its own file name, never the page title", () => {
     assert.equal(
       bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "  Example   Video Title ", "hls"),
-      "Example Video Title"
+      "master.m3u8"
     );
   });
 
@@ -6374,7 +6374,7 @@ describe("videoName", () => {
 
   test("long titles stay within 32 grapheme clusters including the ellipsis", () => {
     const long = "The Complete History of Mechanical Watches From the First Pocket Clocks to Modern Tourbillons";
-    const name = bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, long, "hls");
+    const name = bg.videoName("https://cdn.example.com/hls/master.m3u8", 0, "", "hls", long);
     const count = (value) =>
       Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)).length;
     assert.ok(name.endsWith("…"));
@@ -6382,9 +6382,9 @@ describe("videoName", () => {
     assert.ok(long.startsWith(name.slice(0, -1)), name);
     assert.ok(/[a-z]…$/i.test(name) && long.charAt(name.length - 1) === " ", name);
     const exactly32 = "x".repeat(32);
-    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, exactly32, "hls"), exactly32);
+    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, "", "hls", exactly32), exactly32);
     const overLimit = "x".repeat(33);
-    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, overLimit, "hls"), `${"x".repeat(31)}…`);
+    assert.equal(bg.videoName("https://c.example.com/hls/master.m3u8", 0, "", "hls", overLimit), `${"x".repeat(31)}…`);
   });
 
   test("file names stay within 32 grapheme clusters and never split a character", () => {
@@ -6397,7 +6397,7 @@ describe("videoName", () => {
     const spacedFile = `${"a ".repeat(30)}file.mp4`;
     assert.equal(bg.videoName(`https://c.example.com/${encodeURIComponent(spacedFile)}`, 0, "", null), `${"a ".repeat(15)}a…`);
     const emoji = "👨‍👩‍👧‍👦".repeat(60);
-    const cut = bg.videoName("https://c.example.com/hls/master.m3u8", 0, emoji, "hls");
+    const cut = bg.videoName("https://c.example.com/hls/master.m3u8", 0, "", "hls", emoji);
     assert.equal(cut, `${"👨‍👩‍👧‍👦".repeat(31)}…`);
     assert.equal(
       Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(cut)).length,
@@ -6416,44 +6416,42 @@ describe("videoName", () => {
     assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "Page Title", "hls"), "my-talk.m3u8");
   });
 
-  test("a generic or machine-generated direct file name yields to the page title", () => {
+  test("a generic or machine-generated direct file name keeps its own file name", () => {
     for (const file of ["video.mp4", "index.mp4", "3f2a9c1e7b4d5a60.mp4", "123456789.mp4", "9b1d6f0e-3c1a-4e57-8b2f-0c6d9a1e4f7b.mp4"]) {
-      assert.equal(bg.videoName(`https://cdn.example.com/v/${file}`, 0, "Great Talk", null), "Great Talk", file);
-      const withoutTitle = bg.videoName(`https://cdn.example.com/v/${file}`, 0, "", null);
-      const expectedWithoutTitle = file.length <= 32 ? file : `${file.slice(0, 31)}…`;
-      assert.equal(withoutTitle, expectedWithoutTitle, file);
+      const expected = file.length <= 32 ? file : `${file.slice(0, 31)}…`;
+      assert.equal(bg.videoName(`https://cdn.example.com/v/${file}`, 0, "Great Talk", null), expected, file);
     }
     assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, "Great Talk", null), "lecture-2024.mp4");
   });
 
-  test("numeric and machine URL segments never become the menu label", () => {
+  test("numeric and machine URL segments are skipped for the stream's own file name", () => {
     const title = "Marriage Advice";
-    // Signed CDN tokens, UUIDs, short numeric folders and years all pass through
-    // the same universal "does this look like a human label" gate.
     assert.equal(
       bg.videoName(
         "https://cdn.example.com/YzCC2i9PklVSRBw8snzL0g==,1798/aaa055ee-957b-4b60-adc0-4cdd44e661be/8/hls.m3u8",
         0, title, "hls",
       ),
-      title,
+      "hls.m3u8",
     );
-    assert.equal(bg.videoName("https://cdn.example.com/videos/2024/12345/stream.m3u8", 0, title, "hls"), title);
-    assert.equal(bg.videoName("https://cdn.example.com/6/hls.m3u8", 0, title, "hls"), title);
-    assert.equal(bg.videoName("https://cdn.example.com/video-1j0mls82/stream.m3u8", 0, title, "hls"), title);
+    assert.equal(bg.videoName("https://cdn.example.com/videos/2024/12345/stream.m3u8", 0, title, "hls"), "stream.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/6/hls.m3u8", 0, title, "hls"), "hls.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/video-1j0mls82/stream.m3u8", 0, title, "hls"), "stream.m3u8");
   });
 
-  test("rendition-style and mixed-id file names fall through to the page title", () => {
+  test("rendition-style and mixed-id file names keep their stream file name", () => {
     const title = "My Show";
-    assert.equal(bg.videoName("https://cdn.example.com/8/hls-1080p-b52e2.m3u8", 0, title, "hls"), title);
-    assert.equal(bg.videoName("https://cdn.example.com/hls/chunklist_w12345.m3u8", 0, title, "hls"), title);
-    assert.equal(bg.videoName("https://cdn.example.com/hls/index-720p.m3u8", 0, title, "hls"), title);
+    assert.equal(bg.videoName("https://cdn.example.com/8/hls-1080p-b52e2.m3u8", 0, title, "hls"), "hls-1080p-b52e2.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/chunklist_w12345.m3u8", 0, title, "hls"), "chunklist_w12345.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/hls/index-720p.m3u8", 0, title, "hls"), "index-720p.m3u8");
   });
 
-  test("human-readable names still win over the page title", () => {
+  test("human-readable stream names stay, including word counters", () => {
     assert.equal(bg.videoName("https://cdn.example.com/hls/my-show-ep1/master.m3u8", 0, "Page", "hls"), "my-show-ep1");
     assert.equal(bg.videoName("https://cdn.example.com/hls/my-talk.m3u8", 0, "Page", "hls"), "my-talk.m3u8");
     assert.equal(bg.videoName("https://cdn.example.com/v/lecture-2024.mp4", 0, "Page", null), "lecture-2024.mp4");
     assert.equal(bg.videoName("https://cdn.example.com/v/Episode-10.mp4", 0, "Page", null), "Episode-10.mp4");
+    assert.equal(bg.videoName("https://cdn.example.com/v/ep1.m3u8", 0, "Page", "hls"), "ep1.m3u8");
+    assert.equal(bg.videoName("https://cdn.example.com/v/clip2.mp4", 0, "Page", null), "clip2.mp4");
     assert.equal(bg.videoName("https://cdn.example.com/videos/Big%20Buck/720p/index.m3u8", 0, "", "hls"), "Big Buck");
     assert.equal(bg.videoName("https://cdn.example.com/Cat/index.m3u8", 0, "Page Title", "hls"), "Cat");
   });
@@ -6626,7 +6624,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "My Show",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((i) => i.title), ["My Show"]);
+    assert.deepEqual(rows.map((i) => i.title), ["master.m3u8"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/hls/master.m3u8"]);
   });
@@ -7064,7 +7062,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       videos: [{ src: null, blob: true, blobUrl: "blob:https://page.example/player" }],
       title: "Manifest only",
     });
-    assert.deepEqual(rowsOf(items).map((item) => item.title), ["Manifest only"]);
+    assert.deepEqual(rowsOf(items).map((item) => item.title), ["master.m3u8"]);
   });
 
   test("the main Download with Grab item still works with videos detected", async () => {
