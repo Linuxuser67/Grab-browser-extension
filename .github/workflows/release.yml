@@ -24,8 +24,6 @@ jobs:
   check:
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/check.yml
-    with:
-      ref: ${{ github.ref_name }}
   package:
     if: github.ref_type == 'tag'
     needs: check

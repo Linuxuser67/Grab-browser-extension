@@ -2,13 +2,10 @@ name: check
 on:
   push:
   pull_request:
-  # Reused by release.yml so a tag can't be packaged without passing the same checks.
+  # Reused by release.yml so a tag can't be packaged without passing the same
+  # checks. The called workflow runs with the caller's ref/sha, so its default
+  # checkout already lands on the release tag; no ref input is accepted.
   workflow_call:
-    inputs:
-      ref:
-        description: "The release workflow's tag ref to check out (default: the triggering ref)"
-        type: string
-        default: ""
 permissions:
   contents: read
 jobs:
@@ -22,7 +19,6 @@ jobs:
       # names the release each SHA is.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           # PR code runs below (packager, npm test): keep the token out of
           # .git/config where it could be read and exfiltrated, matching
           # release.yml. No later step pushes or fetches over credentials.
