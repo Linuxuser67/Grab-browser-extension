@@ -5979,7 +5979,7 @@ describe("detection wiring", () => {
     // A site-initiated reload of the same page fires status "loading" without
     // a URL change. The reloaded document may reuse cached playlists without
     // new webRequest events, so the detected stream must survive.
-    await L["tabs.onUpdated"](6, { status: "loading" });
+    await L["tabs.onUpdated"](6, { status: "loading" }, { id: 6, url: "https://example.com/watch" });
     await tick();
     assert.ok(bg._videoFinds.has(6), "a same-URL reload keeps the finds");
     assert.ok(
@@ -5987,6 +5987,26 @@ describe("detection wiring", () => {
         .includes("https://cdn.example.com/s/stream.m3u8"),
       "the sniffed manifest survives the reload",
     );
+  });
+
+  test("navigation to an inaccessible URL clears the tab's finds", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const L = chrome._listeners;
+    await L["tabs.onActivated"]({ tabId: 7 });
+    await L["webRequest.onResponseStarted"]({
+      tabId: 7,
+      url: "https://cdn.example.com/s/stream.m3u8",
+      responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }],
+    });
+    await tick();
+    assert.ok(bg._videoFinds.has(7));
+
+    // Chrome omits changeInfo.url and tab.url for URLs the extension cannot
+    // access (chrome://, file:); the previous page's findings must not stay.
+    await L["tabs.onUpdated"](7, { status: "loading" }, { id: 7 });
+    await tick();
+    assert.equal(bg._videoFinds.has(7), false, "stale findings are cleared");
   });
 
   test("navigation clears the tab's finds", async () => {
