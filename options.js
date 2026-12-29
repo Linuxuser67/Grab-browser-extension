@@ -103,7 +103,7 @@ async function loadPairing() {
 
   pairingEl.value = code;
   if (!code) {
-    showPairingStatus("Not paired: links only");
+    showPairingStatus("Not paired: no cookies sent");
     return;
   }
   if (!SHARED_PAIRING_CODE_RE.test(code)) {
@@ -146,7 +146,7 @@ async function savePairing() {
     await releaseUnusedPermissions();
     if (isCurrentPairingOperation(revision, "")) {
       pairingEl.value = "";
-      showPairingStatus("Not paired: links only");
+      showPairingStatus("Not paired: no cookies sent");
     }
     return;
   }

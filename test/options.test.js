@@ -304,7 +304,7 @@ test("saving a new code shows Saved first and then the verification result", asy
   const saveButton = ui.elements.get("savePairing");
   const status = ui.elements.get("pairingStatus");
 
-  await waitFor(() => status.textContent === "Not paired: links only");
+  await waitFor(() => status.textContent === "Not paired: no cookies sent");
   codeInput.value = VALID_CODE.toUpperCase();
   codeInput.listeners.get("input")();
 
@@ -326,7 +326,7 @@ test("pairing asks for the cookies permission together with page access", async 
   const ui = makeOptions({ storedCode: "", cookiePermission: true });
   const codeInput = ui.elements.get("pairingCode");
   const status = ui.elements.get("pairingStatus");
-  await waitFor(() => status.textContent === "Not paired: links only");
+  await waitFor(() => status.textContent === "Not paired: no cookies sent");
   codeInput.value = VALID_CODE;
   codeInput.listeners.get("input")();
 
@@ -436,7 +436,7 @@ test("a failed pairing save releases a permission granted by its pending prompt"
   const codeInput = ui.elements.get("pairingCode");
   const saveButton = ui.elements.get("savePairing");
 
-  await waitFor(() => ui.elements.get("pairingStatus").textContent === "Not paired: links only");
+  await waitFor(() => ui.elements.get("pairingStatus").textContent === "Not paired: no cookies sent");
   codeInput.value = VALID_CODE;
   codeInput.listeners.get("input")();
 
@@ -465,7 +465,7 @@ test("unpairing releases the optional permissions it no longer needs", async () 
 
   assert.equal(ui.savedCode, "");
   assert.equal(ui.releaseCalls, 1);
-  assert.equal(status.textContent, "Not paired: links only");
+  assert.equal(status.textContent, "Not paired: no cookies sent");
 });
 
 test("a failed unpair save keeps the pairing and its permissions, and says so", async () => {
