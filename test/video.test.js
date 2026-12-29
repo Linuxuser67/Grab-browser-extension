@@ -7985,6 +7985,30 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("unpaired public playlist inspection falls back to the guarded local fetch", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetches = [];
+    globalThis.fetch = async (url) => {
+      fetches.push(String(url));
+      return {
+        ok: true,
+        headers: { get: () => null },
+        text: async () => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\nv720.m3u8\n",
+      };
+    };
+    try {
+      const bg = loadBackground(makeChrome());
+      const url = "https://cdn.example.com/live/master.m3u8";
+      const result = await bg.inspectHlsPlaylist(url);
+      assert.equal(result && result.is_master, true);
+      assert.equal(result.max_variant_height, 720);
+      assert.deepEqual(result.child_keys, ["https://cdn.example.com/live/v720.m3u8"]);
+      assert.deepEqual(fetches, [url]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("verifies Grab once for a batch of public HLS playlists", async () => {
     const secret = "1a".repeat(32);
     const candidates = [
