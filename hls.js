@@ -601,9 +601,11 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
 }
 
 /// Inspect a private playlist locally only when the requesting frame itself is
-/// private and on the same host. Public-looking hosts go through Grab's paired
-/// resolver so the extension never re-resolves an observed public hostname in
-/// its own network context.
+/// private and on the same host. Public playlists prefer Grab's paired guarded
+/// resolver; when unpaired there is no authenticated resolver, so the extension
+/// inspects the public playlist locally through fetchHlsPlaylistText under the
+/// same bounded budget, guarded by the public-host prefilter (the DNS-rebinding
+/// residual documented at isHlsPlaylistFetchAllowed).
 async function inspectHlsPlaylist(value, requesterOrigin = null, inspectPublic = inspectHlsPlaylistWithGrab) {
   if (!isHlsPlaylistUrl(value)) return null;
   let url;
@@ -617,17 +619,41 @@ async function inspectHlsPlaylist(value, requesterOrigin = null, inspectPublic =
     // page-controlled private URLs must not fan out unbounded fetches.
     const text = await withHlsInspectionSlot(() =>
       fetchHlsPlaylistText(value, requesterOrigin));
-    if (text === null) return null;
-    return {
-      // The text is already capped by fetchHlsPlaylistText, so classify the
-      // whole playlist: long media header blocks can push the first variant
-      // declaration past any fixed prefix window.
-      is_master: text.includes("#EXT-X-STREAM-INF:"),
-      child_keys: [...hlsChildPlaylistKeys(text, value)],
-      max_variant_height: hlsMaxVariantHeight(text),
-    };
+    return playlistInspectionFromText(text, value);
   }
-  return inspectPublicHlsPlaylistCached(value, inspectPublic);
+  return inspectPublicHlsPlaylistCached(value, async (target) => {
+    if (typeof inspectPublic === "function") {
+      try {
+        const result = await inspectPublic(target);
+        if (result) return result;
+      } catch {}
+    }
+    // Unpaired installs have no authenticated Grab resolver; inspect the
+    // public playlist locally under the same guarded budget instead of
+    // gating quality labels and master collapsing on a pairing code.
+    try {
+      if (await getPairingCode()) return null;
+    } catch {
+      return null;
+    }
+    const text = await withHlsInspectionSlot(() =>
+      fetchHlsPlaylistText(target, requesterOrigin));
+    return playlistInspectionFromText(text, target);
+  });
+}
+
+/// Classify an already-capped playlist text into the normalized inspection
+/// shape. Null text means the guarded fetch failed: keep every candidate.
+function playlistInspectionFromText(text, value) {
+  if (text === null || typeof text !== "string") return null;
+  return {
+    // The text is already capped by fetchHlsPlaylistText, so classify the
+    // whole playlist: long media header blocks can push the first variant
+    // declaration past any fixed prefix window.
+    is_master: text.includes("#EXT-X-STREAM-INF:"),
+    child_keys: [...hlsChildPlaylistKeys(text, value)],
+    max_variant_height: hlsMaxVariantHeight(text),
+  };
 }
 
 /// Resolve playlist references against the master URL. Only explicit

@@ -559,8 +559,9 @@ function normalizeCaptionCandidates(raw, cap = MAX_HANDOFF_CAPTIONS) {
   return captions;
 }
 
-/// Keep the optional manifest hint narrow and tied to its original URL. It is
-/// sent only in the paired, body-authenticated request below.
+/// Keep the optional manifest hint narrow and tied to its original URL. It
+/// travels with both paired and unpaired handoffs; only the signature is
+/// pairing-bound.
 function normalizeManifestHint(url, rawHint) {
   if (rawHint !== "auto" && rawHint !== "hls" && rawHint !== "dash") return "";
   const parsed = parseHttpUrl(url);
@@ -916,7 +917,9 @@ async function postToGrab(url, ctx = {}) {
     const referer = isPrivateHandoffContext(ctx)
       ? undefined
       : normalizeReferer(ctx.referer);
-    const manifestHint = secret ? normalizeManifestHint(url, ctx.manifestHint) : "";
+    // Captions and the manifest hint are page metadata, not credentials:
+    // unpaired sends carry them too (cookies still require pairing).
+    const manifestHint = normalizeManifestHint(url, ctx.manifestHint);
     // Retrying postToGrab verifies a fresh Hello challenge and creates a new Add nonce for each POST.
     const requestMetadata = {
       ...(referer ? { referer } : {}),
@@ -929,16 +932,14 @@ async function postToGrab(url, ctx = {}) {
           }
         : {}),
     };
-    const captions = secret
-      ? normalizeCaptionCandidates(
-          (Array.isArray(ctx.captions) ? ctx.captions : []).filter(
-            (candidate) =>
-              candidate?.frameSniffed === true ||
-              captionSharesSourceOrigin(candidate?.url, url, ctx.referer),
-          ),
-          ctx.legacyCaptionCap ? LEGACY_CAPTION_CAP : MAX_HANDOFF_CAPTIONS,
-        )
-      : [];
+    const captions = normalizeCaptionCandidates(
+      (Array.isArray(ctx.captions) ? ctx.captions : []).filter(
+        (candidate) =>
+          candidate?.frameSniffed === true ||
+          captionSharesSourceOrigin(candidate?.url, url, ctx.referer),
+      ),
+      ctx.legacyCaptionCap ? LEGACY_CAPTION_CAP : MAX_HANDOFF_CAPTIONS,
+    );
     // ctx.sentCaptionCount is recorded after body fitting below; the
     // retry guard must use the count actually serialized, not this
     // normalized pre-fit count.

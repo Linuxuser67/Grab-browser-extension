@@ -3961,12 +3961,13 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
-  test("unpaired video sends forward only the source origin, never captions", async () => {
+  test("unpaired video sends forward captions and manifest hint without a token", async () => {
     mockFetch(200);
-    await bg.explicitSend("https://cdn.example.com/episode/master.m3u8", {
+    await bg.explicitSend("https://cdn.example.com/episode/stream?x=1", {
       tabId: 7,
       incognito: false,
       referer: "https://example.com/watch/episode",
+      manifestHint: "hls",
       captions: [{
         url: "https://subs.example.com/episode.en.vtt",
         contentType: "text/vtt",
@@ -3976,7 +3977,13 @@ describe("HTTP handoff to Grab", () => {
     const post = posts()[0];
     assert.ok(post);
     const body = JSON.parse(post.opts.body);
-    assert.equal(body.captions, undefined);
+    assert.equal(body.manifest_hint, "hls");
+    assert.deepEqual(body.captions, [{
+      url: "https://subs.example.com/episode.en.vtt",
+      headers: [],
+      language: "en",
+      format: "vtt",
+    }]);
     assert.equal(body.referer, "https://example.com/");
     assert.equal(post.opts.headers["X-Grab-Token"], undefined);
   });
