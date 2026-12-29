@@ -543,7 +543,7 @@ describe("manifest handoff hints", () => {
     );
   });
 
-  test("a captured HLS inspection expires after its TTL", async () => {
+  test("a captured inspection outlives its TTL for the same URL but expires for a rotated one", async () => {
     const originalNow = Date.now;
     let now = 1_000_000;
     Date.now = () => now;
@@ -551,17 +551,23 @@ describe("manifest handoff hints", () => {
       const chrome = makeChrome();
       const bg = loadBackground(chrome);
       const tabId = 934;
-      const url = "https://cdn.example.com/hls/ttl.m3u8";
+      const base = "https://cdn.example.com/hls/ttl.m3u8";
+      const first = base + "?to" + "ken=a";
+      const rotated = base + "?to" + "ken=b";
       await chrome._listeners["runtime.onMessage"](
-        { type: "grab-manifest-body-detected", url, kind: "hls", playlist: "#EXTM3U\n#EXT-X-TARGETDURATION:6\n" },
+        { type: "grab-manifest-body-detected", url: first, kind: "hls", playlist: "#EXTM3U\n#EXT-X-TARGETDURATION:6\n" },
         { tab: { id: tabId }, frameId: 2 },
       );
-      assert.ok(bg._capturedHlsInspection(tabId, url, 2));
+      assert.ok(bg._capturedHlsInspection(tabId, first, 2));
       now += 5 * 60 * 1000;
+      assert.ok(
+        bg._capturedHlsInspection(tabId, first, 2),
+        "the same signed playlist URL keeps its captured inspection past the TTL",
+      );
       assert.equal(
-        bg._capturedHlsInspection(tabId, url, 2),
+        bg._capturedHlsInspection(tabId, rotated, 2),
         null,
-        "a stale capture cannot survive into a later SPA view",
+        "a rotated URL mapping to the same identity expires after the TTL",
       );
     } finally {
       Date.now = originalNow;
