@@ -3,6 +3,7 @@
 const { test, describe, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const nodeCrypto = require("node:crypto");
+const { createFakeIndexedDB } = require("./fake-indexed-db");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -71,6 +72,14 @@ function makeChrome(shared) {
   const downloads = shared.downloads || (shared.downloads = new Map());
   const syncSettings = shared.syncSettings || (shared.syncSettings = {});
   const localSettings = shared.localSettings || {};
+  const indexedDB = shared.indexedDB || (shared.indexedDB = createFakeIndexedDB());
+  if (typeof localSettings.pairingCode === "string" &&
+      indexedDB.peek("grab-private", "secrets", "pairingCode") === undefined) {
+    // Feature tests with a pre-paired fixture start at the post-migration
+    // state; legacy migration is exercised separately in settings tests.
+    indexedDB.seed("grab-private", "secrets", "pairingCode", localSettings.pairingCode);
+    delete localSettings.pairingCode;
+  }
   const alarms = new Map();
   const calls = [];
 
@@ -94,6 +103,7 @@ function makeChrome(shared) {
 
   const chrome = {
     _local: localSettings,
+    _indexedDB: indexedDB,
     _listeners: listeners,
     _calls: calls,
     _alarms: alarms,
@@ -167,6 +177,10 @@ function makeChrome(shared) {
       onChanged: capture("storage.onChanged"),
       local: {
         get: async (defaults) => ({ ...defaults, ...localSettings }),
+        set: async (values) => Object.assign(localSettings, values),
+        remove: async (keys) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) delete localSettings[key];
+        },
       },
       sync: {
         get: async (defaults) => ({ ...defaults, ...syncSettings }),
@@ -239,7 +253,9 @@ function loadBackground(chrome) {
       chrome._calls.push(["handoff", JSON.parse(opts.body).url]);
       return { status: 200, ok: true };
     }
-    if (String(url).includes("/hello") && !chrome._local?.pairingCode) {
+    const pairingCode = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ??
+      chrome._local?.pairingCode;
+    if (String(url).includes("/hello") && !pairingCode) {
       // Match Grab's real unpaired /hello response; all other requests stay
       // under the per-test fetch mock.
       return { status: 503, ok: false };
@@ -250,7 +266,11 @@ function loadBackground(chrome) {
   const worker = { exports: {} };
   // Bind the mock to this worker. Pending async callbacks from earlier tests
   // must not start writing into whichever mock happens to be global later.
-  new Function("module", "chrome", BG_SOURCE)(worker, chrome);
+  new Function("module", "chrome", "indexedDB", BG_SOURCE)(
+    worker,
+    chrome,
+    chrome._indexedDB,
+  );
   if (!worker.exports._test || typeof worker.exports._test !== "object") {
     throw new Error("background test hooks were not exported");
   }
@@ -8231,7 +8251,7 @@ describe("HLS master playlist filtering", () => {
     const prefer = () => bg.preferMasterPlaylists([url], null, [url], inspector);
     assert.deepEqual(await prefer(), [url]);
     assert.equal(calls, 1);
-    localSettings.pairingCode = "";
+    await bg.savePairingSecret("");
     assert.deepEqual(await prefer(), [url]);
     assert.equal(calls, 2, "unpaired: the paired-era cache entry is not served");
   });
@@ -8255,7 +8275,7 @@ describe("HLS master playlist filtering", () => {
 
     const first = prefer();
     await started;
-    localSettings.pairingCode = "2b".repeat(32);
+    await bg.savePairingSecret("2b".repeat(32));
     const second = prefer();
     release();
     const [firstResult, secondResult] = await Promise.all([first, second]);

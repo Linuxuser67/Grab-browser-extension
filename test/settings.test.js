@@ -152,11 +152,11 @@ test("saving and clearing pairing secrets uses IndexedDB and sends a secret-free
   assert.equal(await context.savePairingCode(code), true);
   assert.equal(indexedDB.peek("grab-private", "secrets", "pairingCode"), code);
   assert.equal(Object.hasOwn(state.local, "pairingCode"), false);
-  assert.deepEqual(state.messages, [{ type: "grab-pairing-secret-changed" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.messages)), [{ type: "grab-pairing-secret-changed" }]);
 
   assert.equal(await context.savePairingCode(""), true);
   assert.equal(indexedDB.peek("grab-private", "secrets", "pairingCode"), "");
-  assert.deepEqual(state.messages, [
+  assert.deepEqual(JSON.parse(JSON.stringify(state.messages)), [
     { type: "grab-pairing-secret-changed" },
     { type: "grab-pairing-secret-changed" },
   ]);
