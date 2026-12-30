@@ -64,3 +64,10 @@ test("popup and options documents declare their language, and the popup has a ti
   const optionsHtml = fs.readFileSync(path.join(__dirname, "..", "options.html"), "utf8");
   assert.match(optionsHtml, /<html lang="en">/);
 });
+
+test("right-click menu setting is available only in the options page", () => {
+  const optionsHtml = fs.readFileSync(path.join(__dirname, "..", "options.html"), "utf8");
+
+  assert.doesNotMatch(html, /id="showContextMenu"/, "popup should not contain the context-menu setting");
+  assert.match(optionsHtml, /id="showContextMenu"/, "options page should retain the context-menu setting");
+});
