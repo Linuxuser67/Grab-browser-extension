@@ -148,7 +148,9 @@ async function interceptDownload(item) {
   const ctx = {
     incognito: item.incognito === true,
     cookieStoreId: item.cookieStoreId,
-    // The browser supplies the actual referrer used for this download.
+    // Keep the source only inside the worker for cookie-scope checks. The
+    // referer sent to Grab is separately normalized to its origin.
+    sourceUrl: item.referrer,
     referer: item.referrer,
     requirePairing: true,
   };
