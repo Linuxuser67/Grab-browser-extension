@@ -592,7 +592,7 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic, contextKey =
     let result = null;
     if (typeof inspectPublic === "function") {
       try {
-        result = normalizeHlsInspection(await inspectPublic(value));
+        result = normalizeHlsInspection(await inspectPublic(value, pairingCode));
       } catch {
         result = null;
       }
@@ -618,11 +618,10 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic, contextKey =
 }
 
 /// Inspect a private playlist locally only when the requesting frame itself is
-/// private and on the same host. Public playlists prefer Grab's paired guarded
-/// resolver; when unpaired there is no authenticated resolver, so the extension
-/// inspects the public playlist locally through fetchHlsPlaylistText under the
-/// same bounded budget, guarded by the public-host prefilter (the DNS-rebinding
-/// residual documented at isHlsPlaylistFetchAllowed).
+/// private and on the same host. Public playlists prefer Grab's guarded resolver;
+/// when unpaired, use the requesting page's bounded fetch bridge. The extension
+/// worker never fetches a public hostname, so DNS rebinding cannot redirect a
+/// host-permission worker request to a private-network service.
 async function inspectHlsPlaylist(
   value,
   requesterOrigin = null,
@@ -651,13 +650,16 @@ async function inspectHlsPlaylist(
   const contextKey = validPageContext
     ? String(pageFetchDetails.tabId) + ":" + String(pageFetchDetails.frameId)
     : "";
-  return inspectPublicHlsPlaylistCached(value, async (target) => {
+  return inspectPublicHlsPlaylistCached(value, async (target, pairingCode) => {
     if (typeof inspectPublic === "function") {
       try {
         const result = await inspectPublic(target);
         if (result) return result;
       } catch {}
     }
+    // Paired inspection remains fail-closed if Grab cannot classify the URL.
+    // Only an unpaired extension needs this page-context fallback.
+    if (pairingCode) return null;
     // The worker never performs a public-host fallback. Use the requesting
     // frame's page-context bridge, which applies page CORS and carries the
     // bounded result back through the tab/frame-validated runtime route.

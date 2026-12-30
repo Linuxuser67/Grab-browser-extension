@@ -1687,8 +1687,9 @@ async function doRefreshVideoMenu(tabId) {
   });
   const tabOrigin = labelled.length ? await tabOriginForHlsFetch(tabId) : null;
   // Reuse one nonce-bound Grab verification across every public manifest
-  // inspected during this menu refresh. Local/private manifests continue
-  // through inspectHlsPlaylist's existing guarded local-fetch path.
+  // inspected during this menu refresh. Unpaired public manifests fall back
+  // through the requesting frame's page-context bridge; private same-origin
+  // IP literals use the worker's narrowly guarded local-fetch path.
   const batchInspector = createHlsInspectionInspectorForBatch();
   const inspectHeight = manifestHeightInspector ||
     ((url, origin, pageFetchDetails) =>
