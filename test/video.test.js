@@ -6620,7 +6620,9 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       }],
       title: "Shared page title",
     });
-    assert.deepEqual(rowsOf(items).map((item) => item.title), ["Lecture Two"]);
+    assert.deepEqual(rowsOf(items).map((item) => item.title), [
+      "cdn.example.com · Lecture Two",
+    ]);
   });
 
   test("a click on a row sends that row's URL to Grab", async () => {
@@ -9734,6 +9736,15 @@ describe("opt-in video access", () => {
 });
 
 describe("menu row titles", () => {
+  test("long destination hosts retain both ends and visibly mark omitted labels", () => {
+    const bg = loadBackground(makeChrome());
+    const url = "https://trusted.example.com.segment-one.segment-two.segment-three.attacker.example/media.mp4?token=secret";
+    assert.equal(
+      bg.menuRowTitle("Lecture", "", url),
+      "trusted.example…attacker.example · Lecture",
+    );
+  });
+
   test("ampersands and percent signs are escaped so page titles display literally", () => {
     const bg = loadBackground(makeChrome());
     // "&" would otherwise be swallowed as an access-key marker, "%s" replaced.
