@@ -1115,6 +1115,73 @@ describe("closed Shadow DOM observer", () => {
     ]);
   });
 
+
+  test("page-context track fetch forwards the full 256 KiB budget through the bridge", async () => {
+    const page = createPage();
+    const maxBytes = 256 * 1024;
+    const emptyPayload = JSON.stringify({ tracks: [], padding: "" });
+    let payload = JSON.stringify({
+      tracks: [],
+      padding: "x".repeat(maxBytes - emptyPayload.length),
+    });
+    assert.equal(payload.length, maxBytes);
+    assert.equal(new TextEncoder().encode(payload).byteLength, maxBytes);
+
+    page.fetch = async () => ({
+      ok: true,
+      headers: { get: () => null },
+      body: null,
+      text: async () => payload,
+    });
+    installClosedShadowVideoSniffer(page);
+    const results = [];
+    const bridge = installClosedShadowVideoBridge(page, {
+      runtime: {
+        sendMessage(message) { results.push(message); },
+        onMessage: { addListener() {} },
+      },
+    });
+    assert.ok(bridge);
+    activeReportBridges.push(bridge);
+
+    const acceptedRequestId = "c3".repeat(16);
+    bridge.requestTrackListFetch(
+      acceptedRequestId,
+      "https://cdn.example.net/subs/track-list.json",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    assert.deepEqual(results, [{
+      type: "grab-track-list-result",
+      requestId: acceptedRequestId,
+      text: payload,
+    }]);
+
+    payload += "x";
+    const rejectedRequestId = "d4".repeat(16);
+    bridge.requestTrackListFetch(
+      rejectedRequestId,
+      "https://cdn.example.net/subs/track-list.json",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    assert.deepEqual(results, [
+      {
+        type: "grab-track-list-result",
+        requestId: acceptedRequestId,
+        text: JSON.stringify({
+          tracks: [],
+          padding: "x".repeat(maxBytes - emptyPayload.length),
+        }),
+      },
+      {
+        type: "grab-track-list-result",
+        requestId: rejectedRequestId,
+        text: null,
+      },
+    ]);
+  });
+
   test("a later page request cannot replace the established MAIN-world channel", async () => {
     const page = createPage();
     const reports = [];
