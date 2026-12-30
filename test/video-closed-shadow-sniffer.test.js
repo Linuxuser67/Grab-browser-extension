@@ -1059,11 +1059,11 @@ describe("closed Shadow DOM observer", () => {
     page.fetch = async () => ({
       ok: true,
       headers: {
-        get: (name) => (name.toLowerCase() === "content-length" ? "70000" : null),
+        get: (name) => (name.toLowerCase() === "content-length" ? String(256 * 1024 + 1) : null),
       },
       text: async () => {
         textCalls += 1;
-        return " ".repeat(70000);
+        return " ".repeat(256 * 1024 + 1);
       },
     });
     installClosedShadowVideoSniffer(page);

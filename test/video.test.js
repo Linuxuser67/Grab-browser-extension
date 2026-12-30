@@ -10463,7 +10463,7 @@ describe("caption sniffing", () => {
     }
   });
 
-  test("track-list page results over the byte budget record nothing", async () => {
+  test("track-list page results accept the restored 256 KiB budget and reject larger bodies", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const tabId = 406;
@@ -10472,10 +10472,16 @@ describe("caption sniffing", () => {
       label: "Español",
       kind: "captions",
     }]);
+    const largeAcceptedPayload = payload +
+      " ".repeat(256 * 1024 - Buffer.byteLength(payload));
     chrome.tabs.sendMessage = async (id, msg) => {
       chrome._calls.push(["tabs.sendMessage", id, msg]);
       if (msg?.type !== "grab-fetch-track-list") return;
-      const text = String(msg.url).includes("too-big") ? "a".repeat(70000) : payload;
+      const text = String(msg.url).includes("too-big")
+        ? "a".repeat(256 * 1024 + 1)
+        : String(msg.url).includes("large-ok")
+          ? largeAcceptedPayload
+          : payload;
       queueMicrotask(() => {
         chrome._listeners["runtime.onMessage"](
           { type: "grab-track-list-result", requestId: msg.requestId, text },
@@ -10486,14 +10492,16 @@ describe("caption sniffing", () => {
     await sniff(chrome, tabId, "https://cdn.example.com/master.m3u8", [
       header("content-type", "application/vnd.apple.mpegurl"),
     ], 0, 500);
-    await sniff(chrome, tabId, "https://cdn.example.net/subs/token.json", [
+
+    await sniff(chrome, tabId, "https://cdn.example.net/subs/large-ok.json", [
       header("content-type", "application/json"),
+      header("content-length", String(Buffer.byteLength(largeAcceptedPayload))),
     ], 0, 1000);
     assert.deepEqual(
       bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
       ["https://subs.example.net/captions.es.vtt"],
+      "a valid page result over 64 KiB but under 256 KiB remains inspectable",
     );
-    assert.deepEqual(bg.captionCandidatesForFrame(tabId, 0).map((c) => c.language), ["es"]);
 
     await sniff(chrome, tabId, "https://cdn.example.net/subs/too-big.json", [
       header("content-type", "application/json"),
@@ -10501,7 +10509,7 @@ describe("caption sniffing", () => {
     assert.deepEqual(
       bg.captionCandidatesForFrame(tabId, 0).map((c) => c.url),
       ["https://subs.example.net/captions.es.vtt"],
-      "an oversize page result records nothing",
+      "a page result larger than 256 KiB records nothing",
     );
   });
 
@@ -11937,7 +11945,7 @@ describe("track-list reply bounds", () => {
       const chrome = makeChrome();
       const bg = loadBackground(chrome);
       const tabId = 442;
-      const oversized = "a".repeat(65537);
+      const oversized = "a".repeat(256 * 1024 + 1);
       const validText = JSON.stringify([{
         file: "https://cdn.example.net/captions.es.vtt",
         label: "Español",

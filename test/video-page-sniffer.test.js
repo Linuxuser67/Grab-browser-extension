@@ -2,7 +2,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, describe } = require("node:test");
-const { detectManifestKind, isPlaybackJsonEndpoint, normalizeHttpUrl, installPageSniffer, snifferChannel } = require("../video-page-sniffer.js");
+const {
+  detectManifestKind,
+  isPlaybackJsonEndpoint,
+  normalizeHttpUrl,
+  installPageSniffer,
+  installClosedShadowVideoSniffer,
+  snifferChannel,
+} = require("../video-page-sniffer.js");
 const URL_CASES = JSON.parse(fs.readFileSync(
   path.join(__dirname, "fixtures", "manifest-url-candidates.json"),
   "utf8",
@@ -529,6 +536,104 @@ describe("opaque adaptive manifest discovery", () => {
 });
 
 describe("page response observation", () => {
+  test("page-context track-list fetch accepts 256 KiB and rejects anything larger", async () => {
+    const acceptedBody = "x".repeat(256 * 1024);
+    const rejectedBody = "x".repeat(256 * 1024 + 1);
+    const fetchCalls = [];
+    const page = createPage(async (url, options) => {
+      fetchCalls.push({ url, options });
+      const body = String(url).includes("too-big") ? rejectedBody : acceptedBody;
+      return new Response(body, {
+        status: 200,
+        headers: { "content-length": String(Buffer.byteLength(body)) },
+      });
+    });
+    page.MessagePort = MessagePort;
+    assert.equal(installClosedShadowVideoSniffer(page), true);
+    installPageSniffer(page);
+
+    const channel = new MessageChannel();
+    try {
+    const requestId = "ab".repeat(16);
+    const messages = [];
+    const waiters = [];
+    channel.port2.addEventListener("message", (event) => {
+      messages.push(event.data);
+      const waiter = waiters.find((entry) => entry(event.data));
+      if (waiter) {
+        waiters.splice(waiters.indexOf(waiter), 1);
+        waiter.resolve(event.data);
+      }
+    });
+    channel.port2.start();
+
+    const waitForMessage = (predicate) => {
+      const existing = messages.find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const waiter = waiters.find((entry) => entry.predicate === predicate);
+          if (waiter) waiters.splice(waiters.indexOf(waiter), 1);
+          reject(new Error("timed out waiting for the closed-shadow track-list bridge"));
+        }, 5000);
+        const waiter = (message) => predicate(message);
+        waiter.predicate = predicate;
+        waiter.resolve = (message) => {
+          clearTimeout(timer);
+          resolve(message);
+        };
+        waiters.push(waiter);
+      });
+    };
+
+    page.dispatchEvent("message", {
+      source: page,
+      data: {
+        channel: CHANNEL,
+        type: "closed-shadow-connect-request",
+        requestId,
+      },
+      ports: [channel.port1],
+      stopImmediatePropagation() {},
+    });
+    const bridgeReady = waitForMessage((message) => message?.type === "bridge-ready");
+    channel.port2.postMessage({ type: "port-ready", requestId });
+    await bridgeReady;
+
+    const acceptedRequestId = "cd".repeat(16);
+    const accepted = waitForMessage((message) =>
+      message?.type === "track-list-result" && message.requestId === acceptedRequestId
+    );
+    channel.port2.postMessage({
+      type: "fetch-track-list",
+      requestId: acceptedRequestId,
+      url: "https://cdn.example.com/subs/large-ok.json",
+    });
+    const acceptedResult = await accepted;
+    assert.equal(acceptedResult.text, acceptedBody);
+    assert.deepEqual(fetchCalls[0], {
+      url: "https://cdn.example.com/subs/large-ok.json",
+      options: { credentials: "omit", redirect: "error" },
+    });
+
+    const rejectedRequestId = "ef".repeat(16);
+    const rejected = waitForMessage((message) =>
+      message?.type === "track-list-result" && message.requestId === rejectedRequestId
+    );
+    channel.port2.postMessage({
+      type: "fetch-track-list",
+      requestId: rejectedRequestId,
+      url: "https://cdn.example.com/subs/too-big.json",
+    });
+    const rejectedResult = await rejected;
+    assert.equal(rejectedResult.text, null);
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
+    }
+  });
+
+
   function activateVideo(page) {
     const listeners = new Map();
     page.document = {
