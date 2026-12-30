@@ -1487,7 +1487,7 @@ async function explicitSend(url, {
       ? { cookieStoreId }
       : {}),
     ...(sourceUrl ? { sourceUrl: sourceUrl.href } : {}),
-    ...(referer && referer !== url ? { referer } : {}),
+    ...(referer && sourceReferer !== url ? { referer } : {}),
     ...(captions.length > 0 ? { captions } : {}),
     ...(typeof manifestHint === "string" ? { manifestHint } : {}),
   };
