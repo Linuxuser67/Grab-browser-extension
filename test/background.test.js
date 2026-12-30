@@ -663,8 +663,8 @@ describe("size-wait interception", () => {
     globalThis.fetch = async (url, options = {}) => {
       if (options.method === "POST") {
         order.push("post");
-        assert.equal(chrome._downloads.get(id).paused, true);
         postStarted();
+        assert.equal(chrome._downloads.get(id).paused, true);
         await postGate;
         return { status: 400, ok: false };
       }
