@@ -242,6 +242,22 @@ function makeChrome(shared) {
     downloads: {
       onCreated: capture("downloads.onCreated"),
       onChanged: capture("downloads.onChanged"),
+      pause: async (id) => {
+        calls.push(["pause", id]);
+        const item = downloads.get(id);
+        if (!item || item.state !== "in_progress" || item.paused === true) {
+          throw new Error("download cannot be paused");
+        }
+        item.paused = true;
+      },
+      resume: async (id) => {
+        calls.push(["resume", id]);
+        const item = downloads.get(id);
+        if (!item || item.state !== "in_progress" || item.paused !== true) {
+          throw new Error("download is not paused");
+        }
+        item.paused = false;
+      },
       cancel: async (id) => calls.push(["cancel", id]),
       removeFile: async (id) => calls.push(["removeFile", id]),
       erase: async (q) => calls.push(["erase", q]),
@@ -627,6 +643,94 @@ describe("size-wait interception", () => {
   const cancelled = (id) =>
     chrome._calls.some(([name, arg]) => name === "cancel" && arg === id);
 
+
+  test("pauses an in-progress browser download before the Grab request and resumes on rejection", async () => {
+    const id = 101;
+    const item = {
+      ...bigItem(id),
+      filename: "/downloads/big.iso",
+      fileSize: 200 * MiB,
+      state: "in_progress",
+    };
+    chrome._downloads.set(id, { ...item, paused: false });
+    const originalFetch = globalThis.fetch;
+    const order = [];
+    let releasePost;
+    let postStarted;
+    const postStartedPromise = new Promise((resolve) => { postStarted = resolve; });
+    const postGate = new Promise((resolve) => { releasePost = resolve; });
+    const realFetch = originalFetch;
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method === "POST") {
+        order.push("post");
+        assert.equal(chrome._downloads.get(id).paused, true);
+        postStarted();
+        await postGate;
+        return { status: 400, ok: false };
+      }
+      return realFetch(url, options);
+    };
+    const originalPause = chrome.downloads.pause;
+    const originalResume = chrome.downloads.resume;
+    chrome.downloads.pause = async (downloadId) => {
+      order.push("pause");
+      await originalPause(downloadId);
+    };
+    chrome.downloads.resume = async (downloadId) => {
+      order.push("resume");
+      await originalResume(downloadId);
+    };
+
+    try {
+      const intercepting = bg.interceptDownload(item);
+      await postStartedPromise;
+      assert.equal(chrome._downloads.get(id).paused, true);
+      assert.deepEqual(order, ["pause", "post"], "the browser is paused before the POST can wait");
+      releasePost();
+      await intercepting;
+      assert.deepEqual(order, ["pause", "post", "resume"]);
+      assert.equal(chrome._downloads.get(id).paused, false);
+      assert.equal(cancelled(id), false, "a rejected handoff keeps the browser copy");
+    } finally {
+      releasePost();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("keeps the browser download paused until successful Grab acceptance is cleaned up", async () => {
+    const id = 102;
+    const item = {
+      ...bigItem(id),
+      filename: "/downloads/big.iso",
+      fileSize: 200 * MiB,
+      state: "in_progress",
+    };
+    chrome._downloads.set(id, { ...item, paused: false });
+    const originalFetch = globalThis.fetch;
+    const order = [];
+    const realFetch = originalFetch;
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method === "POST") {
+        order.push("post");
+        assert.equal(chrome._downloads.get(id).paused, true);
+      }
+      return realFetch(url, options);
+    };
+    const originalPause = chrome.downloads.pause;
+    chrome.downloads.pause = async (downloadId) => {
+      order.push("pause");
+      await originalPause(downloadId);
+    };
+
+    try {
+      await bg.interceptDownload(item);
+      assert.deepEqual(order, ["pause", "post"]);
+      assert.equal(cancelled(id), true, "Grab acceptance cancels the paused browser copy");
+      assert.equal(chrome._downloads.get(id).paused, true, "the browser copy is never resumed on success");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 
   test("does not park downloads while automatic interception is unpaired", async () => {
     const unpairedChrome = makeChrome({
