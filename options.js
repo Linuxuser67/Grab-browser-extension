@@ -169,17 +169,9 @@ async function savePairing() {
   // when it is turned on. Start the request before the first await: Firefox
   // requires the permission API call itself to remain in the Save click's
   // user-gesture stack, so the toggle is read synchronously from the DOM.
-  let cookiePermissionRequest = Promise.resolve(false);
-  if (forwardCookiesEl.checked === true) {
-    try {
-      cookiePermissionRequest = Promise.resolve(chrome.permissions.request({
-        permissions: ["cookies"],
-        origins: SHARED_PAGE_ORIGINS,
-      })).catch(() => false);
-    } catch {
-      // The permission API is optional in browsers that do not expose it.
-    }
-  }
+  const cookiePermissionRequest = forwardCookiesEl.checked === true
+    ? requestCookieForwardingPermissions()
+    : Promise.resolve(false);
 
   let saved = false;
   try {
@@ -283,43 +275,17 @@ forwardCookiesEl.addEventListener("change", async () => {
     return;
   }
 
-  // Start both permission prompts before the first await so Firefox sees the
-  // original checkbox gesture. Its data_collection request must be separate
-  // from optional permissions/origins.
-  const authenticationInfoRequest = requestAuthenticationInfoConsent();
-  let cookiePermissionRequest = Promise.resolve(true);
-  if (typeof chrome.permissions?.request === "function") {
-    try {
-      cookiePermissionRequest = Promise.resolve(chrome.permissions.request({
-        permissions: ["cookies"],
-        origins: SHARED_PAGE_ORIGINS,
-      })).then(Boolean, () => false);
-    } catch {
-      cookiePermissionRequest = Promise.resolve(false);
-    }
-  }
-  let authenticationInfoGranted = false;
-  let cookiePermissionGranted = false;
-  try {
-    [authenticationInfoGranted, cookiePermissionGranted] = await Promise.all([
-      authenticationInfoRequest,
-      cookiePermissionRequest,
-    ]);
-  } catch {
-    authenticationInfoGranted = false;
-    cookiePermissionGranted = false;
-  }
+  // Issue one permission request from the original checkbox gesture. Firefox
+  // grants cookies, page origins, and authenticationInfo atomically.
+  const permissionGranted = await requestCookieForwardingPermissions();
   if (!isCurrent()) return;
-  if (!authenticationInfoGranted) {
+  if (!permissionGranted) {
+    const authenticationInfoGranted = await hasAuthenticationInfoConsent();
+    if (!isCurrent()) return;
     forwardCookiesEl.checked = false;
-    forwardCookiesStatusEl.textContent =
-      "Firefox authentication-information consent was not granted, so handoffs are URL-only.";
-    return;
-  }
-  if (!cookiePermissionGranted) {
-    forwardCookiesEl.checked = false;
-    forwardCookiesStatusEl.textContent =
-      "Cookie access was not granted, so handoffs are URL-only.";
+    forwardCookiesStatusEl.textContent = authenticationInfoGranted
+      ? "Cookie access was not granted, so handoffs are URL-only."
+      : "Firefox authentication-information consent was not granted, so handoffs are URL-only.";
     return;
   }
 
