@@ -7191,6 +7191,35 @@ describe("paused automatic-download recovery", () => {
     );
   });
 
+
+  test("does not pause a new download when persisted pause markers cannot be read", async () => {
+    const id = 914;
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.storage.local.get = async () => {
+      throw new Error("local storage unavailable");
+    };
+    const bg = loadBackground(chrome);
+    const item = download(id);
+    const browserItem = { ...item, paused: false };
+    chrome._downloads.set(id, browserItem);
+
+    await bg.interceptDownload(item);
+
+    assert.equal(browserItem.paused, false, "unknown recovery state leaves the browser transfer running");
+    assert.equal(
+      chrome._calls.some(([name, downloadId]) => name === "pause" && downloadId === id),
+      false,
+    );
+    assert.equal(
+      chrome._calls.some(([name]) => name === "handoff"),
+      false,
+      "the worker does not begin another takeover while recovery state is unknown",
+    );
+  });
+
   test("does not pause or hand off a download when its pause marker cannot be persisted", async () => {
     const id = 913;
     const chrome = makeChrome({
