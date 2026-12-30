@@ -4,7 +4,7 @@ function createFakeIndexedDB() {
   const databases = new Map();
   let getHook = null;
 
-  function makeDatabase(state) {
+  function makeDatabase(state, databaseName) {
     return {
       get objectStoreNames() {
         return { contains: (name) => state.stores.has(name) };
@@ -80,7 +80,7 @@ function createFakeIndexedDB() {
           state = { version: 0, stores: new Map() };
           databases.set(name, state);
         }
-        request.result = makeDatabase(state);
+        request.result = makeDatabase(state, name);
         if (created || state.version < version) {
           state.version = version;
           if (typeof request.onupgradeneeded === "function") {
