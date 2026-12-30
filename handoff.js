@@ -150,7 +150,7 @@ const COOKIE_WARNINGS = Object.freeze({
   sourceUnknown:
     "Site cookies were not forwarded because the source page host could not be verified.",
   destinationScope:
-    "Site cookies were withheld because the selected destination does not share a cookie domain with the source page.",
+    "Some cookies were withheld because their domains do not also apply to the source page.",
 });
 
 let sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
