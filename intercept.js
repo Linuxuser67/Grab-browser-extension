@@ -48,19 +48,20 @@ async function removeBrowserCopy(id) {
   }
 }
 
-/// Pause only an active browser download. If it already completed, is already
-/// paused by the user, disappeared, or cannot be paused, leave it to the browser
-/// and do not send a duplicate request to Grab.
+/// Pause an active browser download before asking Grab to take it over.
+/// Completed files remain eligible for URL handoff: they are never resumed or
+/// removed by this path, and finishClaimedDownload keeps the browser file.
 async function pauseBrowserDownload(item) {
-  // DownloadItem events and downloads.search both provide the current state.
-  // Use that already-fetched snapshot instead of making a second state query
-  // that can race a fast completion between the query and pause call.
-  if (!item || item.state !== "in_progress" || item.paused === true) return false;
+  if (!item) return null;
+  if (item.state === "complete") return "complete";
+  // A user-paused or otherwise inactive item stays entirely with the browser.
+  if (item.state !== "in_progress" || item.paused === true) return null;
   try {
     await chrome.downloads.pause(item.id);
-    return true;
+    return "paused";
   } catch {
-    return false;
+    // It may have completed between the DownloadItem snapshot and pause().
+    return null;
   }
 }
 
@@ -154,7 +155,8 @@ async function interceptDownload(item) {
   // Stop the browser transfer before the hello check and POST. Otherwise a
   // fast browser download can complete while Grab's confirmation is pending,
   // leaving both the browser file and Grab's queued download.
-  if (!(await pauseBrowserDownload(item))) return;
+  const browserPauseState = await pauseBrowserDownload(item);
+  if (!browserPauseState) return;
 
   let browserCopyHandled = false;
   try {
@@ -184,7 +186,9 @@ async function interceptDownload(item) {
   } finally {
     // HTTP 200 is the only accepted/claimed outcome. A rejected, unreachable,
     // rate-limited, or indeterminate handoff leaves the browser copy available.
-    if (!browserCopyHandled) await resumeBrowserDownload(item.id);
+    if (browserPauseState === "paused" && !browserCopyHandled) {
+      await resumeBrowserDownload(item.id);
+    }
   }
 }
 
