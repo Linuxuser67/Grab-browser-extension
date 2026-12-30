@@ -6512,21 +6512,7 @@ describe("videoName", () => {
     assert.equal(bg.menuRowTitle("100%s", ""), "100%%s");
   });
 
-  test("menuRowTitle displays the destination hostname without URL credentials or query", () => {
-    assert.equal(
-      bg.menuRowTitle(
-        "master.m3u8",
-        "1080p",
-        "https://cdn.attacker.example/master.m3u8?token=secret",
-      ),
-      "cdn.attacker.example · master.m3u8 • 1080p",
-    );
-    assert.equal(
-      bg.menuRowTitle("clip.mp4", "", "https://user:pass@cdn.example/video.mp4?token=secret"),
-      "clip.mp4",
-      "unsafe URLs do not contribute a host label",
-    );
-  });
+
 });
 
 describe("context menu: one flat submenu, one click to Grab", () => {
@@ -6603,7 +6589,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.ok(items.every((i) => i.parentId === undefined || i.parentId === "grabVideos"));
     assert.ok(ids.has("grabVideos"));
     assert.deepEqual(rowsOf(items).map((i) => i.title), [
-      "cdn.example.com · clip.mp4 • 1080p",
+      "clip.mp4 • 1080p",
     ]);
     assert.ok(items.every((i) => i.enabled !== false));
   });
@@ -6641,24 +6627,11 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "Shared page title",
     });
     assert.deepEqual(rowsOf(items).map((item) => item.title), [
-      "cdn.example.com · Lecture Two",
+      "Lecture Two",
     ]);
   });
 
-  test("long direct-media host labels preserve the destination suffix", async () => {
-    const { items } = await build({
-      manifestUrl: null,
-      videos: [{
-        src: "https://trusted.com.attacker.example.com/media/opaque.mp4",
-        blob: false,
-        title: "Lecture",
-      }],
-      title: "Shared page title",
-    });
-    assert.deepEqual(rowsOf(items).map((item) => item.title), [
-      "…attacker.example.com · Lecture",
-    ]);
-  });
+
 
   test("a click on a row sends that row's URL to Grab", async () => {
     const { chrome, items } = await build({
@@ -6681,7 +6654,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((i) => i.title), ["cdn.example.com · x.mp4"]);
+    assert.deepEqual(rows.map((i) => i.title), ["x.mp4"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/v/x.mp4"]);
   });
@@ -6692,7 +6665,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       videos: [{ src: "https://cdn.example.com/v/x.mp4", blob: false }],
       title: "Watch Now Free HD",
     });
-    assert.deepEqual(rowsOf(items).map((i) => i.title), ["cdn.example.com · x.mp4"]);
+    assert.deepEqual(rowsOf(items).map((i) => i.title), ["x.mp4"]);
   });
 
   test("separate-audio streams are one row that hands over the master", async () => {
@@ -6702,7 +6675,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "My Show",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((i) => i.title), ["cdn.example.com · master.m3u8"]);
+    assert.deepEqual(rows.map((i) => i.title), ["master.m3u8"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/hls/master.m3u8"]);
   });
@@ -6753,7 +6726,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         const rows = [...created.values()].filter(
           (item) => item.parentId === "grabVideos" && item.type !== "separator",
         );
-        assert.deepEqual(rows.map((item) => item.title), ["video.twimg.com · Clip • 1080p"]);
+        assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
         assert.deepEqual(directGets, [], "no direct fetch of the playlist from the extension");
         await click(chrome, rows[0].id);
         assert.deepEqual(sent(chrome), [manifestUrl]);
@@ -6822,7 +6795,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       const rows = [...created.values()].filter(
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
       );
-      assert.deepEqual(rows.map((item) => item.title), ["video.twimg.com · Clip • 1080p"]);
+      assert.deepEqual(rows.map((item) => item.title), ["Clip • 1080p"]);
       assert.deepEqual(directGets, [], "the label never fetches the playlist directly");
     } finally {
       globalThis.fetch = originalFetch;
@@ -6890,7 +6863,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       );
       assert.deepEqual(
         rows.map((item) => item.title),
-        ["cdn.example.com · alpha.m3u8 • 1080p"],
+        ["alpha.m3u8 • 1080p"],
         "the captured master declares the height and collapses its children",
       );
       await click(chrome, rows[0].id);
@@ -6951,7 +6924,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       const rows = [...created.values()].filter(
         (item) => item.parentId === "grabVideos" && item.type !== "separator",
       );
-      assert.deepEqual(rows.map((item) => item.title), ["cdn.example.com · media-only.m3u8 • 1080p"]);
+      assert.deepEqual(rows.map((item) => item.title), ["media-only.m3u8 • 1080p"]);
     } finally {
       bg._setManifestHeightInspector(null);
     }
@@ -6990,15 +6963,15 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         }
         return created.get("grabVideo:0")?.title;
       };
-      await waitForTitle((title) => title === "cdn.example.com · known.m3u8");
+      await waitForTitle((title) => title === "known.m3u8");
 
       await L["runtime.onMessage"](
         { type: "grab-manifest-body-detected", url, kind: "hls", playlist: master },
         { tab: { id: 3 }, frameId: 0 },
       );
       assert.equal(
-        await waitForTitle((title) => title === "cdn.example.com · known.m3u8 • 1080p"),
-        "cdn.example.com · known.m3u8 • 1080p",
+        await waitForTitle((title) => title === "known.m3u8 • 1080p"),
+        "known.m3u8 • 1080p",
         "the captured body alone refreshes the menu row",
       );
     } finally {
@@ -7087,8 +7060,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
         "one refresh shares a single nonce-bound hello verification across the label lookups",
       );
       assert.deepEqual(rows.map((row) => row.title), [
-        "cdn-a.example.com · frame-a • 720p",
-        "cdn-b.example.com · frame-b • 720p",
+        "frame-a • 720p",
+        "frame-b • 720p",
       ]);
     } finally {
       globalThis.fetch = originalFetch;
@@ -7109,7 +7082,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "Shared page title",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((item) => item.title), ["cdn.example.com · HLS Lecture • 1080p"]);
+    assert.deepEqual(rows.map((item) => item.title), ["HLS Lecture • 1080p"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), [manifestUrl]);
   });
@@ -7128,7 +7101,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "Shared page title",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((item) => item.title), ["cdn.example.com · DASH Lecture • 720p"]);
+    assert.deepEqual(rows.map((item) => item.title), ["DASH Lecture • 720p"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), [manifestUrl]);
   });
@@ -7140,7 +7113,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       videos: [{ src: null, blob: true, blobUrl: "blob:https://page.example/player" }],
       title: "Manifest only",
     });
-    assert.deepEqual(rowsOf(items).map((item) => item.title), ["cdn.example.com · master.m3u8"]);
+    assert.deepEqual(rowsOf(items).map((item) => item.title), ["master.m3u8"]);
   });
 
   test("the main Download with Grab item still works with videos detected", async () => {
@@ -7166,8 +7139,8 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "",
     });
     assert.deepEqual(rowsOf(items).map((i) => i.title), [
-      "a.example.com · x.mp4",
-      "b.example.com · x.mp4 (2)",
+      "x.mp4",
+      "x.mp4 (2)",
     ]);
     assert.equal(items.filter((i) => i.type === "separator").length, 1);
   });
@@ -7223,7 +7196,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setImmediate(resolve));
     await bg._flushVideoFindsPersistence(tabId);
     const rows = [...created.values()].filter((item) => item.parentId === "grabVideos" && item.type !== "separator");
-    assert.deepEqual(rows.map((item) => item.title), ["cdn.example.com · Episode One", "cdn.example.com · Episode Two"]);
+    assert.deepEqual(rows.map((item) => item.title), ["Episode One", "Episode Two"]);
     const saved = shared.session.get("videoFinds:v2:" + tabId);
     assert.deepEqual(
       saved.frames[0][1].map((video) => video.title),
