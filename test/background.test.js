@@ -4670,7 +4670,7 @@ describe("HTTP handoff to Grab", () => {
     await pair();
     mockPairedGrab();
     assert.equal(await bg.handOff("https://videos.example.com/watch/1", {
-      referer: "https://videos.example.com/watch/1",
+      sourceUrl: "https://videos.example.com/watch/1",
     }), true);
     const sent = JSON.parse(posts()[0].opts.body);
     const { timestamp_ms, nonce, hello_challenge, ...payload } = sent;
