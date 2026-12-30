@@ -2306,6 +2306,28 @@ describe("HTTP handoff to Grab", () => {
     bg = loadBackground(chrome);
   });
 
+  test("explicit sends explain when a loopback or link-local URL is rejected", async () => {
+    const titles = [];
+    chrome.action.setTitle = async (args) => {
+      titles.push(args.title);
+    };
+
+    await bg.explicitSend("http://127.0.0.1:9412/private", { tabId: 78 });
+    await bg.explicitSend("http://[::1]/private", { tabId: 79 });
+    await bg.explicitSend("http://169.254.10.20/private", { tabId: 80 });
+
+    assert.deepEqual(titles, [
+      "This local address cannot be sent to Grab.",
+      "This local address cannot be sent to Grab.",
+      "This local address cannot be sent to Grab.",
+    ]);
+    assert.deepEqual(
+      chrome._calls.filter(([name]) => name === "handoff"),
+      [],
+      "rejected local targets must never be handed to Grab",
+    );
+  });
+
   test("loopback requests do not follow redirects and bind /add to the verified hello", async () => {
     await pair();
     mockPairedGrab();
