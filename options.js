@@ -69,9 +69,13 @@ async function verifySavedPairing(code, cookieAccessStatus, revision) {
     // verification was pending, and the status must reflect the stored value.
     const forwardCookies = await loadForwardCookies();
     if (!isCurrentPairingOperation(revision, code)) return;
-    const cookieStatus = forwardCookies
-      ? COOKIE_ACCESS_STATUS_MESSAGES.get(cookieAccessStatus) ?? "Cookie permission status is unavailable."
-      : "Cookie forwarding is off, so handoffs stay URL-only.";
+    const authInfoConsent = await hasAuthenticationInfoConsent();
+    if (!isCurrentPairingOperation(revision, code)) return;
+    const cookieStatus = !authInfoConsent
+      ? "Firefox authentication-information consent is not granted, so handoffs are URL-only."
+      : forwardCookies
+        ? COOKIE_ACCESS_STATUS_MESSAGES.get(cookieAccessStatus) ?? "Cookie permission status is unavailable."
+        : "Cookie forwarding is off, so handoffs stay URL-only.";
     showPairingStatus(`Verified — Grab recognizes this code. ${cookieStatus}`);
   } else if (reply && reply.state === "unverified") {
     showPairingStatus(
@@ -240,6 +244,21 @@ pairingBtn.addEventListener("click", savePairing);
 async function loadForwardCookiesToggle() {
   const revision = forwardCookiesRevision;
   const enabled = await loadForwardCookies();
+  if (revision !== forwardCookiesRevision) return;
+  if (enabled && !(await hasAuthenticationInfoConsent())) {
+    if (revision !== forwardCookiesRevision) return;
+    forwardCookiesEl.checked = false;
+    try {
+      await saveForwardCookies(false);
+    } catch {
+      forwardCookiesStatusEl.textContent = "Could not disable cookie forwarding until Firefox consent is granted.";
+      return;
+    }
+    if (revision !== forwardCookiesRevision) return;
+    forwardCookiesStatusEl.textContent =
+      "Cookie forwarding was disabled because Firefox requires renewed authentication-information consent. Turn it on to review and grant consent.";
+    return;
+  }
   if (revision === forwardCookiesRevision) forwardCookiesEl.checked = enabled;
 }
 
@@ -264,22 +283,40 @@ forwardCookiesEl.addEventListener("change", async () => {
     return;
   }
 
-  // Ask from the change gesture, before any await: Firefox requires the
-  // permission call to stay in the user-gesture stack. Forwarding without
-  // the cookies permission would silently hand off URL-only.
-  let granted = true;
+  // Start both permission prompts before the first await so Firefox sees the
+  // original checkbox gesture. Its data_collection request must be separate
+  // from optional permissions/origins.
+  const authenticationInfoRequest = requestAuthenticationInfoConsent();
+  let cookiePermissionRequest = Promise.resolve(true);
   if (typeof chrome.permissions?.request === "function") {
     try {
-      granted = !!(await chrome.permissions.request({
+      cookiePermissionRequest = Promise.resolve(chrome.permissions.request({
         permissions: ["cookies"],
         origins: SHARED_PAGE_ORIGINS,
-      }));
+      })).then(Boolean, () => false);
     } catch {
-      granted = false;
+      cookiePermissionRequest = Promise.resolve(false);
     }
   }
+  let authenticationInfoGranted = false;
+  let cookiePermissionGranted = false;
+  try {
+    [authenticationInfoGranted, cookiePermissionGranted] = await Promise.all([
+      authenticationInfoRequest,
+      cookiePermissionRequest,
+    ]);
+  } catch {
+    authenticationInfoGranted = false;
+    cookiePermissionGranted = false;
+  }
   if (!isCurrent()) return;
-  if (!granted) {
+  if (!authenticationInfoGranted) {
+    forwardCookiesEl.checked = false;
+    forwardCookiesStatusEl.textContent =
+      "Firefox authentication-information consent was not granted, so handoffs are URL-only.";
+    return;
+  }
+  if (!cookiePermissionGranted) {
     forwardCookiesEl.checked = false;
     forwardCookiesStatusEl.textContent =
       "Cookie access was not granted, so handoffs are URL-only.";
@@ -297,9 +334,20 @@ forwardCookiesEl.addEventListener("change", async () => {
   }
   if (!isCurrent()) return;
 
-  // The toggle alone is not enough: say so when the permission is missing.
-  const access = await hasCookiePermission();
+  // Re-read both grants after saving: either may have changed while the
+  // permission prompt was open.
+  const [access, authenticationInfoGrantedNow] = await Promise.all([
+    hasCookiePermission(),
+    hasAuthenticationInfoConsent(),
+  ]);
   if (!isCurrent()) return;
+  if (!authenticationInfoGrantedNow) {
+    forwardCookiesEl.checked = false;
+    await saveForwardCookies(false).catch(() => {});
+    forwardCookiesStatusEl.textContent =
+      "Firefox authentication-information consent is not granted, so handoffs are URL-only.";
+    return;
+  }
   forwardCookiesStatusEl.textContent =
     access === "granted"
       ? "Cookie forwarding is on."
