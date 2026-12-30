@@ -1372,7 +1372,11 @@ async function explicitSend(url, {
   manifestHint,
   cookieStoreId,
 } = {}) {
-  if (!toGrabUrl(url) || isLoopbackOrLinkLocalUrl(url)) return;
+  if (!toGrabUrl(url)) return;
+  if (isLoopbackOrLinkLocalUrl(url)) {
+    await flagTab(tabId, "This local address cannot be sent to Grab.");
+    return;
+  }
   // The warned-tab set is rebuilt from session storage after a worker restart.
   await warnedTabsReady;
   const referer = normalizeReferer(sourceReferer);
