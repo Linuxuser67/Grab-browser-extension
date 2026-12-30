@@ -2,6 +2,7 @@
 // Run with: node --test test/   (Node's built-in runner, no dependencies)
 const { test, describe, beforeEach } = require("node:test");
 const nodeCrypto = require("node:crypto");
+const { createFakeIndexedDB } = require("./fake-indexed-db");
 
 function createStatelessHello(secret, clientNonce, timestamp = Date.now()) {
   if (typeof clientNonce !== "string" || !/^[0-9a-f]{32}$/i.test(clientNonce)) {
@@ -177,6 +178,7 @@ function makeChrome(shared) {
   const downloads = shared.downloads || (shared.downloads = new Map());
   const syncSettings = shared.syncSettings || (shared.syncSettings = {});
   const localSettings = shared.localSettings || (shared.localSettings = {});
+  const indexedDB = shared.indexedDB || (shared.indexedDB = createFakeIndexedDB());
   const alarms = new Map();
   const calls = [];
 
@@ -305,6 +307,9 @@ function makeChrome(shared) {
       local: {
         get: async (defaults) => ({ ...defaults, ...localSettings }),
         set: async (obj) => Object.assign(localSettings, obj),
+        remove: async (keys) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) delete localSettings[key];
+        },
       },
       session: {
         QUOTA_BYTES: Number.isSafeInteger(shared.sessionQuota) ? shared.sessionQuota : 10 * 1024 * 1024,
@@ -369,19 +374,22 @@ function makeChrome(shared) {
       onResponseStarted: capture("webRequest.onResponseStarted"),
     },
   };
+  chrome._indexedDB = indexedDB;
   return chrome;
 }
 
 /// Load a fresh copy of the worker scripts against the given chrome mock.
 function loadBackground(chrome) {
   globalThis.chrome = chrome;
+  globalThis.indexedDB = chrome._indexedDB;
   // Default: a Grab that accepts every handoff and records the URL it got.
   // Tests must not depend on a real Grab listening on 127.0.0.1:9412; the HTTP
   // handoff suite installs its own fetch for failure cases.
   // A paired Grab answers the /hello challenge with the proof for the stored code.
   globalThis.fetch = async (url, opts) => {
     if (!opts || opts.method === "GET") {
-      const code = chrome._local && chrome._local.pairingCode;
+      const code = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+        (chrome._local && chrome._local.pairingCode);
       return helloReply(null, code || "00".repeat(32), undefined, opts?.headers?.["X-Grab-Client-Nonce"]);
     }
     const body = JSON.parse(opts.body);
@@ -2412,8 +2420,10 @@ describe("HTTP handoff to Grab", () => {
     };
   }
   // Cookie forwarding is opt-in now; handoff tests exercise it explicitly.
-  const pair = () =>
-    chrome.storage.local.set({ pairingCode: SECRET, forwardCookies: true });
+  const pair = async () => {
+    chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", SECRET);
+    await chrome.storage.local.set({ forwardCookies: true });
+  };
 
   /// Simulate a cold start: the first HTTP contact fails, the scheme handler
   /// launches Grab, and subsequent readiness checks and handoffs succeed.
@@ -2424,7 +2434,8 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (!grabUp) throw new Error("connection refused");
-        const secret = chrome._local.pairingCode;
+        const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+          chrome._local.pairingCode;
         return helloReply(
           fetchCalls,
           secret || "00".repeat(32),

@@ -90,6 +90,15 @@ function createFakeIndexedDB() {
     peek(databaseName, storeName, key) {
       return databases.get(databaseName)?.stores.get(storeName)?.get(key);
     },
+    seed(databaseName, storeName, key, value) {
+      let state = databases.get(databaseName);
+      if (!state) {
+        state = { version: 1, stores: new Map() };
+        databases.set(databaseName, state);
+      }
+      if (!state.stores.has(storeName)) state.stores.set(storeName, new Map());
+      state.stores.get(storeName).set(key, value);
+    },
   };
 }
 
