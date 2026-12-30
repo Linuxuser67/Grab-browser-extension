@@ -553,6 +553,7 @@ describe("page response observation", () => {
     installPageSniffer(page);
 
     const channel = new MessageChannel();
+    try {
     const requestId = "ab".repeat(16);
     const messages = [];
     const waiters = [];
@@ -626,8 +627,10 @@ describe("page response observation", () => {
     });
     const rejectedResult = await rejected;
     assert.equal(rejectedResult.text, null);
-    channel.port1.close();
-    channel.port2.close();
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
+    }
   });
 
 
