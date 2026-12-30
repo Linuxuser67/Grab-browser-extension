@@ -297,7 +297,7 @@ async function interceptDownload(item) {
       await showPairingWarning(ctx, status);
     } else if (ctx.cookieWarning) {
       await showCookieWarning(ctx);
-    } else if (status === 200) {
+    } else if (status === 200 && globalWarningKind !== "download-recovery") {
       // Automatic interception has no source tab to scope its badge to. A
       // warning from an earlier intercept is global, so clear it only after an
       // unambiguously queued handoff with no remaining pairing/cookie warning.
