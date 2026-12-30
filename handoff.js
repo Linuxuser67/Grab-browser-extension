@@ -726,11 +726,23 @@ async function readCookies(url, storeId, ctx) {
   // that URL, so a page referrer (which may be absent or another host) must
   // not remove cookies the browser selected for the download.
   const interceptedDownload = ctx.interceptedDownload === true;
-  const sourceUrl = interceptedDownload ? null : await sourcePageUrl(ctx);
+  const sourceUrl = interceptedDownload ? parseHttpUrl(ctx.referer) : await sourcePageUrl(ctx);
   if (!interceptedDownload && !sourceUrl) {
     ctx.cookieWarning = COOKIE_WARNINGS.sourceUnknown;
     return [];
   }
+  // cookies.getAll({ url }) is destination-scoped, but it does not reproduce
+  // the initiating request's SameSite context. Without a trustworthy same-
+  // origin referrer, Strict cookies must not cross the browser/app boundary.
+  // Exact-origin matching is intentionally conservative: without a public
+  // suffix list, treating sibling subdomains as same-site would be unsafe.
+  const destinationUrl = interceptedDownload ? parseHttpUrl(url) : null;
+  const allowStrictCookies = !!(
+    interceptedDownload &&
+    sourceUrl &&
+    destinationUrl &&
+    sourceUrl.origin === destinationUrl.origin
+  );
   const filter = storeId ? { url, storeId } : { url };
   let all;
   try {
@@ -744,10 +756,12 @@ async function readCookies(url, storeId, ctx) {
 
   const partitioned = all.filter((cookie) => cookie.partitionKey != null);
   const nonPartitioned = all.filter((cookie) => cookie.partitionKey == null);
-  const inSourceScope = interceptedDownload
-    ? nonPartitioned
-    : nonPartitioned.filter((cookie) =>
-      cookieDomainMatchesSource(cookie, sourceUrl.hostname));
+  const inSourceScope = nonPartitioned.filter((cookie) => {
+    if (interceptedDownload) {
+      return allowStrictCookies || String(cookie.sameSite).toLowerCase() !== "strict";
+    }
+    return cookieDomainMatchesSource(cookie, sourceUrl.hostname);
+  });
   if (partitioned.length > 0) {
     const partitionWarning =
       `${partitioned.length} partitioned cookie(s) were not forwarded because Grab's cookie-file format cannot preserve their partition isolation.`;
