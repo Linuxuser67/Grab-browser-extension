@@ -195,6 +195,8 @@ function makeChrome(shared) {
           ) {
             item.startTime = new Date().toISOString();
           }
+          // DownloadItem.state is always present in the real Downloads API.
+          if (item && item.state === undefined) item.state = "in_progress";
           return fn(item);
         };
         return;
@@ -245,18 +247,18 @@ function makeChrome(shared) {
       pause: async (id) => {
         calls.push(["pause", id]);
         const item = downloads.get(id);
-        if (!item || item.state !== "in_progress" || item.paused === true) {
+        if (item && (item.state !== "in_progress" || item.paused === true)) {
           throw new Error("download cannot be paused");
         }
-        item.paused = true;
+        if (item) item.paused = true;
       },
       resume: async (id) => {
         calls.push(["resume", id]);
         const item = downloads.get(id);
-        if (!item || item.state !== "in_progress" || item.paused !== true) {
+        if (item && (item.state !== "in_progress" || item.paused !== true)) {
           throw new Error("download is not paused");
         }
-        item.paused = false;
+        if (item) item.paused = false;
       },
       cancel: async (id) => calls.push(["cancel", id]),
       removeFile: async (id) => calls.push(["removeFile", id]),
@@ -622,6 +624,7 @@ describe("size-wait interception", () => {
     id,
     url: "https://example.com/big.iso",
     fileSize: -1,
+    state: "in_progress",
     startTime: new Date().toISOString(),
   });
 
@@ -1449,6 +1452,7 @@ describe("master interception toggle", () => {
     id,
     url: "https://example.com/file.zip",
     fileSize: 200 * MiB,
+    state: "in_progress",
     startTime: new Date().toISOString(),
   });
 

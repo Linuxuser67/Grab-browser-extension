@@ -51,13 +51,13 @@ async function removeBrowserCopy(id) {
 /// Pause only an active browser download. If it already completed, is already
 /// paused by the user, disappeared, or cannot be paused, leave it to the browser
 /// and do not send a duplicate request to Grab.
-async function pauseBrowserDownload(id) {
+async function pauseBrowserDownload(item) {
+  // DownloadItem events and downloads.search both provide the current state.
+  // Use that already-fetched snapshot instead of making a second state query
+  // that can race a fast completion between the query and pause call.
+  if (!item || item.state !== "in_progress" || item.paused === true) return false;
   try {
-    const [current] = await chrome.downloads.search({ id });
-    if (!current || current.state !== "in_progress" || current.paused === true) {
-      return false;
-    }
-    await chrome.downloads.pause(id);
+    await chrome.downloads.pause(item.id);
     return true;
   } catch {
     return false;
@@ -154,7 +154,7 @@ async function interceptDownload(item) {
   // Stop the browser transfer before the hello check and POST. Otherwise a
   // fast browser download can complete while Grab's confirmation is pending,
   // leaving both the browser file and Grab's queued download.
-  if (!(await pauseBrowserDownload(item.id))) return;
+  if (!(await pauseBrowserDownload(item))) return;
 
   let browserCopyHandled = false;
   try {
