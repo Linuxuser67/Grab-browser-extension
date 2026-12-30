@@ -5507,6 +5507,59 @@ describe("HTTP handoff to Grab", () => {
     assert.match(ctx.cookieWarning, /Cookie access is not granted/);
   });
 
+  test("cookie forwarding only includes cookies shared with the requesting page", async () => {
+    await pair();
+    mockPairedGrab();
+    chrome.permissions = { contains: async () => true };
+    chrome.cookies.getAll = async () => [
+      {
+        name: "shared-domain",
+        value: "shared",
+        domain: ".example.com",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+      },
+      {
+        name: "destination-host-only",
+        value: "destination",
+        domain: "cdn.example.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      },
+      {
+        name: "unrelated-domain",
+        value: "attacker",
+        domain: ".attacker.example",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+      },
+      {
+        name: "source-host-only",
+        value: "source",
+        domain: "www.example.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      },
+    ];
+
+    const ctx = { referer: "https://www.example.com/watch" };
+    assert.equal(
+      await bg.handOff("https://cdn.example.com/stream.m3u8", ctx, [0, 0]),
+      true,
+    );
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.deepEqual(
+      JSON.parse(post.opts.body).cookies.map((cookie) => cookie.name),
+      ["shared-domain"],
+      "only a domain cookie that applies to both hosts is forwarded",
+    );
+    assert.match(ctx.cookieWarning, /requesting page/i);
+  });
+
   test("cookie preflight failure does not block cold-start Referer delivery", async () => {
     await pair();
     chrome.permissions = { contains: async () => true };
