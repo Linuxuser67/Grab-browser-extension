@@ -140,6 +140,8 @@ const LEGACY_CAPTION_CAP = 4;
 const COOKIE_WARNINGS = Object.freeze({
   permission:
     "Cookie access is not granted. Grant the extension's optional Cookies permission in Options to forward site authentication.",
+  authenticationInfo:
+    "Firefox authentication-information consent is not granted. The URL was sent without site cookies; turn cookie sharing off and on in Options to grant consent.",
   incognito: "Incognito cookie forwarding is disabled; Grab received the URL without cookies.",
   readFailure:
     "Grab could not read this site's cookies. Check the extension's optional Cookies permission or browser first-party isolation settings; the URL was sent without cookies.",
@@ -778,6 +780,13 @@ async function resolveHandoffCookies(url, ctx, secret) {
     ctx.preparedCookies = undefined;
     return [];
   }
+  if (!(await hasAuthenticationInfoConsent())) {
+    // Firefox's data-collection opt-in is distinct from the Cookies permission.
+    // Existing installs that have not granted it must remain URL-only.
+    ctx.preparedCookies = undefined;
+    ctx.cookieWarning = COOKIE_WARNINGS.authenticationInfo;
+    return [];
+  }
   if (!cookiePermissionAllowsRead(await hasCookiePermission())) {
     // Pairing alone is not enough: cookie forwarding also needs permission.
     ctx.cookieWarning = COOKIE_WARNINGS.permission;
@@ -961,7 +970,8 @@ async function postToGrab(url, ctx = {}) {
     if (
       sentCookieCount > 0 &&
       (!(await loadForwardCookies()) ||
-        !cookiePermissionAllowsRead(await hasCookiePermission()))
+        !cookiePermissionAllowsRead(await hasCookiePermission()) ||
+        !(await hasAuthenticationInfoConsent()))
     ) {
       request = await buildSignedRequest(
         url, [], userAgent, requestMetadata, captions, secret,

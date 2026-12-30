@@ -32,6 +32,51 @@ const SHARED_DEFAULTS = {
 /// (pairing) permissions it is the only broad access the extension asks for.
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
 
+/// Firefox's built-in data-collection consent is separate from optional
+/// extension permissions. Chromium does not expose getBrowserInfo(), so its
+/// cookie permission path remains unchanged.
+function isFirefoxBrowser() {
+  return typeof browser !== "undefined" &&
+    typeof browser.runtime?.getBrowserInfo === "function";
+}
+
+function supportsFirefoxDataCollectionPermissions() {
+  return isFirefoxBrowser() &&
+    typeof browser.permissions?.request === "function" &&
+    typeof browser.permissions?.getAll === "function";
+}
+
+/// Fail closed on Firefox when authentication data consent is absent or
+/// its current state cannot be read. On Chromium this category is not used.
+async function hasAuthenticationInfoConsent() {
+  if (!isFirefoxBrowser()) return true;
+  if (typeof browser.permissions?.getAll !== "function") return false;
+  try {
+    const permissions = await browser.permissions.getAll();
+    return Array.isArray(permissions.data_collection) &&
+      permissions.data_collection.includes("authenticationInfo");
+  } catch {
+    return false;
+  }
+}
+
+/// Must be invoked directly from the user action that enables cookie sharing.
+/// Firefox requires a data_collection-only request, separate from optional
+/// permissions/origins requested through chrome.permissions.
+function requestAuthenticationInfoConsent() {
+  if (!isFirefoxBrowser()) return Promise.resolve(true);
+  if (!supportsFirefoxDataCollectionPermissions()) return Promise.resolve(false);
+  try {
+    return Promise.resolve(
+      browser.permissions.request({
+        data_collection: ["authenticationInfo"],
+      }),
+    ).then(Boolean, () => false);
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
 /// Count the UTF-8 bytes that are sent or persisted for a string.
 let utf8Encoder = null;
 function utf8Bytes(value) {

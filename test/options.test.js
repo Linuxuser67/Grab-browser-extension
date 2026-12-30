@@ -52,6 +52,8 @@ function makeOptions({
   failSavePairing = false,
   delayPermissionRequest = false,
   timeoutImmediately = false,
+  firefox = false,
+  authenticationInfoPermission = false,
 } = {}) {
   const elements = new Map();
   const pendingMessages = [];
@@ -100,6 +102,7 @@ function makeOptions({
       })
     : null;
   let userGestureActive = false;
+  let dataCollectionConsentGranted = authenticationInfoPermission;
   let releaseCalls = 0;
   // Local storage holds the pairing code and the cookie-forwarding toggle.
   const local = { pairingCode: storedCode, forwardCookies };
@@ -145,12 +148,38 @@ function makeOptions({
     },
   };
 
+  const browser = firefox ? {
+    runtime: { getBrowserInfo: async () => ({ name: "Firefox" }) },
+    permissions: {
+      request: async (query) => {
+        requests.push(query);
+        permissionGestures.push(userGestureActive);
+        permissionRequestStartedResolve();
+        if (permissionRequestGate) await permissionRequestGate;
+        if (
+          Array.isArray(query?.data_collection) &&
+          query.data_collection.includes("authenticationInfo")
+        ) {
+          dataCollectionConsentGranted = authenticationInfoPermission;
+          return authenticationInfoPermission;
+        }
+        return false;
+      },
+      getAll: async () => ({
+        data_collection: dataCollectionConsentGranted
+          ? ["authenticationInfo"]
+          : [],
+      }),
+    },
+  } : undefined;
+
   const normalizePairingCode = (raw) =>
     String(raw || "").replaceAll(" ", "").replaceAll("\n", "").replaceAll("\t", "").toLowerCase();
   const pairingCodePattern = /^[0-9a-f]{64}$/;
   const context = vm.createContext({
     document,
     chrome,
+    browser,
     // Real timeout unless a test wants to fire the deadline by hand.
     setTimeout: timeoutImmediately
       ? (fn) => timeouts.push(fn)
@@ -660,4 +689,71 @@ describe("pairing permission scope", () => {
     assert.equal(ui.requests.length, 1);
     assert.equal(ui.local.forwardCookies, true);
   });
+});
+
+
+test("existing Firefox cookie sharing is disabled until authenticationInfo consent is granted again", async () => {
+  const ui = makeOptions({
+    firefox: true,
+    forwardCookies: true,
+    authenticationInfoPermission: false,
+  });
+  await waitFor(
+    () => ui.elements.get("forwardCookiesStatus").textContent.includes("Firefox"),
+    "legacy sharing state did not request renewed Firefox consent",
+  );
+
+  assert.equal(ui.elements.get("forwardCookies").checked, false);
+  assert.equal(ui.local.forwardCookies, false);
+});
+
+test("enabling Firefox cookie sharing requests authenticationInfo consent and cookie access in the user gesture", async () => {
+  const ui = makeOptions({
+    firefox: true,
+    forwardCookies: false,
+    cookiePermission: true,
+    authenticationInfoPermission: true,
+  });
+  await waitFor(() => ui.elements.get("forwardCookiesStatus"));
+
+  const toggle = ui.elements.get("forwardCookies");
+  toggle.checked = true;
+  ui.setUserGestureActive(true);
+  const changing = toggle.listeners.get("change")();
+  ui.setUserGestureActive(false);
+  await changing;
+
+  const requests = JSON.parse(JSON.stringify(ui.requests));
+  assert.ok(requests.some((request) =>
+    Array.isArray(request.data_collection) &&
+    request.data_collection.includes("authenticationInfo")
+  ));
+  assert.ok(requests.some((request) =>
+    Array.isArray(request.permissions) &&
+    request.permissions.includes("cookies")
+  ));
+  assert.deepEqual(ui.permissionGestures, [true, true]);
+  assert.equal(ui.local.forwardCookies, true);
+});
+
+test("declining Firefox authenticationInfo consent keeps cookie sharing disabled", async () => {
+  const ui = makeOptions({
+    firefox: true,
+    forwardCookies: false,
+    cookiePermission: true,
+    authenticationInfoPermission: false,
+  });
+  const toggle = ui.elements.get("forwardCookies");
+  toggle.checked = true;
+  ui.setUserGestureActive(true);
+  const changing = toggle.listeners.get("change")();
+  ui.setUserGestureActive(false);
+  await changing;
+
+  assert.equal(toggle.checked, false);
+  assert.equal(ui.local.forwardCookies, false);
+  assert.match(
+    ui.elements.get("forwardCookiesStatus").textContent,
+    /authentication[- ]information|authenticationInfo/i,
+  );
 });

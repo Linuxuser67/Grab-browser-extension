@@ -373,7 +373,11 @@ function loadBackground(chrome) {
   const worker = { exports: {} };
   // Bind the mock to this worker. Pending async callbacks from earlier tests
   // must not start writing into whichever mock happens to be global later.
-  new Function("module", "chrome", BG_SOURCE)(worker, chrome);
+  new Function("module", "chrome", "browser", BG_SOURCE)(
+    worker,
+    chrome,
+    chrome._browser,
+  );
   if (!worker.exports._test || typeof worker.exports._test !== "object") {
     throw new Error("background test hooks were not exported");
   }
@@ -6646,5 +6650,69 @@ describe("completed browser downloads survive a queued handoff", () => {
       false,
       "the claim is released",
     );
+  });
+});
+
+
+describe("Firefox cookie data consent", () => {
+  test("does not read site cookies without authenticationInfo consent", async () => {
+    const chrome = makeChrome();
+    Object.assign(chrome._local, pairedLocal());
+    let cookieReads = 0;
+    chrome.cookies.getAll = async () => {
+      cookieReads += 1;
+      return [{
+        name: "sid",
+        value: "cookie-secret",
+        domain: "example.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome._browser = {
+      runtime: { getBrowserInfo: async () => ({ name: "Firefox" }) },
+      permissions: { getAll: async () => ({ data_collection: [] }) },
+    };
+    const bg = loadBackground(chrome);
+    const ctx = {};
+
+    await bg.postToGrab("https://example.com/video.m3u8", ctx);
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
+    assert.equal(cookieReads, 0);
+    assert.deepEqual(handoff.cookies, []);
+    assert.match(ctx.cookieWarning, /authentication[- ]information|authenticationInfo/i);
+  });
+
+  test("reads and forwards site cookies after authenticationInfo consent", async () => {
+    const chrome = makeChrome();
+    Object.assign(chrome._local, pairedLocal());
+    let cookieReads = 0;
+    chrome.cookies.getAll = async () => {
+      cookieReads += 1;
+      return [{
+        name: "sid",
+        value: "cookie-secret",
+        domain: "example.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome._browser = {
+      runtime: { getBrowserInfo: async () => ({ name: "Firefox" }) },
+      permissions: {
+        getAll: async () => ({ data_collection: ["authenticationInfo"] }),
+      },
+    };
+    const bg = loadBackground(chrome);
+
+    await bg.postToGrab("https://example.com/video.m3u8", {});
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
+    assert.equal(cookieReads, 1);
+    assert.equal(handoff.cookies.length, 1);
+    assert.equal(handoff.cookies[0].name, "sid");
   });
 });
