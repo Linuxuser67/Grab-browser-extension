@@ -250,10 +250,11 @@ const KEEPALIVE_INTERVAL_MS = 20_000;
 /// confirm wait below can last two minutes while the user reads Grab's dialog.
 /// Best effort only: Chrome's documentation also lists "a fetch() response
 /// takes more than 30 seconds to arrive" as a termination condition, and
-/// whether pings defer that one is unverified. If the worker is stopped
-/// anyway, the browser download is simply left alone (it is cancelled only
-/// after Grab answers 200). A protocol that returns before the user answers
-/// would remove this wait; the current protocol waits for the user's decision.
+/// whether pings defer that one is unverified. If the worker stops while an
+/// automatic download is paused, intercept.js has already persisted its id in
+/// storage.local; the next worker activation resumes it unless Grab accepted
+/// the handoff. A protocol that returns before the user answers would remove
+/// this wait; the current protocol waits for the user's decision.
 async function withWorkerKeepAlive(task, intervalMs = KEEPALIVE_INTERVAL_MS) {
   const ping = () => {
     try {
