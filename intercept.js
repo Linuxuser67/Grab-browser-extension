@@ -148,10 +148,10 @@ async function interceptDownload(item) {
   const ctx = {
     incognito: item.incognito === true,
     cookieStoreId: item.cookieStoreId,
-    // Keep the source only inside the worker for cookie-scope checks. The
-    // referer sent to Grab is separately normalized to its origin.
-    sourceUrl: item.referrer,
+    // The browser has already selected cookies for the destination URL;
+    // the referrer is forwarded separately as a normalized origin.
     referer: item.referrer,
+    interceptedDownload: true,
     requirePairing: true,
   };
   // Stop the browser transfer before the hello check and POST. Otherwise a
