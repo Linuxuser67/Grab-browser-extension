@@ -7201,6 +7201,80 @@ describe("automatic interception cookie scope", () => {
     );
     assert.equal(result.browserCopyCancelled, true);
   });
+
+  test("omits Strict cookies when the automatic download has no referrer", async () => {
+    const strictCookie = { ...destinationCookie, sameSite: "strict" };
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.cookies.getAll = async () => [strictCookie];
+    loadBackground(chrome);
+    const item = {
+      id: 902,
+      url: downloadUrl,
+      finalUrl: downloadUrl,
+      fileSize: 1024,
+      state: "in_progress",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(item.id, { ...item, paused: false });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    const post = chrome._calls.find(([name]) => name === "handoff");
+    assert.deepEqual(post[2].cookies, []);
+  });
+
+  test("omits Strict cookies when the automatic download referrer is cross-site", async () => {
+    const strictCookie = { ...destinationCookie, sameSite: "strict" };
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.cookies.getAll = async () => [strictCookie];
+    loadBackground(chrome);
+    const item = {
+      id: 903,
+      url: downloadUrl,
+      finalUrl: downloadUrl,
+      referrer: "https://unrelated.example.org/watch",
+      fileSize: 1024,
+      state: "in_progress",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(item.id, { ...item, paused: false });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    const post = chrome._calls.find(([name]) => name === "handoff");
+    assert.deepEqual(post[2].cookies, []);
+  });
+
+  test("keeps Strict cookies when the automatic download referrer is same-origin", async () => {
+    const strictCookie = { ...destinationCookie, sameSite: "strict" };
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.cookies.getAll = async () => [strictCookie];
+    loadBackground(chrome);
+    const item = {
+      id: 904,
+      url: downloadUrl,
+      finalUrl: downloadUrl,
+      referrer: "https://dl.example.test/watch",
+      fileSize: 1024,
+      state: "in_progress",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(item.id, { ...item, paused: false });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    const post = chrome._calls.find(([name]) => name === "handoff");
+    assert.deepEqual(post[2].cookies.map((cookie) => cookie.name), ["download-session"]);
+  });
 });
 
 describe("paused automatic-download recovery", () => {

@@ -46,8 +46,8 @@ async function clearPausedBrowserDownload(id) {
 }
 
 /// Resume downloads whose previous worker died after pausing them.
-/// Individual items that cannot be resumed stay marked and raise a warning;
-/// they must not block unrelated automatic interceptions.
+/// Returns false when storage or a download state is unavailable, so new
+/// automatic interceptions stay in the browser until recovery can be retried.
 async function recoverPausedBrowserDownloads() {
   let stored;
   try {
@@ -57,7 +57,6 @@ async function recoverPausedBrowserDownloads() {
   }
   if (!stored || typeof stored !== "object") return false;
 
-  let recoveryWarning = false;
   for (const [key, value] of Object.entries(stored)) {
     if (!key.startsWith(PAUSED_BROWSER_DOWNLOAD_PREFIX)) continue;
     const id = Number(key.slice(PAUSED_BROWSER_DOWNLOAD_PREFIX.length));
@@ -98,30 +97,7 @@ async function recoverPausedBrowserDownloads() {
       if (!(await clearPausedBrowserDownload(id))) return false;
       continue;
     }
-    if (!(await resumeBrowserDownload(id))) {
-      // Keep the marker so a later worker activation can retry the item.
-      recoveryWarning = true;
-    }
-  }
-
-  if (recoveryWarning) {
-    try {
-      await flagTab(
-        undefined,
-        "A browser download could not be resumed. Check the browser downloads list; other downloads will continue to be sent to Grab.",
-        "download-recovery",
-      );
-    } catch {
-      // Warning persistence is best effort and must not gate new interceptions.
-    }
-  } else {
-    // A later worker may have resumed every marked item; clear only this
-    // recovery warning, never a separate pairing or cookie warning.
-    try {
-      await clearGlobalWarning(currentGlobalWarningRevision(), "download-recovery");
-    } catch {
-      // Recovery succeeded even if warning cleanup is temporarily unavailable.
-    }
+    if (!(await resumeBrowserDownload(id))) return false;
   }
   return true;
 }
@@ -299,7 +275,7 @@ async function interceptDownload(item) {
       await showPairingWarning(ctx, status);
     } else if (ctx.cookieWarning) {
       await showCookieWarning(ctx);
-    } else if (status === 200 && globalWarningKind !== "download-recovery") {
+    } else if (status === 200) {
       // Automatic interception has no source tab to scope its badge to. A
       // warning from an earlier intercept is global, so clear it only after an
       // unambiguously queued handoff with no remaining pairing/cookie warning.
