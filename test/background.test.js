@@ -7215,6 +7215,63 @@ describe("paused automatic-download recovery", () => {
     startTime: new Date().toISOString(),
   });
 
+  test("one paused download that cannot resume does not block later automatic interceptions", async () => {
+    const stuckId = 916;
+    const nextId = 917;
+    const chrome = makeChrome({
+      localSettings: {
+        ...pairedLocal(),
+        forwardCookies: false,
+        [storageKey(stuckId)]: true,
+      },
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+      downloads: new Map([[stuckId, { ...download(stuckId), paused: true }]]),
+    });
+    const originalResume = chrome.downloads.resume;
+    chrome.downloads.resume = async (id) => {
+      if (id === stuckId) throw new Error("browser refused to resume this download");
+      return originalResume(id);
+    };
+    loadBackground(chrome);
+
+    const originalFetch = globalThis.fetch;
+    let handoffPosts = 0;
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method === "POST") {
+        handoffPosts += 1;
+        return { status: 202, ok: true, headers: { get: () => null } };
+      }
+      return originalFetch(url, options);
+    };
+
+    try {
+      const item = download(nextId);
+      chrome._downloads.set(nextId, { ...item, paused: false });
+      await chrome._listeners["downloads.onCreated"](item);
+
+      assert.equal(
+        handoffPosts,
+        1,
+        "a single failed recovery does not disable interception of an unrelated download",
+      );
+      assert.equal(
+        chrome._local[storageKey(stuckId)],
+        true,
+        "the unresolved pause marker remains for a later recovery attempt",
+      );
+      assert.ok(
+        chrome._calls.some(([name, args]) =>
+          name === "action.setTitle" &&
+          typeof args.title === "string" &&
+          /could not be resumed/i.test(args.title)
+        ),
+        "the worker surfaces a warning about the download it could not resume",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("persists a paused download while Grab is deciding and clears it after resume", async () => {
     const id = 911;
     const chrome = makeChrome({
