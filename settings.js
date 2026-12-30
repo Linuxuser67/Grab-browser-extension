@@ -154,7 +154,10 @@ function bindSettingsForm(doc) {
     const settings = await getSettings();
     applyLoaded("intercept", "interceptDownloads", "checked", settings.interceptDownloads);
     applyLoaded("skip", "skipTypes", "value", settings.skipTypes);
-    applyLoaded("menu", "showContextMenu", "checked", settings.showContextMenu);
+    // The context-menu toggle is exposed only on the full options page.
+    if (els.menu) {
+      applyLoaded("menu", "showContextMenu", "checked", settings.showContextMenu);
+    }
     // "On" with no webRequest/page access detects nothing: show it off.
     // A missing scripting grant only disables the page detectors, so it
     // must not show webRequest detection as off.
@@ -240,6 +243,7 @@ function bindSettingsForm(doc) {
     minSize: ["minSizeMB", "value"],
   };
   for (const [control, [setting, property]] of Object.entries(settingControls)) {
+    if (!els[control]) continue;
     // Mark the control touched as soon as the user edits it, so a slow
     // initial load cannot overwrite typed text before blur fires change.
     els[control].addEventListener("input", () => touched.add(control));
