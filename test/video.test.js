@@ -6583,7 +6583,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
     assert.ok(items.every((i) => i.parentId === undefined || i.parentId === "grabVideos"));
     assert.ok(ids.has("grabVideos"));
     assert.deepEqual(rowsOf(items).map((i) => i.title), [
-      "clip.mp4 • 1080p",
+      "cdn.example.com · clip.mp4 • 1080p",
     ]);
     assert.ok(items.every((i) => i.enabled !== false));
   });
@@ -6620,7 +6620,24 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       }],
       title: "Shared page title",
     });
-    assert.deepEqual(rowsOf(items).map((item) => item.title), ["Lecture Two"]);
+    assert.deepEqual(rowsOf(items).map((item) => item.title), [
+      "cdn.example.com · Lecture Two",
+    ]);
+  });
+
+  test("long direct-media host labels preserve the destination suffix", async () => {
+    const { items } = await build({
+      manifestUrl: null,
+      videos: [{
+        src: "https://trusted.com.attacker.example.com/media/opaque.mp4",
+        blob: false,
+        title: "Lecture",
+      }],
+      title: "Shared page title",
+    });
+    assert.deepEqual(rowsOf(items).map((item) => item.title), [
+      "…attacker.example.com · Lecture",
+    ]);
   });
 
   test("a click on a row sends that row's URL to Grab", async () => {
