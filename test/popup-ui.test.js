@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { JSDOM } = require("jsdom");
 
 const html = fs.readFileSync(path.join(__dirname, "..", "popup.html"), "utf8");
 const js = fs.readFileSync(path.join(__dirname, "..", "popup.js"), "utf8");
@@ -65,9 +66,17 @@ test("popup and options documents declare their language, and the popup has a ti
   assert.match(optionsHtml, /<html lang="en">/);
 });
 
-test("right-click menu setting is available only in the options page", () => {
+test("right-click menu setting is available from both extension settings pages", () => {
   const optionsHtml = fs.readFileSync(path.join(__dirname, "..", "options.html"), "utf8");
+  const popupDocument = new JSDOM(html).window.document;
+  const optionsDocument = new JSDOM(optionsHtml).window.document;
+  const popupToggle = popupDocument.querySelector('input[type="checkbox"]#showContextMenu');
+  const optionsToggle = optionsDocument.querySelector('input[type="checkbox"]#showContextMenu');
 
-  assert.doesNotMatch(html, /id="showContextMenu"/, "popup should not contain the context-menu setting");
-  assert.match(optionsHtml, /id="showContextMenu"/, "options page should retain the context-menu setting");
+  assert.ok(popupToggle, "popup settings should expose the right-click menu preference");
+  assert.ok(optionsToggle, "the full Options page should retain the right-click menu preference");
+  assert.match(
+    popupToggle.closest("label").textContent,
+    /Show “Download with Grab” in the right-click menu/,
+  );
 });

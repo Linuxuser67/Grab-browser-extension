@@ -774,3 +774,18 @@ test("releaseUnusedPermissions stops waiting when the worker never answers", asy
     { permissions: ["webRequest", "cookies"], origins: ORIGINS },
   ]);
 });
+
+test("the popup context-menu preference loads and saves through the shared settings form", async () => {
+  const { state, elements, context, doc } = setup({ sync: { showContextMenu: false } });
+  context.bindSettingsForm(doc);
+  await tick();
+  await tick();
+
+  const menu = elements.get("showContextMenu");
+  assert.equal(menu.checked, false, "the popup should show the stored preference");
+
+  menu.checked = true;
+  await menu.listeners.get("change")();
+
+  assert.equal(state.sync.showContextMenu, true, "changing the popup toggle should persist the preference");
+});
