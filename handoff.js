@@ -440,6 +440,10 @@ async function assertGrabListening(ctx) {
     ctx.helloRedirected = true;
     throw new Error("Grab's local hello endpoint redirected.");
   }
+  if (hello.response?.status === 429) {
+    ctx.helloRateLimited = true;
+    throw new Error("Grab's local hello endpoint is rate-limited.");
+  }
   if (!isExpectedUnpairedHello(hello)) {
     ctx.helloUnrecognized = true;
     throw new Error("Grab's local hello endpoint returned an unexpected response.");
@@ -882,7 +886,9 @@ async function postToGrab(url, ctx = {}) {
       // This identifies the expected endpoint but does not authenticate it.
       await assertGrabListening(ctx);
     } catch {
-      return ctx.helloRedirected || ctx.helloUnrecognized ? STATUS_UNVERIFIED : 0;
+      return ctx.helloRedirected || ctx.helloUnrecognized || ctx.helloRateLimited
+        ? STATUS_UNVERIFIED
+        : 0;
     }
   } else {
     let verification;
@@ -1625,6 +1631,13 @@ async function readGrabStatus(secret) {
     hello = await fetchGrabHello();
   } catch {
     return { state: "down" };
+  }
+
+  // Grab's explicit 503 is its documented response when it has no pairing
+  // secret. Report the reachable app as unpaired rather than as an unknown
+  // listener; other non-success responses remain unverified.
+  if (!secret && hello.response.status === 503) {
+    return { state: "running-unpaired" };
   }
 
   // A response means the local endpoint is reachable, even if it cannot be
