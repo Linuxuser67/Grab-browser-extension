@@ -140,44 +140,39 @@ async function removeLegacyPairingSecret() {
 /// transaction rechecks the store before migrating so a concurrent new save
 /// cannot be overwritten by a stale legacy value.
 async function loadPairingSecret() {
-  try {
-    const database = await openPairingSecretDatabase();
-    const readTransaction = database.transaction(PAIRING_SECRET_STORE, "readonly");
-    const readDone = pairingSecretTransactionDone(readTransaction);
-    const storedRequest = readTransaction.objectStore(PAIRING_SECRET_STORE)
-      .get(PAIRING_SECRET_KEY);
-    const [stored] = await Promise.all([
-      pairingSecretRequestResult(storedRequest),
-      readDone,
-    ]);
+  const database = await openPairingSecretDatabase();
+  const readTransaction = database.transaction(PAIRING_SECRET_STORE, "readonly");
+  const readDone = pairingSecretTransactionDone(readTransaction);
+  const storedRequest = readTransaction.objectStore(PAIRING_SECRET_STORE)
+    .get(PAIRING_SECRET_KEY);
+  const [stored] = await Promise.all([
+    pairingSecretRequestResult(storedRequest),
+    readDone,
+  ]);
 
-    if (typeof stored === "string") {
-      await removeLegacyPairingSecret();
-      return normalizeStoredPairingSecret(stored);
-    }
-
-    const legacy = await chrome.storage.local.get({ pairingCode: "" });
-    const legacyCode = normalizeStoredPairingSecret(legacy.pairingCode);
-    const transaction = database.transaction(PAIRING_SECRET_STORE, "readwrite");
-    const done = pairingSecretTransactionDone(transaction);
-    const store = transaction.objectStore(PAIRING_SECRET_STORE);
-    let selected = "";
-    const currentRequest = store.get(PAIRING_SECRET_KEY);
-    currentRequest.onsuccess = () => {
-      if (typeof currentRequest.result === "string") {
-        selected = normalizeStoredPairingSecret(currentRequest.result);
-      } else {
-        selected = legacyCode;
-        store.put(selected, PAIRING_SECRET_KEY);
-      }
-    };
-    await done;
+  if (typeof stored === "string") {
     await removeLegacyPairingSecret();
-    return selected;
-  } catch {
-    // An unreadable secret is unpaired; never fall back to exposed storage.
-    return "";
+    return normalizeStoredPairingSecret(stored);
   }
+
+  const legacy = await chrome.storage.local.get({ pairingCode: "" });
+  const legacyCode = normalizeStoredPairingSecret(legacy.pairingCode);
+  const transaction = database.transaction(PAIRING_SECRET_STORE, "readwrite");
+  const done = pairingSecretTransactionDone(transaction);
+  const store = transaction.objectStore(PAIRING_SECRET_STORE);
+  let selected = "";
+  const currentRequest = store.get(PAIRING_SECRET_KEY);
+  currentRequest.onsuccess = () => {
+    if (typeof currentRequest.result === "string") {
+      selected = normalizeStoredPairingSecret(currentRequest.result);
+    } else {
+      selected = legacyCode;
+      store.put(selected, PAIRING_SECRET_KEY);
+    }
+  };
+  await done;
+  await removeLegacyPairingSecret();
+  return selected;
 }
 
 /// Save or clear the secret in extension-origin storage, then remove any

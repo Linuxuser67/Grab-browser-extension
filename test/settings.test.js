@@ -162,6 +162,20 @@ test("saving and clearing pairing secrets uses IndexedDB and sends a secret-free
   ]);
 });
 
+test("unavailable IndexedDB keeps optional permissions instead of assuming unpaired", async () => {
+  const { state, context, indexedDB } = setup({
+    local: { pairingCode: "cd".repeat(32) },
+  });
+  indexedDB.open = () => {
+    throw new Error("IndexedDB unavailable");
+  };
+
+  await context.releaseUnusedPermissions();
+
+  assert.deepEqual(state.removedPermissions, []);
+  assert.deepEqual(state.removedOrigins, []);
+});
+
 test("a malformed legacy pairing value is discarded during migration", async () => {
   const { state, context, indexedDB } = setup({
     local: { pairingCode: "not-a-pairing-code" },

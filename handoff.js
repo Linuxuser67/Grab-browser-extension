@@ -181,7 +181,12 @@ const STATUS_MAYBE_SENT = -2;
 /// The pairing secret is only stored in extension-origin IndexedDB. Content
 /// scripts execute at page origins and cannot read this database.
 async function getPairingCode() {
-  return loadPairingSecret();
+  try {
+    return await loadPairingSecret();
+  } catch {
+    // An unreadable pairing store is unpaired for handoff purposes.
+    return "";
+  }
 }
 
 function hexToBytes(hex) {

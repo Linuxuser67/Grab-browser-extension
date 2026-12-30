@@ -63,7 +63,7 @@ restrictContentScriptStorage(chrome.storage.sync);
 
 // Migrate old installations early, before an Options page or handoff needs
 // the code. getPairingCode() shares the same migration path and fails closed.
-void loadPairingSecret();
+void loadPairingSecret().catch(() => {});
 
 
 // Browser startup time (Varia pattern): chrome.downloads.onCreated can re-fire
