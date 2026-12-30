@@ -172,8 +172,7 @@ test("unavailable IndexedDB keeps optional permissions instead of assuming unpai
 
   await context.releaseUnusedPermissions();
 
-  assert.deepEqual(state.removedPermissions, []);
-  assert.deepEqual(state.removedOrigins, []);
+  assert.deepEqual(state.removals, [], "unknown pairing state must not release any permission");
 });
 
 test("a malformed legacy pairing value is discarded during migration", async () => {
