@@ -184,29 +184,32 @@ const sizeWaitTimers = new Map();
 /// the restart-safe fallback because MV3 workers can be suspended at any time.
 function scheduleSizeWaitTimer(id, deadline) {
   const current = sizeWaitTimers.get(id);
-  if (current !== undefined) {
-    try { clearTimeout(current); } catch {}
+  if (current && current.deadline === deadline) return;
+  if (current) {
+    try { clearTimeout(current.timer); } catch {}
     sizeWaitTimers.delete(id);
   }
   try {
-    const timer = setTimeout(() => {
-      if (sizeWaitTimers.get(id) !== timer) return;
+    let timer;
+    timer = setTimeout(() => {
+      const scheduled = sizeWaitTimers.get(id);
+      if (!scheduled || scheduled.timer !== timer) return;
       sizeWaitTimers.delete(id);
       void decidePending(id).catch((error) => {
         console.error("Grab: could not process a size-wait timer", error);
       });
     }, Math.max(0, deadline - Date.now()));
-    sizeWaitTimers.set(id, timer);
+    sizeWaitTimers.set(id, { timer, deadline });
   } catch {
     // The Chrome alarm remains responsible if the in-worker timer is unavailable.
   }
 }
 
 function clearSizeWaitTimer(id) {
-  const timer = sizeWaitTimers.get(id);
-  if (timer === undefined) return;
+  const scheduled = sizeWaitTimers.get(id);
+  if (!scheduled) return;
   sizeWaitTimers.delete(id);
-  try { clearTimeout(timer); } catch {}
+  try { clearTimeout(scheduled.timer); } catch {}
 }
 
 async function isPending(id) {
