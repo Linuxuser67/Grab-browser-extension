@@ -61,17 +61,26 @@ async function hasAuthenticationInfoConsent() {
 }
 
 /// Must be invoked directly from the user action that enables cookie sharing.
-/// Firefox requires a data_collection-only request, separate from optional
-/// permissions/origins requested through chrome.permissions.
-function requestAuthenticationInfoConsent() {
-  if (!isFirefoxBrowser()) return Promise.resolve(true);
-  if (!supportsFirefoxDataCollectionPermissions()) return Promise.resolve(false);
+/// Firefox accepts ordinary optional permissions, host origins, and the
+/// authenticationInfo data-collection category in one atomic permission request.
+function requestCookieForwardingPermissions() {
+  const firefox = isFirefoxBrowser();
+  const permissionsApi = firefox ? browser.permissions : chrome.permissions;
+  const request = permissionsApi?.request;
+  // Preserve the legacy Chromium path where Permissions API prompting is
+  // unavailable; Firefox must fail closed because authenticationInfo cannot
+  // otherwise be explicitly granted.
+  if (typeof request !== "function") return Promise.resolve(!firefox);
+  if (firefox && !supportsFirefoxDataCollectionPermissions()) {
+    return Promise.resolve(false);
+  }
+  const details = {
+    permissions: ["cookies"],
+    origins: SHARED_PAGE_ORIGINS,
+    ...(firefox ? { data_collection: ["authenticationInfo"] } : {}),
+  };
   try {
-    return Promise.resolve(
-      browser.permissions.request({
-        data_collection: ["authenticationInfo"],
-      }),
-    ).then(Boolean, () => false);
+    return Promise.resolve(request.call(permissionsApi, details)).then(Boolean, () => false);
   } catch {
     return Promise.resolve(false);
   }
