@@ -1791,7 +1791,10 @@ describe("handoff tab separation (review fix 1)", () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     bg._setSleep(async () => {});
-    globalThis.fetch = async () => ({ status: 429, ok: false });
+    globalThis.fetch = async (url) =>
+      String(url).includes("/hello")
+        ? { status: 503, ok: false }
+        : { status: 429, ok: false };
     await chrome._listeners["menus.onClicked"](
       { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
       { id: 5 }
@@ -1812,7 +1815,10 @@ describe("handoff tab separation (review fix 1)", () => {
     loadBackground(chrome);
     // Grab opened the card (or the user declined): it handled the URL.
     // Falling back to grab:// would duplicate the handoff.
-    globalThis.fetch = async () => ({ status: 409, ok: false });
+    globalThis.fetch = async (url) =>
+      String(url).includes("/hello")
+        ? { status: 503, ok: false }
+        : { status: 409, ok: false };
     await chrome._listeners["menus.onClicked"](
       { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
       null
@@ -1829,7 +1835,7 @@ describe("handoff tab separation (review fix 1)", () => {
     try {
       globalThis.fetch = async (url, opts = {}) => {
         requests.push({ url, opts });
-        if (opts.method === "GET") return { status: 200, ok: true };
+        if (opts.method === "GET") return { status: 503, ok: false };
         throw new Error("connection reset after Grab accepted the POST");
       };
 
