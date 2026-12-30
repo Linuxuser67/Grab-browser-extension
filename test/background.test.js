@@ -387,7 +387,7 @@ function loadBackground(chrome) {
   // A paired Grab answers the /hello challenge with the proof for the stored code.
   globalThis.fetch = async (url, opts) => {
     if (!opts || opts.method === "GET") {
-      const code = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+      const code = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ??
         (chrome._local && chrome._local.pairingCode);
       return helloReply(null, code || "00".repeat(32), undefined, opts?.headers?.["X-Grab-Client-Nonce"]);
     }
@@ -2446,7 +2446,7 @@ describe("HTTP handoff to Grab", () => {
       fetchCalls.push({ url, opts });
       if (url.includes("/hello")) {
         if (!grabUp) throw new Error("connection refused");
-        const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+        const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ??
           chrome._local.pairingCode;
         return helloReply(
           fetchCalls,
@@ -6333,7 +6333,7 @@ describe("review hardening (1.5.8)", () => {
     const originalNow = Date.now;
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
-    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ??
       chrome._local.pairingCode;
     const requested = [];
     let releaseHello;
@@ -6383,7 +6383,7 @@ describe("review hardening (1.5.8)", () => {
     const originalFetch = globalThis.fetch;
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
-    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ??
       chrome._local.pairingCode;
     const requested = [];
     let releaseHello;
@@ -6425,7 +6425,7 @@ describe("review hardening (1.5.8)", () => {
     const originalNow = Date.now;
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
-    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ??
       chrome._local.pairingCode;
     const requested = [];
     let now = originalNow();
