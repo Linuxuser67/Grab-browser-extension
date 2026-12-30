@@ -2434,6 +2434,7 @@ describe("HTTP handoff to Grab", () => {
   const pair = async () => {
     chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", SECRET);
     await chrome.storage.local.set({ forwardCookies: true });
+    assert.equal(await bg.getPairingCode(), SECRET, "pairing migration is settled before rotation tests");
   };
 
   /// Simulate a cold start: the first HTTP contact fails, the scheme handler
