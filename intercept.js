@@ -48,6 +48,31 @@ async function removeBrowserCopy(id) {
   }
 }
 
+/// Pause only an active browser download. If it already completed, is already
+/// paused by the user, disappeared, or cannot be paused, leave it to the browser
+/// and do not send a duplicate request to Grab.
+async function pauseBrowserDownload(id) {
+  try {
+    const [current] = await chrome.downloads.search({ id });
+    if (!current || current.state !== "in_progress" || current.paused === true) {
+      return false;
+    }
+    await chrome.downloads.pause(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/// Resume the browser copy whenever Grab did not unambiguously accept it.
+async function resumeBrowserDownload(id) {
+  try {
+    await chrome.downloads.resume(id);
+  } catch {
+    // The download may have completed, been removed, or been resumed by the user.
+  }
+}
+
 /// Finish the browser-side cleanup for a handoff that Grab already accepted.
 async function finishClaimedDownload(id) {
   let current;
@@ -126,27 +151,41 @@ async function interceptDownload(item) {
     referer: item.referrer,
     requirePairing: true,
   };
-  const status = await postToGrabWithRetry(url, ctx);
-  if (ctx.pairingWarning) {
-    await showPairingWarning(ctx, status);
-  } else if (ctx.cookieWarning) {
-    await showCookieWarning(ctx);
-  } else if (status === 200) {
-    // Automatic interception has no source tab to scope its badge to. A
-    // warning from an earlier intercept is global, so clear it only after an
-    // unambiguously queued handoff with no remaining pairing/cookie warning.
-    await clearGlobalWarning(warningRevision);
-  }
-  if (status !== 200) return;
+  // Stop the browser transfer before the hello check and POST. Otherwise a
+  // fast browser download can complete while Grab's confirmation is pending,
+  // leaving both the browser file and Grab's queued download.
+  if (!(await pauseBrowserDownload(item.id))) return;
 
+  let browserCopyHandled = false;
   try {
-    await claimDownload(item.id);
-  } catch {
-    // Continue: the cancel below still stops the browser copy. Only the
-    // onChanged cleanup for a tiny finished download may be missed.
+    const status = await postToGrabWithRetry(url, ctx);
+    if (status === 200) {
+      try {
+        await claimDownload(item.id);
+      } catch {
+        // Continue: the cancel below still stops the browser copy. Only the
+        // onChanged cleanup for a tiny finished download may be missed.
+      }
+      // Finish the browser-side half even when onChanged raced the handoff.
+      await finishClaimedDownload(item.id);
+      browserCopyHandled = true;
+    }
+
+    if (ctx.pairingWarning) {
+      await showPairingWarning(ctx, status);
+    } else if (ctx.cookieWarning) {
+      await showCookieWarning(ctx);
+    } else if (status === 200) {
+      // Automatic interception has no source tab to scope its badge to. A
+      // warning from an earlier intercept is global, so clear it only after an
+      // unambiguously queued handoff with no remaining pairing/cookie warning.
+      await clearGlobalWarning(warningRevision);
+    }
+  } finally {
+    // HTTP 200 is the only accepted/claimed outcome. A rejected, unreachable,
+    // rate-limited, or indeterminate handoff leaves the browser copy available.
+    if (!browserCopyHandled) await resumeBrowserDownload(item.id);
   }
-  // Finish the browser-side half even when onChanged raced the handoff.
-  await finishClaimedDownload(item.id);
 }
 
 // Downloads parked while waiting for metadata needed by the interception
