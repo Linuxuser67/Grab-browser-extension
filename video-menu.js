@@ -235,6 +235,7 @@ function hlsRequesterOriginFor(finds, frameId, url, tabOrigin = null) {
 // within 32 grapheme clusters. File/folder names and page titles share the cap.
 const NAME_MAX = 32;
 const TITLE_MAX = 32;
+const DESTINATION_HOST_MAX = 24;
 const LABEL_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function labelCharacters(text) {
@@ -357,13 +358,31 @@ function directMenuRow(url, height) {
 
 /// Text of one menu row. "%" is doubled: menu titles treat "%s" as the
 /// selected text.
+function displayDestinationHost(hostname) {
+  if (hostname.length <= DESTINATION_HOST_MAX) return hostname;
+
+  // Keep the right-hand DNS labels visible. Long left-hand subdomains are
+  // precisely what can make a destination appear to belong to another site
+  // when a native context menu clips the title.
+  const labels = hostname.split(".");
+  const visibleSuffix = labels.length > 3
+    ? labels.slice(-3).join(".")
+    : hostname;
+  if (visibleSuffix.length < DESTINATION_HOST_MAX) {
+    return `…${visibleSuffix}`;
+  }
+  return `…${hostname.slice(-(DESTINATION_HOST_MAX - 1))}`;
+}
+
 function menuRowTitle(name, quality, destinationUrl) {
-  // Show the destination host so a page-supplied manifest cannot quietly
+  // Show the destination host so a page-supplied media URL cannot quietly
   // direct a cookie-bearing handoff to an unrelated site. Parse and display
   // only the hostname: never expose URL credentials, paths, or query tokens.
   let destinationHost = "";
   const destination = parseHttpUrl(destinationUrl);
-  if (destination) destinationHost = destination.hostname;
+  if (destination) {
+    destinationHost = displayDestinationHost(destination.hostname);
+  }
   const label = destinationHost ? `${destinationHost} · ${name}` : name;
 
   // Menu titles give two characters special meaning: "%s" is replaced with the
@@ -1823,7 +1842,7 @@ async function doRefreshVideoMenu(tabId) {
       safeMenuCreate({
         id: `${VIDEO_ITEM_PREFIX}${idx}`,
         parentId: VIDEO_PARENT_ID,
-        title: menuRowTitle(names[ei], row.quality, entry.kind ? row.url : undefined),
+        title: menuRowTitle(names[ei], row.quality, row.url),
         contexts,
       });
     }
