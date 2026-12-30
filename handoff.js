@@ -806,6 +806,12 @@ async function resolveStoreId(ctx) {
     } catch {
       tab = undefined;
     }
+    // Capture the source URL alongside the cookie store, before a cold-start
+    // wake navigates the tab away. Never infer it from the selected media URL.
+    if (ctx && !parseHttpUrl(ctx.sourceUrl) && !parseHttpUrl(ctx.referer)) {
+      const sourceUrl = parseHttpUrl(tab && tab.url);
+      if (sourceUrl) ctx.sourceUrl = sourceUrl.href;
+    }
     // A tab lookup can reveal a private context even when the caller lacked
     // incognito metadata; never read that store's cookies.
     if (tab && tab.incognito === true) {
@@ -1632,6 +1638,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       await explicitSend(videoPageUrl, {
         tabId: tab && tab.id,
         incognito: tab && tab.incognito === true,
+        referer: videoPageUrl,
         cookieStoreId: tab && tab.cookieStoreId,
       });
     }
@@ -1648,7 +1655,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await explicitSend(target, {
       tabId: tab && tab.id,
       incognito: tab && tab.incognito === true,
-      referer: sourceReferer !== target ? sourceReferer : undefined,
+      referer: sourceReferer,
       cookieStoreId: tab && tab.cookieStoreId,
     });
   }
@@ -1669,6 +1676,7 @@ chrome.commands.onCommand.addListener(async (command) => {
       await explicitSend(url, {
         tabId: tab.id,
         incognito: tab.incognito === true,
+        referer: url,
         cookieStoreId: tab.cookieStoreId,
       });
     }
