@@ -6474,7 +6474,7 @@ describe("review hardening (1.5.8)", () => {
 
   test("popup status separates app reachability from pairing verification", async () => {
     const chrome = makeChrome();
-    loadBackground(chrome);
+    const bg = loadBackground(chrome);
     const serverSecret = "cd".repeat(32);
     const requested = [];
     const runningFetch = async (url, options = {}) => {
