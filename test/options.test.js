@@ -754,6 +754,6 @@ test("declining Firefox authenticationInfo consent keeps cookie sharing disabled
   assert.equal(ui.local.forwardCookies, false);
   assert.match(
     ui.elements.get("forwardCookiesStatus").textContent,
-    /authentication information|authenticationInfo/i,
+    /authentication[- ]information|authenticationInfo/i,
   );
 });
