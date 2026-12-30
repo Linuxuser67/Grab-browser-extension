@@ -42,7 +42,7 @@
   const MAX_PAGE_CONFIG_MANIFESTS = 4;
   const PAGE_CONFIG_SCAN_INTERVAL_MS = 1000;
   // Keep in sync with captions.js (worker re-checks the same budget).
-  const MAX_TRACK_LIST_BYTES = 65536;
+  const MAX_TRACK_LIST_BYTES = 256 * 1024;
   // Port + hooks shared by the two MAIN-world installs in this file.
   // Closure-scoped on purpose: window properties would be readable and
   // callable by any page script (the port is a capability).
