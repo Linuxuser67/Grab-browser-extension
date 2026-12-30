@@ -6472,6 +6472,22 @@ describe("videoName", () => {
     assert.equal(bg.menuRowTitle("clip.mp4", ""), "clip.mp4");
     assert.equal(bg.menuRowTitle("100%s", ""), "100%%s");
   });
+
+  test("menuRowTitle displays the destination hostname without URL credentials or query", () => {
+    assert.equal(
+      bg.menuRowTitle(
+        "master.m3u8",
+        "1080p",
+        "https://cdn.attacker.example/master.m3u8?token=secret",
+      ),
+      "cdn.attacker.example · master.m3u8 • 1080p",
+    );
+    assert.equal(
+      bg.menuRowTitle("clip.mp4", "", "https://user:pass@cdn.example/video.mp4?token=secret"),
+      "clip.mp4",
+      "unsafe URLs do not contribute a host label",
+    );
+  });
 });
 
 describe("context menu: one flat submenu, one click to Grab", () => {
