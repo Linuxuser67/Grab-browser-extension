@@ -7991,11 +7991,11 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
-  test("unpaired public playlist inspection falls back to the guarded local fetch", async () => {
+  test("unpaired public playlist inspection fetches in the requesting page context", async () => {
     const originalFetch = globalThis.fetch;
-    const fetches = [];
-    globalThis.fetch = async (url) => {
-      fetches.push(String(url));
+    const workerFetches = [];
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.referrerPolicy === "no-referrer") workerFetches.push(String(url));
       return {
         ok: true,
         headers: { get: () => null },
@@ -8003,13 +8003,45 @@ describe("HLS master playlist filtering", () => {
       };
     };
     try {
-      const bg = loadBackground(makeChrome());
+      const chrome = makeChrome();
+      const bg = loadBackground(chrome);
       const url = "https://cdn.example.com/live/master.m3u8";
-      const result = await bg.inspectHlsPlaylist(url);
+      const result = await bg.inspectHlsPlaylist(
+        url,
+        "https://page.example/watch",
+        async () => null,
+        { tabId: 55, frameId: 7 },
+      );
       assert.equal(result && result.is_master, true);
       assert.equal(result.max_variant_height, 720);
       assert.deepEqual(result.child_keys, ["https://cdn.example.com/live/v720.m3u8"]);
-      assert.deepEqual(fetches, [url]);
+      assert.deepEqual(workerFetches, [], "the extension worker never fetches the public hostname");
+      assert.ok(
+        chrome._calls.some(([name, tabId, message]) =>
+          name === "tabs.sendMessage" &&
+          tabId === 55 &&
+          message?.type === "grab-fetch-track-list" &&
+          message.url === url &&
+          message.frameId === 7
+        ),
+        "the fetch is delegated to the requesting frame",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("extension-worker playlist fetching rejects public hostnames", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCount = 0;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return { ok: true, text: async () => MASTER };
+    };
+    try {
+      const bg = loadBackground(makeChrome());
+      assert.equal(await bg.fetchHlsPlaylistText("https://cdn.example.com/master.m3u8"), null);
+      assert.equal(fetchCount, 0, "a public hostname is never fetched with extension-worker privileges");
     } finally {
       globalThis.fetch = originalFetch;
     }
