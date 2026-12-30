@@ -15,7 +15,7 @@
   // Keep in sync with captions.js MAX_TRACK_LIST_BYTES (and the page-context
   // fetch cap in video-page-sniffer.js): the MAIN world is page-controlled,
   // so nothing larger than the worker's budget may cross this boundary.
-  const MAX_TRACK_LIST_BYTES = 65536;
+  const MAX_TRACK_LIST_BYTES = 256 * 1024;
   // Keep in sync with MAX_PLAYLIST_PREFIX_CHARS (video-page-sniffer.js) and
   // MAX_CAPTURED_HLS_TEXT_CHARS (video-menu.js): MAIN is page-controlled, so
   // the playlist text crossing this boundary stays inside the worker's budget.
