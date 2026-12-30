@@ -2167,9 +2167,19 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const url = urls[index];
     if (typeof url !== "string") return;
     // A stale or forged snapshot must not steer Grab at loopback/link-local
-    // literals. Deliberate LAN clicks stay allowed (see shared.js).
+    // literals. Explain the rejection on the owning tab instead of silently
+    // dropping the user's explicit menu selection. Deliberate LAN clicks stay
+    // allowed (see shared.js).
     const parsedUrl = parseHttpUrl(url);
-    if (!parsedUrl || isLoopbackOrLinkLocalHost(parsedUrl.hostname)) return;
+    if (!parsedUrl) return;
+    if (isLoopbackOrLinkLocalHost(parsedUrl.hostname)) {
+      await flagTab(
+        clickTabId,
+        "This local address cannot be sent to Grab.",
+        "local-target",
+      );
+      return;
+    }
     const frameId = frames[index];
     // Captions and page metadata need a real clicked tab; the no-tab fallback
     // remains URL-only and cannot attach another tab's request context.
