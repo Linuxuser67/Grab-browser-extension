@@ -1810,7 +1810,7 @@ async function doRefreshVideoMenu(tabId) {
       safeMenuCreate({
         id: `${VIDEO_ITEM_PREFIX}${idx}`,
         parentId: VIDEO_PARENT_ID,
-        title: menuRowTitle(names[ei], row.quality, row.url),
+        title: menuRowTitle(names[ei], row.quality, entry.kind ? row.url : undefined),
         contexts,
       });
     }
