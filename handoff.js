@@ -672,6 +672,21 @@ function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = [])
   return fit(body, retained.size);
 }
 
+/// Resolve the source page without treating the selected media URL as a
+/// source. Prefer the referrer captured at the user action; for tab-based
+/// callers that did not provide one, use the live tab URL.
+async function sourcePageUrl(ctx) {
+  const referer = parseHttpUrl(ctx.referer);
+  if (referer) return referer;
+  if (!tabScope(ctx.tabId)) return null;
+  try {
+    const tab = await chrome.tabs.get(ctx.tabId);
+    return parseHttpUrl(tab && tab.url);
+  } catch {
+    return null;
+  }
+}
+
 /// A cookie may be forwarded only when its domain also scopes the source page.
 /// Browser cookies.getAll(url) already limits it to the destination; this
 /// second check prevents a page-controlled manifest host from selecting an
@@ -704,7 +719,7 @@ async function readCookies(url, storeId, ctx) {
     ctx.cookieWarning = COOKIE_WARNINGS.authenticationInfo;
     return [];
   }
-  const sourceUrl = parseHttpUrl(ctx.referer);
+  const sourceUrl = await sourcePageUrl(ctx);
   if (!sourceUrl) {
     ctx.cookieWarning = COOKIE_WARNINGS.sourceUnknown;
     return [];
