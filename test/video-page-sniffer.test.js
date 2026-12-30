@@ -529,6 +529,91 @@ describe("opaque adaptive manifest discovery", () => {
 });
 
 describe("page response observation", () => {
+  test("page-context track-list fetch accepts 256 KiB and rejects anything larger", async () => {
+    const acceptedBody = "x".repeat(200 * 1024);
+    const rejectedBody = "x".repeat(256 * 1024 + 1);
+    const fetchCalls = [];
+    const page = createPage(async (url, options) => {
+      fetchCalls.push({ url, options });
+      const body = String(url).includes("too-big") ? rejectedBody : acceptedBody;
+      return new Response(body, {
+        status: 200,
+        headers: { "content-length": String(Buffer.byteLength(body)) },
+      });
+    });
+    page.MessagePort = MessagePort;
+    installPageSniffer(page);
+
+    const channel = new MessageChannel();
+    const requestId = "ab".repeat(16);
+    const messages = [];
+    const waiters = [];
+    channel.port2.addEventListener("message", (event) => {
+      messages.push(event.data);
+      const waiter = waiters.find((entry) => entry(event.data));
+      if (waiter) {
+        waiters.splice(waiters.indexOf(waiter), 1);
+        waiter.resolve(event.data);
+      }
+    });
+    channel.port2.start();
+
+    const waitForMessage = (predicate) => {
+      const existing = messages.find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve) => {
+        const waiter = (message) => predicate(message);
+        waiter.resolve = resolve;
+        waiters.push(waiter);
+      });
+    };
+
+    page.dispatchEvent("message", {
+      source: page,
+      data: {
+        channel: CHANNEL,
+        type: "closed-shadow-connect-request",
+        requestId,
+      },
+      ports: [channel.port1],
+      stopImmediatePropagation() {},
+    });
+    const bridgeReady = waitForMessage((message) => message?.type === "bridge-ready");
+    channel.port2.postMessage({ type: "port-ready", requestId });
+    await bridgeReady;
+
+    const acceptedRequestId = "cd".repeat(16);
+    const accepted = waitForMessage((message) =>
+      message?.type === "track-list-result" && message.requestId === acceptedRequestId
+    );
+    channel.port2.postMessage({
+      type: "fetch-track-list",
+      requestId: acceptedRequestId,
+      url: "https://cdn.example.com/subs/large-ok.json",
+    });
+    const acceptedResult = await accepted;
+    assert.equal(acceptedResult.text, acceptedBody);
+    assert.deepEqual(fetchCalls[0], {
+      url: "https://cdn.example.com/subs/large-ok.json",
+      options: { credentials: "omit", redirect: "error" },
+    });
+
+    const rejectedRequestId = "ef".repeat(16);
+    const rejected = waitForMessage((message) =>
+      message?.type === "track-list-result" && message.requestId === rejectedRequestId
+    );
+    channel.port2.postMessage({
+      type: "fetch-track-list",
+      requestId: rejectedRequestId,
+      url: "https://cdn.example.com/subs/too-big.json",
+    });
+    const rejectedResult = await rejected;
+    assert.equal(rejectedResult.text, null);
+    channel.port1.close();
+    channel.port2.close();
+  });
+
+
   function activateVideo(page) {
     const listeners = new Map();
     page.document = {
