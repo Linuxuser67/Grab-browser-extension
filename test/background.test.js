@@ -7112,3 +7112,73 @@ describe("Firefox cookie data consent", () => {
     assert.equal(handoff.cookies[0].name, "sid");
   });
 });
+
+describe("automatic interception cookie scope", () => {
+  const downloadUrl = "https://dl.example.test/file.bin";
+  const destinationCookie = {
+    name: "download-session",
+    value: "browser-selected-cookie",
+    domain: "dl.example.test",
+    hostOnly: true,
+    path: "/",
+    secure: true,
+  };
+
+  async function intercept(referrer) {
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    let cookieQuery;
+    chrome.cookies.getAll = async (query) => {
+      cookieQuery = query;
+      return [destinationCookie];
+    };
+    loadBackground(chrome);
+    const item = {
+      id: 901,
+      url: downloadUrl,
+      finalUrl: downloadUrl,
+      ...(referrer ? { referrer } : {}),
+      fileSize: 1024,
+      state: "in_progress",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(item.id, { ...item, paused: false });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    const post = chrome._calls.find(([name]) => name === "handoff");
+    return {
+      cookieQuery,
+      sentCookies: post ? post[2].cookies : [],
+      browserCopyCancelled: chrome._calls.some(
+        ([name, id]) => name === "cancel" && id === item.id,
+      ),
+    };
+  }
+
+  test("forwards destination cookies when the browser download referrer is another host", async () => {
+    const result = await intercept("https://www.example.test/watch");
+
+    assert.equal(result.cookieQuery.url, downloadUrl);
+    assert.deepEqual(
+      result.sentCookies.map((cookie) => cookie.name),
+      ["download-session"],
+      "the browser already scoped this cookie read to the download URL",
+    );
+    assert.equal(result.browserCopyCancelled, true);
+  });
+
+  test("forwards destination cookies when the browser download has no referrer", async () => {
+    const result = await intercept(undefined);
+
+    assert.equal(result.cookieQuery.url, downloadUrl);
+    assert.deepEqual(
+      result.sentCookies.map((cookie) => cookie.name),
+      ["download-session"],
+      "an automatic download does not need a source-page URL to forward its destination cookies",
+    );
+    assert.equal(result.browserCopyCancelled, true);
+  });
+});
