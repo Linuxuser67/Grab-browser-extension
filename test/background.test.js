@@ -6957,6 +6957,76 @@ describe("Firefox cookie data consent", () => {
     assert.match(ctx.cookieWarning, /authentication[- ]information|authenticationInfo/i);
   });
 
+  test("does not forward cookies scoped only to a page-selected unrelated destination", async () => {
+    const chrome = makeChrome();
+    Object.assign(chrome._local, pairedLocal());
+    chrome.permissions = { contains: async () => true };
+    chrome.cookies.getAll = async () => [{
+      name: "destination-session",
+      value: "must-not-leave-destination",
+      domain: ".attacker.test",
+      hostOnly: false,
+      path: "/",
+      secure: true,
+    }];
+    const bg = loadBackground(chrome);
+    const ctx = { referer: "https://watch.example.test/player" };
+
+    await bg.handOff("https://cdn.attacker.test/stream/master.m3u8", ctx, [0, 0]);
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
+    assert.deepEqual(handoff.cookies, []);
+    assert.match(ctx.cookieWarning, /source page|cookie domain|destination/i);
+  });
+
+  test("forwards domain cookies shared by the source page and a CDN subdomain", async () => {
+    const chrome = makeChrome();
+    Object.assign(chrome._local, pairedLocal());
+    chrome.permissions = { contains: async () => true };
+    chrome.cookies.getAll = async () => [{
+      name: "shared-session",
+      value: "same-site-cookie",
+      domain: ".example.test",
+      hostOnly: false,
+      path: "/",
+      secure: true,
+    }];
+    const bg = loadBackground(chrome);
+    const ctx = { referer: "https://watch.example.test/player" };
+
+    await bg.handOff("https://cdn.example.test/stream/master.m3u8", ctx, [0, 0]);
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
+    assert.deepEqual(handoff.cookies.map((cookie) => cookie.name), ["shared-session"]);
+  });
+
+  test("does not read cookies when a source page cannot be established", async () => {
+    const chrome = makeChrome();
+    Object.assign(chrome._local, pairedLocal());
+    chrome.permissions = { contains: async () => true };
+    let cookieReads = 0;
+    chrome.cookies.getAll = async () => {
+      cookieReads += 1;
+      return [{
+        name: "destination-session",
+        value: "must-not-be-read",
+        domain: "cdn.example.test",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    const bg = loadBackground(chrome);
+    const ctx = {};
+
+    await bg.handOff("https://cdn.example.test/stream/master.m3u8", ctx, [0, 0]);
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
+    assert.equal(cookieReads, 0);
+    assert.deepEqual(handoff.cookies, []);
+    assert.match(ctx.cookieWarning, /source page|cookie domain|destination/i);
+  });
+
   test("reads and forwards site cookies after authenticationInfo consent", async () => {
     const chrome = makeChrome();
     Object.assign(chrome._local, pairedLocal());
