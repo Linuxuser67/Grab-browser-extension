@@ -1180,6 +1180,44 @@ describe("size-wait interception", () => {
     assert.equal(intercepted(), false);
   });
 
+  test("uses an in-worker timeout for short size waits and clears it when settled", async () => {
+    const pendingTimers = [];
+    const clearedTimers = [];
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    globalThis.setTimeout = (callback, delay) => {
+      const timer = { callback, delay, id: 731 };
+      pendingTimers.push(timer);
+      return timer.id;
+    };
+    globalThis.clearTimeout = (id) => {
+      clearedTimers.push(id);
+    };
+
+    try {
+      const item = { ...bigItem(73), state: "in_progress" };
+      chrome._downloads.set(item.id, { ...item });
+      await listeners["downloads.onCreated"](item);
+
+      assert.equal(pendingTimers.length, 1, "the worker schedules a local deadline");
+      assert.ok(
+        pendingTimers[0].delay > 0 && pendingTimers[0].delay <= 10_000,
+        "the timer preserves the 10-second metadata wait instead of Chrome's alarm minimum",
+      );
+      assert.equal(chrome._alarms.has("size-wait:73"), true, "the restart-safe alarm remains installed");
+
+      chrome._downloads.set(item.id, { ...item, state: "complete" });
+      await listeners["downloads.onChanged"]({
+        id: item.id,
+        state: { current: "complete" },
+      });
+      assert.deepEqual(clearedTimers, [731], "settling the pending download clears its worker timer");
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
   test("intercepts when the size arrives above the cap", async () => {
     chrome._downloads.set(7, { ...bigItem(7), fileSize: 200 * MiB });
     await listeners["downloads.onCreated"](bigItem(7));
