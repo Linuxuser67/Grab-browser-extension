@@ -5357,6 +5357,48 @@ describe("HTTP handoff to Grab", () => {
     assert.equal(reads, 0, "the cookie store is not read while forwarding is disabled");
   });
 
+  test("Firefox cold-start preflight checks authentication consent before reading cookies", async () => {
+    await pair();
+    chrome._browser = {
+      runtime: { getBrowserInfo: async () => ({ name: "Firefox" }) },
+      permissions: { getAll: async () => ({ data_collection: [] }) },
+    };
+    bg = loadBackground(chrome);
+    chrome.permissions = { contains: async () => true };
+
+    let reads = 0;
+    chrome.cookies.getAll = async () => {
+      reads += 1;
+      return [{
+        name: "session",
+        value: "must-not-be-read",
+        domain: "example.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    bg._setWakeTimeout(1000);
+    mockColdStart();
+
+    await bg.explicitSend("https://cdn.example.com/f.zip", {
+      tabId: 7,
+      incognito: false,
+    });
+
+    const post = posts().find((call) => call.opts.method === "POST");
+    assert.ok(post, "the URL-only cold-start handoff still completes");
+    assert.deepEqual(JSON.parse(post.opts.body).cookies, []);
+    assert.equal(reads, 0, "Firefox consent is checked before chrome.cookies.getAll");
+    assert.ok(
+      chrome._calls.some(([name, args]) =>
+        name === "action.setTitle" &&
+        /authentication-information consent/i.test(args.title),
+      ),
+      "the user is told why the cookie snapshot was omitted",
+    );
+  });
+
   test("cold start without Cookies permission still forwards Referer, never cookies", async () => {
     await pair();
     chrome.permissions = { contains: async () => false };
