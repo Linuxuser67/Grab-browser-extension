@@ -357,12 +357,20 @@ function directMenuRow(url, height) {
 
 /// Text of one menu row. "%" is doubled: menu titles treat "%s" as the
 /// selected text.
-function menuRowTitle(name, quality) {
+function menuRowTitle(name, quality, destinationUrl) {
+  // Show the destination host so a page-supplied manifest cannot quietly
+  // direct a cookie-bearing handoff to an unrelated site. Parse and display
+  // only the hostname: never expose URL credentials, paths, or query tokens.
+  let destinationHost = "";
+  const destination = parseHttpUrl(destinationUrl);
+  if (destination) destinationHost = destination.hostname;
+  const label = destinationHost ? `${destinationHost} · ${name}` : name;
+
   // Menu titles give two characters special meaning: "%s" is replaced with the
   // selection and "&" marks the next character as an access key (and is not
   // shown). Page-controlled names contain both ("Tom & Jerry", "100%"), so
   // double each to display them literally.
-  return (quality ? `${name} • ${quality}` : name)
+  return (quality ? `${label} • ${quality}` : label)
     .replace(/&/g, "&&")
     .replace(/%/g, "%%");
 }
@@ -1802,7 +1810,7 @@ async function doRefreshVideoMenu(tabId) {
       safeMenuCreate({
         id: `${VIDEO_ITEM_PREFIX}${idx}`,
         parentId: VIDEO_PARENT_ID,
-        title: menuRowTitle(names[ei], row.quality),
+        title: menuRowTitle(names[ei], row.quality, entry.kind ? row.url : undefined),
         contexts,
       });
     }
