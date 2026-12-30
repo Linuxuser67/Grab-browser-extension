@@ -219,6 +219,9 @@ if (typeof module !== "undefined" && module.exports) {
     cookieRetentionPriority,
     limitHandoffCookies,
     fitHandoffBody,
+    // Test hooks: inspect the extension-origin pairing secret read path.
+    loadPairingSecret,
+    getPairingCode,
     MAX_GRAB_URL_BYTES,
     MAX_HANDOFF_BODY_BYTES,
     MAX_VIDEO_ITEMS,
