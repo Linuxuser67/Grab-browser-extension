@@ -126,11 +126,9 @@ async function removeBrowserCopy(id) {
 }
 
 /// Pause an active browser download before asking Grab to take it over.
-/// Completed files remain eligible for URL handoff: they are never resumed or
-/// removed by this path, and finishClaimedDownload keeps the browser file.
+/// Completed downloads and user-paused items stay entirely with the browser.
 async function pauseBrowserDownload(item) {
-  if (!item) return null;
-  if (item.state === "complete") return "complete";
+  if (!item || item.state === "complete") return null;
   // A user-paused or otherwise inactive item stays entirely with the browser.
   if (item.state !== "in_progress" || item.paused === true) return null;
   // Persist before pausing: if the worker stops during the handoff wait,
