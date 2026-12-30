@@ -2,7 +2,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, describe } = require("node:test");
-const { detectManifestKind, isPlaybackJsonEndpoint, normalizeHttpUrl, installPageSniffer, snifferChannel } = require("../video-page-sniffer.js");
+const {
+  detectManifestKind,
+  isPlaybackJsonEndpoint,
+  normalizeHttpUrl,
+  installPageSniffer,
+  installClosedShadowVideoSniffer,
+  snifferChannel,
+} = require("../video-page-sniffer.js");
 const URL_CASES = JSON.parse(fs.readFileSync(
   path.join(__dirname, "fixtures", "manifest-url-candidates.json"),
   "utf8",
@@ -542,6 +549,7 @@ describe("page response observation", () => {
       });
     });
     page.MessagePort = MessagePort;
+    assert.equal(installClosedShadowVideoSniffer(page), true);
     installPageSniffer(page);
 
     const channel = new MessageChannel();
@@ -561,9 +569,18 @@ describe("page response observation", () => {
     const waitForMessage = (predicate) => {
       const existing = messages.find(predicate);
       if (existing) return Promise.resolve(existing);
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const waiter = waiters.find((entry) => entry.predicate === predicate);
+          if (waiter) waiters.splice(waiters.indexOf(waiter), 1);
+          reject(new Error("timed out waiting for the closed-shadow track-list bridge"));
+        }, 5000);
         const waiter = (message) => predicate(message);
-        waiter.resolve = resolve;
+        waiter.predicate = predicate;
+        waiter.resolve = (message) => {
+          clearTimeout(timer);
+          resolve(message);
+        };
         waiters.push(waiter);
       });
     };
