@@ -27,6 +27,83 @@ async function isClaimed(id) {
   return result[key] === true;
 }
 
+// A paused download must survive worker termination and browser restarts.
+// Keep one local-storage key per download so concurrent handoffs cannot
+// overwrite one another's ids with a read/modify/write race.
+const PAUSED_BROWSER_DOWNLOAD_PREFIX = "pausedBrowserDownload:";
+const pausedBrowserDownloads = new Set();
+const pausedBrowserDownloadKey = (id) => `${PAUSED_BROWSER_DOWNLOAD_PREFIX}${id}`;
+
+async function clearPausedBrowserDownload(id) {
+  if (!pausedBrowserDownloads.has(id)) return true;
+  try {
+    await chrome.storage.local.remove(pausedBrowserDownloadKey(id));
+    pausedBrowserDownloads.delete(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/// Resume downloads whose previous worker died after pausing them.
+/// Returns false when storage or a download state is unavailable, so new
+/// automatic interceptions stay in the browser until recovery can be retried.
+async function recoverPausedBrowserDownloads() {
+  let stored;
+  try {
+    stored = await chrome.storage.local.get(null);
+  } catch {
+    return false;
+  }
+  if (!stored || typeof stored !== "object") return false;
+
+  for (const [key, value] of Object.entries(stored)) {
+    if (!key.startsWith(PAUSED_BROWSER_DOWNLOAD_PREFIX)) continue;
+    const id = Number(key.slice(PAUSED_BROWSER_DOWNLOAD_PREFIX.length));
+    if (!Number.isSafeInteger(id) || id < 0 || value !== true) {
+      try {
+        await chrome.storage.local.remove(key);
+      } catch {
+        return false;
+      }
+      continue;
+    }
+
+    pausedBrowserDownloads.add(id);
+    let claimed;
+    try {
+      claimed = await isClaimed(id);
+    } catch {
+      return false;
+    }
+    if (claimed) {
+      // Grab already accepted this handoff; finish the browser-side half
+      // instead of restarting the duplicate browser download.
+      try {
+        await finishClaimedDownload(id);
+      } catch {
+        return false;
+      }
+      continue;
+    }
+
+    let current;
+    try {
+      [current] = await chrome.downloads.search({ id });
+    } catch {
+      return false;
+    }
+    if (!current || current.state !== "in_progress" || current.paused !== true) {
+      if (!(await clearPausedBrowserDownload(id))) return false;
+      continue;
+    }
+    if (!(await resumeBrowserDownload(id))) return false;
+  }
+  return true;
+}
+
+const pausedBrowserDownloadsReady = recoverPausedBrowserDownloads();
+
 // --- Automatic interception ----------------------------------------------
 
 /// True for terminal download states which must not be handed off.
@@ -56,11 +133,21 @@ async function pauseBrowserDownload(item) {
   if (item.state === "complete") return "complete";
   // A user-paused or otherwise inactive item stays entirely with the browser.
   if (item.state !== "in_progress" || item.paused === true) return null;
+  // Persist before pausing: if the worker stops during the handoff wait,
+  // the next activation must know which browser download to resume.
+  try {
+    await chrome.storage.local.set({ [pausedBrowserDownloadKey(item.id)]: true });
+    pausedBrowserDownloads.add(item.id);
+  } catch {
+    // Never pause or take over a download without a durable recovery marker.
+    return null;
+  }
   try {
     await chrome.downloads.pause(item.id);
     return "paused";
   } catch {
-    // It may have completed between the DownloadItem snapshot and pause().
+    // It may have completed or been paused by the user between the snapshot and pause().
+    await clearPausedBrowserDownload(item.id);
     return null;
   }
 }
@@ -70,8 +157,16 @@ async function resumeBrowserDownload(id) {
   try {
     await chrome.downloads.resume(id);
   } catch {
-    // The download may have completed, been removed, or been resumed by the user.
+    // Keep the marker if the item is still paused so a later activation can retry.
+    let current;
+    try {
+      [current] = await chrome.downloads.search({ id });
+    } catch {
+      return false;
+    }
+    if (current && current.state === "in_progress" && current.paused === true) return false;
   }
+  return clearPausedBrowserDownload(id);
 }
 
 /// Finish the browser-side cleanup for a handoff that Grab already accepted.
@@ -88,6 +183,7 @@ async function finishClaimedDownload(id) {
   // worst); an in-progress one is cancelled and removed as before.
   if (current && current.state === "complete") {
     await unclaimDownload(id);
+    await clearPausedBrowserDownload(id);
     return;
   }
   try {
@@ -97,6 +193,7 @@ async function finishClaimedDownload(id) {
   }
   await removeBrowserCopy(id);
   await unclaimDownload(id);
+  await clearPausedBrowserDownload(id);
 }
 
 async function interceptDownload(item) {
@@ -105,6 +202,7 @@ async function interceptDownload(item) {
   if (item.incognito === true || isPrivateCookieStoreId(item.cookieStoreId)) {
     return;
   }
+  if (!(await pausedBrowserDownloadsReady)) return;
   // A clean completion may clear only warnings that predate this attempt.
   // If another interception raises a warning while this one is in flight,
   // its newer revision wins regardless of completion order.
@@ -531,6 +629,13 @@ chrome.downloads.onChanged.addListener(async (delta) => {
 });
 
 async function handleDownloadChanged(delta) {
+  const changedState = delta.state && delta.state.current;
+  if (
+    pausedBrowserDownloads.has(delta.id) &&
+    ((delta.paused && delta.paused.current === false) || isDownloadFinished(changedState))
+  ) {
+    await clearPausedBrowserDownload(delta.id);
+  }
   if (await isPending(delta.id)) {
     const state = delta.state && delta.state.current;
     if (isDownloadFinished(state)) {

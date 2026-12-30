@@ -7182,3 +7182,168 @@ describe("automatic interception cookie scope", () => {
     assert.equal(result.browserCopyCancelled, true);
   });
 });
+
+describe("paused automatic-download recovery", () => {
+  const storageKey = (id) => `pausedBrowserDownload:${id}`;
+  const download = (id) => ({
+    id,
+    url: `https://example.com/paused-${id}.iso`,
+    finalUrl: `https://example.com/paused-${id}.iso`,
+    fileSize: 200 * MiB,
+    filename: `paused-${id}.iso`,
+    state: "in_progress",
+    startTime: new Date().toISOString(),
+  });
+
+  test("persists a paused download while Grab is deciding and clears it after resume", async () => {
+    const id = 911;
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    const bg = loadBackground(chrome);
+    const item = download(id);
+    const browserItem = { ...item, paused: false };
+    chrome._downloads.set(id, browserItem);
+
+    const originalFetch = globalThis.fetch;
+    let postStarted;
+    const postStartedPromise = new Promise((resolve) => { postStarted = resolve; });
+    let finishPost;
+    const postReply = new Promise((resolve) => { finishPost = resolve; });
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method === "POST") {
+        postStarted();
+        await postReply;
+        return { status: 202, ok: true, headers: { get: () => null } };
+      }
+      return originalFetch(url, options);
+    };
+
+    try {
+      const handoff = bg.interceptDownload(item);
+      await postStartedPromise;
+
+      assert.equal(chrome._local[storageKey(id)], true, "the pause marker is durable before the handoff wait");
+      assert.equal(browserItem.paused, true, "the browser download is paused during the wait");
+
+      finishPost();
+      await handoff;
+
+      assert.equal(browserItem.paused, false, "a non-queued handoff resumes the browser copy");
+      assert.equal(chrome._local[storageKey(id)], undefined, "the marker is cleared after resume");
+    } finally {
+      finishPost();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+
+  test("finishes a previously accepted handoff instead of resuming its browser copy", async () => {
+    const id = 915;
+    const acceptedItem = { ...download(id), paused: true };
+    const shared = {
+      localSettings: {
+        ...pairedLocal(),
+        [storageKey(id)]: true,
+      },
+      session: new Map([[ `claimedDownload:${id}`, true ]]),
+      downloads: new Map([[id, acceptedItem]]),
+    };
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+
+    await bg.pausedBrowserDownloadsReady;
+
+    assert.equal(
+      chrome._calls.some(([name, downloadId]) => name === "resume" && downloadId === id),
+      false,
+      "an accepted handoff is not resumed as a second browser download",
+    );
+    assert.ok(chrome._calls.some(([name, downloadId]) => name === "cancel" && downloadId === id));
+    assert.ok(chrome._calls.some(([name, downloadId]) => name === "removeFile" && downloadId === id));
+    assert.equal(chrome._session.has(`claimedDownload:${id}`), false);
+    assert.equal(chrome._local[storageKey(id)], undefined);
+  });
+
+  test("a new worker resumes a browser download left paused by the previous worker", async () => {
+    const id = 912;
+    const pausedItem = { ...download(id), paused: true };
+    const shared = {
+      localSettings: {
+        ...pairedLocal(),
+        [storageKey(id)]: true,
+      },
+      downloads: new Map([[id, pausedItem]]),
+    };
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+
+    await bg.pausedBrowserDownloadsReady;
+
+    assert.equal(pausedItem.paused, false, "the persisted download is resumed on worker startup");
+    assert.equal(chrome._local[storageKey(id)], undefined, "the persisted marker is removed");
+    assert.ok(
+      chrome._calls.some(([name, downloadId]) => name === "resume" && downloadId === id),
+      "the browser resume API is called for the persisted id",
+    );
+  });
+
+
+  test("does not pause a new download when persisted pause markers cannot be read", async () => {
+    const id = 914;
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.storage.local.get = async () => {
+      throw new Error("local storage unavailable");
+    };
+    const bg = loadBackground(chrome);
+    const item = download(id);
+    const browserItem = { ...item, paused: false };
+    chrome._downloads.set(id, browserItem);
+
+    await bg.interceptDownload(item);
+
+    assert.equal(browserItem.paused, false, "unknown recovery state leaves the browser transfer running");
+    assert.equal(
+      chrome._calls.some(([name, downloadId]) => name === "pause" && downloadId === id),
+      false,
+    );
+    assert.equal(
+      chrome._calls.some(([name]) => name === "handoff"),
+      false,
+      "the worker does not begin another takeover while recovery state is unknown",
+    );
+  });
+
+  test("does not pause or hand off a download when its pause marker cannot be persisted", async () => {
+    const id = 913;
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.storage.local.set = async () => {
+      throw new Error("local storage unavailable");
+    };
+    const bg = loadBackground(chrome);
+    const item = download(id);
+    const browserItem = { ...item, paused: false };
+    chrome._downloads.set(id, browserItem);
+
+    await bg.interceptDownload(item);
+
+    assert.equal(browserItem.paused, false, "the browser transfer is left running");
+    assert.equal(
+      chrome._calls.some(([name, downloadId]) => name === "pause" && downloadId === id),
+      false,
+      "a download is never paused without a persistent recovery marker",
+    );
+    assert.equal(
+      chrome._calls.some(([name]) => name === "handoff"),
+      false,
+      "the URL is not sent to Grab when its recovery marker could not be saved",
+    );
+  });
+});
