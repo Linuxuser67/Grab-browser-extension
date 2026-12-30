@@ -2913,6 +2913,27 @@ describe("HTTP handoff to Grab", () => {
     }
   });
 
+  test("unpaired explicit handoff rejects an unrecognised hello response", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    globalThis.fetch = async (url, opts = {}) => {
+      if (opts.method === "POST") {
+        chrome._calls.push(["unexpected-post", JSON.parse(opts.body).url]);
+        return { status: 200, ok: true };
+      }
+      return { status: 404, ok: false };
+    };
+    const ctx = {};
+    const status = await bg.postToGrab("https://example.com/video.mp4", ctx);
+    assert.notEqual(status, 200);
+    assert.equal(ctx.helloUnrecognized, true);
+    assert.equal(
+      chrome._calls.some(([name]) => name === "unexpected-post"),
+      false,
+      "an unrecognised listener must never receive the URL",
+    );
+  });
+
   test("unpaired readiness accepts only Grab's expected hello response shapes", async () => {
     globalThis.fetch = async () => ({ status: 503, ok: false });
     assert.equal(await bg.probeGrab(""), true, "503 is Grab's explicit unpaired state");

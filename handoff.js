@@ -387,14 +387,19 @@ async function proofMatches(hello, secret) {
   return constantTimeEqual(hello.proof, expected);
 }
 
+/// An unpaired Grab answers with 503. A paired Grab answers with a fresh,
+/// nonce-bound challenge, even when this extension has no pairing code.
+/// These response shapes improve listener identification but are not
+/// cryptographic authentication; only proofMatches verifies the pairing code.
+function isExpectedUnpairedHello(hello) {
+  return hello?.response?.status === 503 || hello?.hasValidProof === true;
+}
+
 /// Probe the local HTTP endpoint under one body-inclusive deadline.
-/// With a pairing secret, only a valid HMAC proves the listener is Grab.
-/// Without one, any HTTP response is only a liveness signal; it deliberately
-/// grants no identity guarantee and never authorizes cookie forwarding.
 async function probeGrab(secret = "") {
   const hello = await fetchGrabHello();
   if (hello.redirected) return false;
-  if (!secret) return true;
+  if (!secret) return isExpectedUnpairedHello(hello);
   return proofMatches(hello, secret);
 }
 
@@ -425,13 +430,19 @@ function isTabWarned(tabId) {
   return tabScope(tabId) !== null && warnedTabs.has(tabId);
 }
 
-/// Reachability is cached in the send context across the same URL-only
-/// handoff/retry, because no credentials are sent in unpaired mode.
+/// Reachability is cached across the same URL-only handoff/retry. In unpaired
+/// mode, require Grab's documented response shape instead of accepting any
+/// arbitrary local HTTP listener as Grab.
 async function assertGrabListening(ctx) {
   if (ctx.grabReachable === true) return;
-  if (!(await probeGrab())) {
+  const hello = await fetchGrabHello();
+  if (hello.redirected) {
     ctx.helloRedirected = true;
     throw new Error("Grab's local hello endpoint redirected.");
+  }
+  if (!isExpectedUnpairedHello(hello)) {
+    ctx.helloUnrecognized = true;
+    throw new Error("Grab's local hello endpoint returned an unexpected response.");
   }
   ctx.grabReachable = true;
 }
@@ -842,6 +853,7 @@ async function buildSignedRequest(url, cookies, userAgent, requestMetadata, capt
 async function postToGrab(url, ctx = {}) {
   ctx = requireHandoffContext(ctx);
   ctx.helloRedirected = false;
+  ctx.helloUnrecognized = false;
   ctx.helloRateLimited = false;
   // Preserve warnings produced by the cold-start cookie preflight when its
   // prepared snapshot is reused for the authenticated retry.
@@ -866,11 +878,11 @@ async function postToGrab(url, ctx = {}) {
   let verifiedChallenge = "";
   if (!secret) {
     try {
-      // Any HTTP response proves a listener is present. Unlike verifyGrab,
-      // this is only a liveness check: no credentials are sent in unpaired mode.
+      // Require the documented /hello response shape even when unpaired.
+      // This identifies the expected endpoint but does not authenticate it.
       await assertGrabListening(ctx);
     } catch {
-      return ctx.helloRedirected ? STATUS_UNVERIFIED : 0;
+      return ctx.helloRedirected || ctx.helloUnrecognized ? STATUS_UNVERIFIED : 0;
     }
   } else {
     let verification;
@@ -1443,6 +1455,12 @@ async function explicitSend(url, {
         tabId,
         "Grab's local /hello endpoint redirected. The listener was not recognised; no URL was sent.",
         "hello-redirect",
+      );
+    } else if (ctx.helloUnrecognized) {
+      await flagTab(
+        tabId,
+        "The local listener did not return an expected Grab /hello response. No URL was sent.",
+        "unverified",
       );
     } else if (ctx.helloRateLimited) {
       await flagTab(
