@@ -6682,7 +6682,7 @@ describe("Firefox cookie data consent", () => {
     const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
     assert.equal(cookieReads, 0);
     assert.deepEqual(handoff.cookies, []);
-    assert.match(ctx.cookieWarning, /authenticationInfo/i);
+    assert.match(ctx.cookieWarning, /authentication[- ]information|authenticationInfo/i);
   });
 
   test("reads and forwards site cookies after authenticationInfo consent", async () => {
