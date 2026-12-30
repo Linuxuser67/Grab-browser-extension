@@ -178,6 +178,39 @@ function needsFilenameForSkip(item, settings) {
 // and a size event interleave within one worker lifetime. Cross-restart
 // dedup comes from dropPending's session-storage removal.
 const deciding = new Set();
+const sizeWaitTimers = new Map();
+
+/// Keep the short wait accurate in a live worker. The persisted alarm remains
+/// the restart-safe fallback because MV3 workers can be suspended at any time.
+function scheduleSizeWaitTimer(id, deadline) {
+  const current = sizeWaitTimers.get(id);
+  if (current && current.deadline === deadline) return;
+  if (current) {
+    try { clearTimeout(current.timer); } catch {}
+    sizeWaitTimers.delete(id);
+  }
+  try {
+    let timer;
+    timer = setTimeout(() => {
+      const scheduled = sizeWaitTimers.get(id);
+      if (!scheduled || scheduled.timer !== timer) return;
+      sizeWaitTimers.delete(id);
+      void decidePending(id).catch((error) => {
+        console.error("Grab: could not process a size-wait timer", error);
+      });
+    }, Math.max(0, deadline - Date.now()));
+    sizeWaitTimers.set(id, { timer, deadline });
+  } catch {
+    // The Chrome alarm remains responsible if the in-worker timer is unavailable.
+  }
+}
+
+function clearSizeWaitTimer(id) {
+  const scheduled = sizeWaitTimers.get(id);
+  if (!scheduled) return;
+  sizeWaitTimers.delete(id);
+  try { clearTimeout(scheduled.timer); } catch {}
+}
 
 async function isPending(id) {
   const key = pendingKey(id);
@@ -194,11 +227,13 @@ async function parkForSize(item, deadline = Date.now() + SIZE_WAIT_MS) {
   try {
     await chrome.storage.session.set({ [pendingKey(item.id)]: deadline });
     await chrome.alarms.create(alarmName(item.id), { when: deadline });
+    scheduleSizeWaitTimer(item.id, deadline);
     return true;
   } catch {
     // Never cancel or take over a browser download if its restart-safe pending
     // marker cannot be persisted. If the alarm failed after the write, remove
     // the partial marker so it cannot park indefinitely.
+    clearSizeWaitTimer(item.id);
     try { await chrome.storage.session.remove(pendingKey(item.id)); } catch {}
     try { await chrome.alarms.clear(alarmName(item.id)); } catch {}
     return false;
@@ -206,6 +241,7 @@ async function parkForSize(item, deadline = Date.now() + SIZE_WAIT_MS) {
 }
 
 async function dropPending(id) {
+  clearSizeWaitTimer(id);
   await chrome.alarms.clear(alarmName(id)).catch(() => {});
   try {
     await chrome.storage.session.remove([
