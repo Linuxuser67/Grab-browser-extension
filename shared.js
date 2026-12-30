@@ -64,22 +64,20 @@ async function hasAuthenticationInfoConsent() {
 /// Firefox accepts ordinary optional permissions, host origins, and the
 /// authenticationInfo data-collection category in one atomic permission request.
 function requestCookieForwardingPermissions() {
-  const request = isFirefoxBrowser()
-    ? browser.permissions?.request
-    : chrome.permissions?.request;
+  const firefox = isFirefoxBrowser();
+  const permissionsApi = firefox ? browser.permissions : chrome.permissions;
+  const request = permissionsApi?.request;
   if (typeof request !== "function") return Promise.resolve(false);
-  if (isFirefoxBrowser() && !supportsFirefoxDataCollectionPermissions()) {
+  if (firefox && !supportsFirefoxDataCollectionPermissions()) {
     return Promise.resolve(false);
   }
   const details = {
     permissions: ["cookies"],
     origins: SHARED_PAGE_ORIGINS,
-    ...(isFirefoxBrowser()
-      ? { data_collection: ["authenticationInfo"] }
-      : {}),
+    ...(firefox ? { data_collection: ["authenticationInfo"] } : {}),
   };
   try {
-    return Promise.resolve(request(details)).then(Boolean, () => false);
+    return Promise.resolve(request.call(permissionsApi, details)).then(Boolean, () => false);
   } catch {
     return Promise.resolve(false);
   }
