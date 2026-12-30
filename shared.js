@@ -67,7 +67,10 @@ function requestCookieForwardingPermissions() {
   const firefox = isFirefoxBrowser();
   const permissionsApi = firefox ? browser.permissions : chrome.permissions;
   const request = permissionsApi?.request;
-  if (typeof request !== "function") return Promise.resolve(false);
+  // Preserve the legacy Chromium path where Permissions API prompting is
+  // unavailable; Firefox must fail closed because authenticationInfo cannot
+  // otherwise be explicitly granted.
+  if (typeof request !== "function") return Promise.resolve(!firefox);
   if (firefox && !supportsFirefoxDataCollectionPermissions()) {
     return Promise.resolve(false);
   }
