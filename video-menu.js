@@ -161,6 +161,23 @@ function createContextMenu() {
   });
 }
 
+/// Reconcile the main menu item after browser startup. Context-menu entries
+/// normally persist, but recreating this one repairs a missing item without
+/// clearing the detected-video submenu or disturbing other extension menus.
+async function restoreMainContextMenu() {
+  let settings;
+  try {
+    settings = await getSettings();
+  } catch (error) {
+    console.error("Grab: could not load context-menu settings at browser startup", error);
+    return;
+  }
+
+  videoUi.showContextMenu = settings.showContextMenu;
+  await removeContextMenu("sendToGrab");
+  if (settings.showContextMenu) createContextMenu();
+}
+
 
 /// The HLS fetch policy needs the requesting frame's origin to distinguish a
 /// local player's own manifest from a public frame's attempt to probe a host.

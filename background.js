@@ -82,8 +82,9 @@ function markBrowserStartTime() {
   }
 }
 
-chrome.runtime.onStartup.addListener(() => {
+chrome.runtime.onStartup.addListener(async () => {
   markBrowserStartTime();
+  await restoreMainContextMenu();
   syncVideoScript();
 });
 

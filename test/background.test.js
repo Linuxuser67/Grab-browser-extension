@@ -5933,6 +5933,22 @@ describe("interception across worker restarts and fast downloads", () => {
     );
   });
 
+  test("browser startup restores the main Download with Grab context menu", async () => {
+    const chrome = makeChrome({ syncSettings: { showContextMenu: true } });
+    loadBackground(chrome);
+
+    await chrome._listeners["runtime.onStartup"]();
+
+    const removeIndex = chrome._calls.findIndex(
+      ([name, id]) => name === "menus.remove" && id === "sendToGrab",
+    );
+    const createIndex = chrome._calls.findIndex(
+      ([name, id]) => name === "menus.create" && id === "sendToGrab",
+    );
+    assert.ok(removeIndex >= 0, "startup should clear a stale main menu item before restoring it");
+    assert.ok(createIndex > removeIndex, "startup should recreate the main Download with Grab item");
+  });
+
   test("a download that wakes a fresh worker without a marker is left to the browser", async () => {
     const chrome = makeChrome({
       localSettings: pairedLocal(),
