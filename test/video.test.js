@@ -11920,20 +11920,20 @@ describe("track-list reply bounds", () => {
       mainPort.postMessage({
         type: "track-list-result",
         requestId: "a".repeat(32),
-        text: "a".repeat(65537),
+        text: "a".repeat(256 * 1024 + 1),
       });
-      assert.deepEqual(forwarded, [], "one code unit over the budget is dropped");
+      assert.deepEqual(forwarded, [], "one code unit over the 256 KiB budget is dropped");
       mainPort.postMessage({
         type: "track-list-result",
         requestId: "b".repeat(32),
-        text: "a".repeat(65536),
+        text: "a".repeat(256 * 1024),
       });
     } finally {
       bridge.dispose();
     }
-    assert.equal(forwarded.length, 1, "the reply exactly at the budget crosses");
+    assert.equal(forwarded.length, 1, "the reply exactly at the 256 KiB budget crosses");
     assert.equal(forwarded[0].requestId, "b".repeat(32));
-    assert.equal(forwarded[0].text.length, 65536);
+    assert.equal(forwarded[0].text.length, 256 * 1024);
   });
 
   test("the bridge does not forward a track-list reply with a malformed request id", () => {
