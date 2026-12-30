@@ -4336,7 +4336,7 @@ describe("detection wiring", () => {
     assert.equal(bg._videoFinds.has(22), true, "a public candidate is still stored");
   });
 
-  test("menu click on a loopback detected URL sends nothing to Grab", async () => {
+  test("menu clicks on loopback and link-local rows warn and send nothing to Grab", async () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     const L = chrome._listeners;
@@ -4344,7 +4344,10 @@ describe("detection wiring", () => {
     await L["runtime.onMessage"](
       {
         type: "grab-videos-detected",
-        videos: [{ src: "http://127.0.0.1:8080/clip.mp4", blob: false }],
+        videos: [
+          { src: "http://127.0.0.1:8080/clip.mp4", blob: false },
+          { src: "http://169.254.10.20/live.m3u8", blob: false },
+        ],
       },
       { tab: { id: 7 } },
     );
@@ -4353,15 +4356,25 @@ describe("detection wiring", () => {
       chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:0"),
       "the loopback entry is listed",
     );
+    assert.ok(
+      chrome._calls.some(([n, id]) => n === "menus.create" && id === "grabVideo:1"),
+      "the link-local entry is listed",
+    );
 
     chrome._calls.length = 0;
-    await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, null);
-    await tick();
+    await L["menus.onClicked"]({ menuItemId: "grabVideo:0" }, { id: 7 });
+    await L["menus.onClicked"]({ menuItemId: "grabVideo:1" }, { id: 7 });
     assert.equal(
-      chrome._calls.some(([n]) => n === "handoff"),
+      chrome._calls.some(([name]) => name === "handoff"),
       false,
-      "loopback destinations are not forwarded",
+      "loopback and link-local destinations are not forwarded",
     );
+    const title = chrome._calls.find(([name, args]) =>
+      name === "action.setTitle" &&
+      args.tabId === 7 &&
+      /local address cannot be sent to Grab/i.test(args.title),
+    );
+    assert.ok(title, "the originating tab explains why the menu selection was rejected");
     void bg;
   });
 
