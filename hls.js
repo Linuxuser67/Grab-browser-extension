@@ -357,10 +357,24 @@ function isHlsPlaylistFetchAllowed(value, requesterOrigin = null) {
   }
 }
 
-/// Fetch a playlist without cookies, redirects, or unbounded response bodies.
-/// Null means the content could not be safely inspected; callers keep it.
+/// Extension-worker fetches are restricted to same-origin private IP literals.
+/// Public hostnames must be fetched from the requesting page context: the
+/// worker's host permissions could otherwise turn DNS rebinding into a
+/// cross-origin request to a private-network service.
+function isHlsPlaylistWorkerFetchAllowed(value, requesterOrigin = null) {
+  if (!isHlsPlaylistFetchAllowed(value, requesterOrigin)) return false;
+  try {
+    const url = new URL(value);
+    return isPrivateNetworkHost(url.hostname) && isIpLiteralHost(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/// Fetch a private same-origin playlist without cookies, redirects, or
+/// unbounded response bodies. Public hosts are delegated to page context.
 async function fetchHlsPlaylistText(value, requesterOrigin = null) {
-  if (!isHlsPlaylistFetchAllowed(value, requesterOrigin)) return null;
+  if (!isHlsPlaylistWorkerFetchAllowed(value, requesterOrigin)) return null;
   const cached = hlsPlaylistTextCache.get(value);
   if (cached) {
     if (cached.expiresAt > performance.now()) {
@@ -551,23 +565,26 @@ function normalizeHlsInspection(result) {
 /// Cache public inspections by the complete URL, including signed query
 /// parameters. Null is cached too: a transient failure must not trigger another
 /// loopback inspection on every menu rebuild. Concurrent callers share a read.
-async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
+async function inspectPublicHlsPlaylistCached(value, inspectPublic, contextKey = "") {
+  // Page-context fetch results are scoped to their requesting tab/frame:
+  // CORS and page state can differ even when two frames name the same URL.
+  const cacheKey = contextKey ? value + "\n" + contextKey : value;
   // performance.now() is monotonic, so wall-clock adjustments cannot extend
   // a cached classification beyond its fixed TTL.
   const now = performance.now();
   // Entries are pairing-scoped: unpairing/rotation must not serve a
   // classification produced under the previous pairing code.
   const pairingCode = await getPairingCode();
-  const cached = hlsPublicInspectionCache.get(value);
+  const cached = hlsPublicInspectionCache.get(cacheKey);
   if (cached && cached.expiresAt > now && cached.pairingCode === pairingCode) {
     // Refresh LRU order without extending the fixed TTL.
-    hlsPublicInspectionCache.delete(value);
-    hlsPublicInspectionCache.set(value, cached);
+    hlsPublicInspectionCache.delete(cacheKey);
+    hlsPublicInspectionCache.set(cacheKey, cached);
     return copyHlsInspection(cached.result);
   }
-  if (cached) hlsPublicInspectionCache.delete(value);
+  if (cached) hlsPublicInspectionCache.delete(cacheKey);
 
-  const pendingKey = `${pairingCode || ""}\n${value}`;
+  const pendingKey = (pairingCode || "") + "\n" + cacheKey;
   const pending = hlsPublicInspectionPending.get(pendingKey);
   if (pending) return copyHlsInspection(await pending);
 
@@ -575,12 +592,12 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
     let result = null;
     if (typeof inspectPublic === "function") {
       try {
-        result = normalizeHlsInspection(await inspectPublic(value));
+        result = normalizeHlsInspection(await inspectPublic(value, pairingCode));
       } catch {
         result = null;
       }
     }
-    hlsPublicInspectionCache.set(value, {
+    hlsPublicInspectionCache.set(cacheKey, {
       expiresAt: performance.now() + HLS_PUBLIC_INSPECTION_CACHE_TTL_MS,
       pairingCode,
       result,
@@ -601,12 +618,16 @@ async function inspectPublicHlsPlaylistCached(value, inspectPublic) {
 }
 
 /// Inspect a private playlist locally only when the requesting frame itself is
-/// private and on the same host. Public playlists prefer Grab's paired guarded
-/// resolver; when unpaired there is no authenticated resolver, so the extension
-/// inspects the public playlist locally through fetchHlsPlaylistText under the
-/// same bounded budget, guarded by the public-host prefilter (the DNS-rebinding
-/// residual documented at isHlsPlaylistFetchAllowed).
-async function inspectHlsPlaylist(value, requesterOrigin = null, inspectPublic = inspectHlsPlaylistWithGrab) {
+/// private and on the same host. Public playlists prefer Grab's guarded resolver;
+/// when unpaired, use the requesting page's bounded fetch bridge. The extension
+/// worker never fetches a public hostname, so DNS rebinding cannot redirect a
+/// host-permission worker request to a private-network service.
+async function inspectHlsPlaylist(
+  value,
+  requesterOrigin = null,
+  inspectPublic = inspectHlsPlaylistWithGrab,
+  pageFetchDetails = null,
+) {
   if (!isHlsPlaylistUrl(value)) return null;
   let url;
   try {
@@ -621,25 +642,36 @@ async function inspectHlsPlaylist(value, requesterOrigin = null, inspectPublic =
       fetchHlsPlaylistText(value, requesterOrigin));
     return playlistInspectionFromText(text, value);
   }
-  return inspectPublicHlsPlaylistCached(value, async (target) => {
+  const validPageContext = pageFetchDetails &&
+    Number.isInteger(pageFetchDetails.tabId) &&
+    pageFetchDetails.tabId >= 0 &&
+    Number.isInteger(pageFetchDetails.frameId) &&
+    pageFetchDetails.frameId >= 0;
+  const contextKey = validPageContext
+    ? String(pageFetchDetails.tabId) + ":" + String(pageFetchDetails.frameId)
+    : "";
+  return inspectPublicHlsPlaylistCached(value, async (target, pairingCode) => {
     if (typeof inspectPublic === "function") {
       try {
         const result = await inspectPublic(target);
         if (result) return result;
       } catch {}
     }
-    // Unpaired installs have no authenticated Grab resolver; inspect the
-    // public playlist locally under the same guarded budget instead of
-    // gating quality labels and master collapsing on a pairing code.
-    try {
-      if (await getPairingCode()) return null;
-    } catch {
-      return null;
-    }
+    // Paired inspection remains fail-closed if Grab cannot classify the URL.
+    // Only an unpaired extension needs this page-context fallback.
+    if (pairingCode) return null;
+    // The worker never performs a public-host fallback. Use the requesting
+    // frame's page-context bridge, which applies page CORS and carries the
+    // bounded result back through the tab/frame-validated runtime route.
+    if (!validPageContext || typeof fetchTrackListViaPage !== "function") return null;
     const text = await withHlsInspectionSlot(() =>
-      fetchHlsPlaylistText(target, requesterOrigin));
+      fetchTrackListViaPage({
+        tabId: pageFetchDetails.tabId,
+        frameId: pageFetchDetails.frameId,
+        url: target,
+      }));
     return playlistInspectionFromText(text, target);
-  });
+  }, contextKey);
 }
 
 /// Classify an already-capped playlist text into the normalized inspection

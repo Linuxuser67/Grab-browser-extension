@@ -579,6 +579,7 @@ async function preferMasterPlaylists(
   inspectPublic = inspectHlsPlaylistWithGrab,
   finds = null,
   frameId = null,
+  pageFetchDetails = null,
 ) {
   const manifests = [...new Set((sniffedUrls || []).filter(isHlsPlaylistUrl))];
   if (manifests.length === 0) return urls || [];
@@ -617,6 +618,7 @@ async function preferMasterPlaylists(
               url,
               hlsRequesterOriginFor(finds, frameId, url, tabOrigin),
               batchInspector,
+              pageFetchDetails,
             ),
         );
       }
@@ -820,6 +822,7 @@ async function bestManifestForVideo(tabId, finds, frameId, candidates, targetVid
       undefined,
       finds,
       frameId,
+      { tabId, frameId },
     );
   }
   const merged = mergeVideoFinds([], resolved, kinds, finds, frameId);
@@ -1051,6 +1054,7 @@ async function menuVideoCandidatesForFrame(finds, frameId, tabId = null) {
         undefined,
         finds,
         frameId,
+        { tabId, frameId },
       );
     }
     return fallback;
@@ -1620,14 +1624,20 @@ function capturedHlsInspection(finds, url, frameId) {
 const manifestHeightCache = new Map();
 let manifestHeightInspector = null;
 
-async function declaredManifestHeight(url, identityKey, tabOrigin, inspect = inspectHlsPlaylist) {
+async function declaredManifestHeight(
+  url,
+  identityKey,
+  tabOrigin,
+  inspect = inspectHlsPlaylist,
+  pageFetchDetails = null,
+) {
   const now = performance.now();
   const cached = manifestHeightCache.get(identityKey);
   if (cached && cached.expiresAt > now) return cached.height;
   if (cached) manifestHeightCache.delete(identityKey);
   let height = 0;
   try {
-    const result = await inspect(url, tabOrigin);
+    const result = await inspect(url, tabOrigin, pageFetchDetails);
     const declaredHeight = result && result.max_variant_height;
     height = Number.isSafeInteger(declaredHeight) &&
       declaredHeight > 0 && declaredHeight <= MAX_HLS_VARIANT_HEIGHT
@@ -1685,11 +1695,13 @@ async function doRefreshVideoMenu(tabId) {
   });
   const tabOrigin = labelled.length ? await tabOriginForHlsFetch(tabId) : null;
   // Reuse one nonce-bound Grab verification across every public manifest
-  // inspected during this menu refresh. Local/private manifests continue
-  // through inspectHlsPlaylist's existing guarded local-fetch path.
+  // inspected during this menu refresh. Unpaired public manifests fall back
+  // through the requesting frame's page-context bridge; private same-origin
+  // IP literals use the worker's narrowly guarded local-fetch path.
   const batchInspector = createHlsInspectionInspectorForBatch();
   const inspectHeight = manifestHeightInspector ||
-    ((url, origin) => inspectHlsPlaylist(url, origin, batchInspector));
+    ((url, origin, pageFetchDetails) =>
+      inspectHlsPlaylist(url, origin, batchInspector, pageFetchDetails));
   const declaredHeights = await Promise.all(labelled.map((candidate) => {
     // A playlist body the page's player received beats a network inspection:
     // one-time signed links cannot be re-fetched, yet the text still has the
@@ -1703,6 +1715,7 @@ async function doRefreshVideoMenu(tabId) {
       videoUrlIdentityKey(candidate.url, finds, candidate.frameId),
       hlsRequesterOriginFor(finds, candidate.frameId, candidate.url, tabOrigin),
       inspectHeight,
+      { tabId, frameId: candidate.frameId },
     );
   }));
   // Detection may have been turned off during the height inspections:
