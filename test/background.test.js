@@ -381,7 +381,6 @@ function makeChrome(shared) {
 /// Load a fresh copy of the worker scripts against the given chrome mock.
 function loadBackground(chrome) {
   globalThis.chrome = chrome;
-  globalThis.indexedDB = chrome._indexedDB;
   // Default: a Grab that accepts every handoff and records the URL it got.
   // Tests must not depend on a real Grab listening on 127.0.0.1:9412; the HTTP
   // handoff suite installs its own fetch for failure cases.
@@ -399,10 +398,11 @@ function loadBackground(chrome) {
   const worker = { exports: {} };
   // Bind the mock to this worker. Pending async callbacks from earlier tests
   // must not start writing into whichever mock happens to be global later.
-  new Function("module", "chrome", "browser", BG_SOURCE)(
+  new Function("module", "chrome", "browser", "indexedDB", BG_SOURCE)(
     worker,
     chrome,
     chrome._browser,
+    chrome._indexedDB,
   );
   if (!worker.exports._test || typeof worker.exports._test !== "object") {
     throw new Error("background test hooks were not exported");
