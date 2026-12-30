@@ -147,6 +147,10 @@ const COOKIE_WARNINGS = Object.freeze({
     "Grab could not read this site's cookies. Check the extension's optional Cookies permission or browser first-party isolation settings; the URL was sent without cookies.",
   startup:
     "Grab did not finish starting in time to receive the browser cookies. It was opened without them; retry after Grab is ready.",
+  sourceUnknown:
+    "Site cookies were not forwarded because the source page host could not be verified.",
+  destinationScope:
+    "Site cookies were withheld because the selected destination does not share a cookie domain with the source page.",
 });
 
 let sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -668,6 +672,40 @@ function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = [])
   return fit(body, retained.size);
 }
 
+/// Resolve the source page without treating the selected media URL as a
+/// source. Prefer the referrer captured at the user action; for tab-based
+/// callers that did not provide one, use the live tab URL.
+async function sourcePageUrl(ctx) {
+  const source = parseHttpUrl(ctx.sourceUrl);
+  if (source) return source;
+  const referer = parseHttpUrl(ctx.referer);
+  if (referer) return referer;
+  if (!tabScope(ctx.tabId)) return null;
+  try {
+    const tab = await chrome.tabs.get(ctx.tabId);
+    return parseHttpUrl(tab && tab.url);
+  } catch {
+    return null;
+  }
+}
+
+/// A cookie may be forwarded only when its domain also scopes the source page.
+/// Browser cookies.getAll(url) already limits it to the destination; this
+/// second check prevents a page-controlled manifest host from selecting an
+/// unrelated site's cookies.
+function cookieDomainMatchesSource(cookie, sourceHost) {
+  if (!cookie || typeof cookie.domain !== "string") return false;
+  const rawDomain = cookie.domain.trim().toLowerCase();
+  const domain = normalizedHost(rawDomain.replace(/^\./, ""));
+  const host = normalizedHost(sourceHost);
+  if (!domain || !host) return false;
+  if (host === domain) return true;
+  const isDomainCookie = typeof cookie.hostOnly === "boolean"
+    ? cookie.hostOnly === false
+    : rawDomain.startsWith(".");
+  return isDomainCookie && host.endsWith(`.${domain}`);
+}
+
 /// Read cookies in the shape Grab expects. Partitioned cookies are detected but
 /// deliberately excluded: Grab's Netscape cookie jar cannot preserve their
 /// partition key, so exporting them as ordinary cookies would widen their scope.
@@ -683,6 +721,11 @@ async function readCookies(url, storeId, ctx) {
     ctx.cookieWarning = COOKIE_WARNINGS.authenticationInfo;
     return [];
   }
+  const sourceUrl = await sourcePageUrl(ctx);
+  if (!sourceUrl) {
+    ctx.cookieWarning = COOKIE_WARNINGS.sourceUnknown;
+    return [];
+  }
   const filter = storeId ? { url, storeId } : { url };
   let all;
   try {
@@ -695,11 +738,22 @@ async function readCookies(url, storeId, ctx) {
   }
 
   const partitioned = all.filter((cookie) => cookie.partitionKey != null);
-  if (partitioned.length > 0 && !ctx.cookieWarning) {
-    ctx.cookieWarning =
+  const nonPartitioned = all.filter((cookie) => cookie.partitionKey == null);
+  const inSourceScope = nonPartitioned.filter((cookie) =>
+    cookieDomainMatchesSource(cookie, sourceUrl.hostname));
+  if (partitioned.length > 0) {
+    const partitionWarning =
       `${partitioned.length} partitioned cookie(s) were not forwarded because Grab's cookie-file format cannot preserve their partition isolation.`;
+    ctx.cookieWarning = ctx.cookieWarning
+      ? `${ctx.cookieWarning} ${partitionWarning}`
+      : partitionWarning;
   }
-  const cookies = all.filter((cookie) => cookie.partitionKey == null).map((c) => ({
+  if (inSourceScope.length < nonPartitioned.length) {
+    ctx.cookieWarning = ctx.cookieWarning
+      ? `${ctx.cookieWarning} ${COOKIE_WARNINGS.destinationScope}`
+      : COOKIE_WARNINGS.destinationScope;
+  }
+  const cookies = inSourceScope.map((c) => ({
     name: c.name,
     value: c.value,
     domain: c.domain,
@@ -751,6 +805,12 @@ async function resolveStoreId(ctx) {
       tab = await chrome.tabs.get(tabId);
     } catch {
       tab = undefined;
+    }
+    // Capture the source URL alongside the cookie store, before a cold-start
+    // wake navigates the tab away. Never infer it from the selected media URL.
+    if (ctx && !parseHttpUrl(ctx.sourceUrl) && !parseHttpUrl(ctx.referer)) {
+      const sourceUrl = parseHttpUrl(tab && tab.url);
+      if (sourceUrl) ctx.sourceUrl = sourceUrl.href;
     }
     // A tab lookup can reveal a private context even when the caller lacked
     // incognito metadata; never read that store's cookies.
@@ -1419,13 +1479,15 @@ async function explicitSend(url, {
   // normalizing here would discard contentType and make the second pass
   // re-derive the format from the URL path alone.
   const captions = Array.isArray(captionCandidates) ? captionCandidates : [];
+  const sourceUrl = parseHttpUrl(sourceReferer);
   const ctx = {
     tabId,
     incognito,
     ...(typeof cookieStoreId === "string" && cookieStoreId
       ? { cookieStoreId }
       : {}),
-    ...(referer && referer !== url ? { referer } : {}),
+    ...(sourceUrl ? { sourceUrl: sourceUrl.href } : {}),
+    ...(referer && sourceReferer !== url ? { referer } : {}),
     ...(captions.length > 0 ? { captions } : {}),
     ...(typeof manifestHint === "string" ? { manifestHint } : {}),
   };
@@ -1576,6 +1638,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       await explicitSend(videoPageUrl, {
         tabId: tab && tab.id,
         incognito: tab && tab.incognito === true,
+        referer: videoPageUrl,
         cookieStoreId: tab && tab.cookieStoreId,
       });
     }
@@ -1592,7 +1655,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await explicitSend(target, {
       tabId: tab && tab.id,
       incognito: tab && tab.incognito === true,
-      referer: sourceReferer !== target ? sourceReferer : undefined,
+      referer: sourceReferer,
       cookieStoreId: tab && tab.cookieStoreId,
     });
   }
@@ -1613,6 +1676,7 @@ chrome.commands.onCommand.addListener(async (command) => {
       await explicitSend(url, {
         tabId: tab.id,
         incognito: tab.incognito === true,
+        referer: url,
         cookieStoreId: tab.cookieStoreId,
       });
     }

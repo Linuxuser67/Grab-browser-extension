@@ -2761,7 +2761,9 @@ describe("HTTP handoff to Grab", () => {
         secure: true,
       },
     ];
-    assert.equal(await bg.handOff("https://example.com/f.zip"), true);
+    assert.equal(await bg.handOff("https://example.com/f.zip", {
+      referer: "https://example.com/watch",
+    }), true);
     assert.equal(posts().length, 1);
     const sent = JSON.parse(posts()[0].opts.body);
     assert.equal(sent.cookies.length, 100);
@@ -2798,7 +2800,9 @@ describe("HTTP handoff to Grab", () => {
         })),
       ];
     };
-    assert.equal(await bg.handOff("https://example.com/f.zip"), true);
+    assert.equal(await bg.handOff("https://example.com/f.zip", {
+      referer: "https://example.com/watch",
+    }), true);
     assert.equal(reads, 1, "the cookie path ran");
     assert.equal(posts().length, 1);
     const post = posts()[0];
@@ -4258,7 +4262,11 @@ describe("HTTP handoff to Grab", () => {
   });
 
   test("resolveStoreId: Firefox tab.cookieStoreId is used directly", async () => {
-    chrome.tabs.get = async (id) => ({ id, cookieStoreId: "firefox-container-1" });
+    chrome.tabs.get = async (id) => ({
+      id,
+      url: "https://example.com/watch",
+      cookieStoreId: "firefox-container-1",
+    });
     const getAllCalls = [];
     const origGetAll = chrome.cookies.getAll;
     chrome.cookies.getAll = async (opts) => {
@@ -4282,7 +4290,10 @@ describe("HTTP handoff to Grab", () => {
   });
 
   test("resolveStoreId: Chrome matches tabIds via getAllCookieStores", async () => {
-    chrome.tabs.get = async (id) => ({ id }); // No cookieStoreId on Chrome.
+    chrome.tabs.get = async (id) => ({
+      id,
+      url: "https://example.com/watch",
+    }); // No cookieStoreId on Chrome.
     chrome.cookies.getAllCookieStores = async () => [
       { id: "0", tabIds: [1, 2] },
       { id: "1", tabIds: [7, 8] },
@@ -4402,7 +4413,9 @@ describe("HTTP handoff to Grab", () => {
       assert.equal(storeId, undefined);
       await pair();
       mockPairedGrab({ addStatus: 200 });
-      await bg.handOff("https://example.com/f.zip", undefined, [0, 0]);
+      await bg.handOff("https://example.com/f.zip", {
+        referer: "https://example.com/watch",
+      }, [0, 0]);
       assert.ok(
         getAllCalls.some((o) => o.storeId === undefined),
         "getAll used the default store"
@@ -4441,8 +4454,8 @@ describe("HTTP handoff to Grab", () => {
     chrome.cookies.getAll = async (options) => {
       getAllCalls.push(options);
       return [{
-        name: "container-session", value: "abc", domain: "cdn.example.com",
-        hostOnly: true, path: "/", secure: true,
+        name: "container-session", value: "abc", domain: ".example.com",
+        hostOnly: false, path: "/", secure: true,
       }];
     };
     const item = {
@@ -4450,6 +4463,7 @@ describe("HTTP handoff to Grab", () => {
       url: "https://origin.example.com/download",
       finalUrl: "https://cdn.example.com/file.iso",
       cookieStoreId: "firefox-container-3",
+      referrer: "https://origin.example.com/watch",
       fileSize: 200 * 1024 * 1024,
       incognito: false,
       startTime: new Date().toISOString(),
@@ -4655,7 +4669,9 @@ describe("HTTP handoff to Grab", () => {
     ];
     await pair();
     mockPairedGrab();
-    assert.equal(await bg.handOff("https://videos.example.com/watch/1"), true);
+    assert.equal(await bg.handOff("https://videos.example.com/watch/1", {
+      sourceUrl: "https://videos.example.com/watch/1",
+    }), true);
     const sent = JSON.parse(posts()[0].opts.body);
     const { timestamp_ms, nonce, hello_challenge, ...payload } = sent;
     assert.ok(Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0);
@@ -4735,7 +4751,9 @@ describe("HTTP handoff to Grab", () => {
     ];
     await pair();
     mockPairedGrab();
-    assert.equal(await bg.handOff("https://example.com/f.zip"), true);
+    assert.equal(await bg.handOff("https://example.com/f.zip", {
+      referer: "https://example.com/f.zip",
+    }), true);
     assert.equal(fetchCalls.length, 2);
     assert.match(fetchCalls[0].url, /^http:\/\/127\.0\.0\.1:9412\/hello$/);
     const post = posts()[0];
@@ -4968,8 +4986,8 @@ describe("HTTP handoff to Grab", () => {
       return [{
         name: "session",
         value: "manifest-session",
-        domain: "cdn.example.test",
-        hostOnly: true,
+        domain: ".example.test",
+        hostOnly: false,
         path: "/",
         secure: true,
       }];
@@ -6685,6 +6703,7 @@ describe("global interception warnings", () => {
       id: 901,
       url: "https://example.com/automatic.iso",
       finalUrl: "https://example.com/automatic.iso",
+      referrer: "https://example.com/watch",
       fileSize: 1024,
       state: "in_progress",
       incognito: false,
@@ -6746,6 +6765,7 @@ describe("global interception warnings", () => {
       id: 902,
       url: cleanUrl,
       finalUrl: cleanUrl,
+      referrer: "https://example.com/watch",
       fileSize: 1024,
       state: "in_progress",
       incognito: false,
@@ -6756,6 +6776,7 @@ describe("global interception warnings", () => {
       id: 903,
       url: warningUrl,
       finalUrl: warningUrl,
+      referrer: "https://example.com/watch",
       fileSize: 1024,
       state: "in_progress",
       incognito: false,
@@ -7050,7 +7071,9 @@ describe("Firefox cookie data consent", () => {
     };
     const bg = loadBackground(chrome);
 
-    await bg.postToGrab("https://example.com/video.m3u8", {});
+    await bg.postToGrab("https://example.com/video.m3u8", {
+      referer: "https://example.com/watch",
+    });
 
     const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
     assert.equal(cookieReads, 1);
