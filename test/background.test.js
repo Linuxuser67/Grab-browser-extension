@@ -357,6 +357,7 @@ function makeChrome(shared) {
 /// Load a fresh copy of the worker scripts against the given chrome mock.
 function loadBackground(chrome) {
   globalThis.chrome = chrome;
+  globalThis.browser = chrome._browser;
   // Default: a Grab that accepts every handoff and records the URL it got.
   // Tests must not depend on a real Grab listening on 127.0.0.1:9412; the HTTP
   // handoff suite installs its own fetch for failure cases.
@@ -6646,5 +6647,69 @@ describe("completed browser downloads survive a queued handoff", () => {
       false,
       "the claim is released",
     );
+  });
+});
+
+
+describe("Firefox cookie data consent", () => {
+  test("does not read site cookies without authenticationInfo consent", async () => {
+    const chrome = makeChrome();
+    Object.assign(chrome._local, pairedLocal());
+    let cookieReads = 0;
+    chrome.cookies.getAll = async () => {
+      cookieReads += 1;
+      return [{
+        name: "sid",
+        value: "cookie-secret",
+        domain: "example.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome._browser = {
+      runtime: { getBrowserInfo: async () => ({ name: "Firefox" }) },
+      permissions: { getAll: async () => ({ data_collection: [] }) },
+    };
+    const bg = loadBackground(chrome);
+    const ctx = {};
+
+    await bg.postToGrab("https://example.com/video.m3u8", ctx);
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
+    assert.equal(cookieReads, 0);
+    assert.deepEqual(handoff.cookies, []);
+    assert.match(ctx.cookieWarning, /authenticationInfo/i);
+  });
+
+  test("reads and forwards site cookies after authenticationInfo consent", async () => {
+    const chrome = makeChrome();
+    Object.assign(chrome._local, pairedLocal());
+    let cookieReads = 0;
+    chrome.cookies.getAll = async () => {
+      cookieReads += 1;
+      return [{
+        name: "sid",
+        value: "cookie-secret",
+        domain: "example.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+      }];
+    };
+    chrome._browser = {
+      runtime: { getBrowserInfo: async () => ({ name: "Firefox" }) },
+      permissions: {
+        getAll: async () => ({ data_collection: ["authenticationInfo"] }),
+      },
+    };
+    const bg = loadBackground(chrome);
+
+    await bg.postToGrab("https://example.com/video.m3u8", {});
+
+    const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
+    assert.equal(cookieReads, 1);
+    assert.equal(handoff.cookies.length, 1);
+    assert.equal(handoff.cookies[0].name, "sid");
   });
 });
