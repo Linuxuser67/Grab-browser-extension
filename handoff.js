@@ -676,6 +676,8 @@ function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = [])
 /// source. Prefer the referrer captured at the user action; for tab-based
 /// callers that did not provide one, use the live tab URL.
 async function sourcePageUrl(ctx) {
+  const source = parseHttpUrl(ctx.sourceUrl);
+  if (source) return source;
   const referer = parseHttpUrl(ctx.referer);
   if (referer) return referer;
   if (!tabScope(ctx.tabId)) return null;
@@ -1471,12 +1473,14 @@ async function explicitSend(url, {
   // normalizing here would discard contentType and make the second pass
   // re-derive the format from the URL path alone.
   const captions = Array.isArray(captionCandidates) ? captionCandidates : [];
+  const sourceUrl = parseHttpUrl(sourceReferer);
   const ctx = {
     tabId,
     incognito,
     ...(typeof cookieStoreId === "string" && cookieStoreId
       ? { cookieStoreId }
       : {}),
+    ...(sourceUrl ? { sourceUrl: sourceUrl.href } : {}),
     ...(referer && referer !== url ? { referer } : {}),
     ...(captions.length > 0 ? { captions } : {}),
     ...(typeof manifestHint === "string" ? { manifestHint } : {}),
