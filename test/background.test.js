@@ -2843,10 +2843,16 @@ describe("HTTP handoff to Grab", () => {
     }
   });
 
-  test("unpaired readiness accepts an HTTP 503 without claiming Grab identity", async () => {
+  test("unpaired readiness accepts only Grab's expected hello response shapes", async () => {
     globalThis.fetch = async () => ({ status: 503, ok: false });
-    assert.equal(await bg.probeGrab(""), true, "an HTTP response proves liveness");
+    assert.equal(await bg.probeGrab(""), true, "503 is Grab's explicit unpaired state");
     assert.equal(await bg.probeGrab(SECRET), false, "paired calls still require a valid proof");
+
+    globalThis.fetch = async () => ({ status: 404, ok: false });
+    assert.equal(await bg.probeGrab(""), false, "an arbitrary 404 does not identify Grab");
+
+    globalThis.fetch = async () => ({ status: 500, ok: false });
+    assert.equal(await bg.probeGrab(""), false, "an arbitrary server error does not identify Grab");
 
     globalThis.fetch = async () => {
       throw new Error("connection refused");
