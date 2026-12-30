@@ -2432,12 +2432,12 @@ describe("HTTP handoff to Grab", () => {
   }
   // Cookie forwarding is opt-in now; handoff tests exercise it explicitly.
   const pair = async () => {
-    chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", SECRET);
+    assert.equal(await bg.savePairingSecret(SECRET), true);
     await chrome.storage.local.set({ forwardCookies: true });
     assert.equal(
-      await bg.loadPairingSecret(),
+      await bg.getPairingCode(),
       SECRET,
-      "the background extension-origin IndexedDB reader returns the saved pairing secret",
+      "the worker reads back the secret written through its IndexedDB transaction",
     );
   };
 
