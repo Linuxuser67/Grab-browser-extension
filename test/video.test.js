@@ -6661,7 +6661,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       title: "",
     });
     const rows = rowsOf(items);
-    assert.deepEqual(rows.map((i) => i.title), ["x.mp4"]);
+    assert.deepEqual(rows.map((i) => i.title), ["cdn.example.com · x.mp4"]);
     await click(chrome, rows[0].id);
     assert.deepEqual(sent(chrome), ["https://cdn.example.com/v/x.mp4"]);
   });
@@ -6672,7 +6672,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       videos: [{ src: "https://cdn.example.com/v/x.mp4", blob: false }],
       title: "Watch Now Free HD",
     });
-    assert.deepEqual(rowsOf(items).map((i) => i.title), ["x.mp4"]);
+    assert.deepEqual(rowsOf(items).map((i) => i.title), ["cdn.example.com · x.mp4"]);
   });
 
   test("separate-audio streams are one row that hands over the master", async () => {
@@ -7145,7 +7145,10 @@ describe("context menu: one flat submenu, one click to Grab", () => {
       ],
       title: "",
     });
-    assert.deepEqual(rowsOf(items).map((i) => i.title), ["x.mp4", "x.mp4 (2)"]);
+    assert.deepEqual(rowsOf(items).map((i) => i.title), [
+      "a.example.com · x.mp4",
+      "b.example.com · x.mp4 (2)",
+    ]);
     assert.equal(items.filter((i) => i.type === "separator").length, 1);
   });
 
