@@ -32,6 +32,171 @@ const SHARED_DEFAULTS = {
 /// (pairing) permissions it is the only broad access the extension asks for.
 const SHARED_PAGE_ORIGINS = ["http://*/*", "https://*/*"];
 
+const PAIRING_SECRET_DATABASE = "grab-private";
+const PAIRING_SECRET_DATABASE_VERSION = 1;
+const PAIRING_SECRET_STORE = "secrets";
+const PAIRING_SECRET_KEY = "pairingCode";
+let pairingSecretDatabasePromise = null;
+
+/// Open storage scoped to the extension origin. Content scripts run at the
+/// page origin and therefore cannot read this database.
+function openPairingSecretDatabase() {
+  if (pairingSecretDatabasePromise) return pairingSecretDatabasePromise;
+
+  const opening = new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined" || typeof indexedDB.open !== "function") {
+      reject(new Error("Extension-origin IndexedDB is unavailable"));
+      return;
+    }
+
+    let request;
+    try {
+      request = indexedDB.open(
+        PAIRING_SECRET_DATABASE,
+        PAIRING_SECRET_DATABASE_VERSION,
+      );
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    let settled = false;
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains(PAIRING_SECRET_STORE)) {
+        database.createObjectStore(PAIRING_SECRET_STORE);
+      }
+    };
+    request.onsuccess = () => {
+      const database = request.result;
+      if (settled) {
+        database.close();
+        return;
+      }
+      database.onversionchange = () => {
+        database.close();
+        if (pairingSecretDatabasePromise === opening) {
+          pairingSecretDatabasePromise = null;
+        }
+      };
+      settled = true;
+      resolve(database);
+    };
+    request.onerror = () => {
+      if (settled) return;
+      settled = true;
+      reject(request.error || new Error("Could not open pairing-secret storage"));
+    };
+    request.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("Pairing-secret storage upgrade is blocked"));
+    };
+  });
+
+  pairingSecretDatabasePromise = opening;
+  opening.catch(() => {
+    if (pairingSecretDatabasePromise === opening) {
+      pairingSecretDatabasePromise = null;
+    }
+  });
+  return opening;
+}
+
+function pairingSecretTransactionDone(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => {
+      reject(transaction.error || new Error("Pairing-secret transaction failed"));
+    };
+    transaction.onabort = () => {
+      reject(transaction.error || new Error("Pairing-secret transaction aborted"));
+    };
+  });
+}
+
+function pairingSecretRequestResult(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => {
+      reject(request.error || new Error("Pairing-secret storage request failed"));
+    };
+  });
+}
+
+function normalizeStoredPairingSecret(value) {
+  const code = normalizePairingCode(value);
+  return SHARED_PAIRING_CODE_RE.test(code) ? code : "";
+}
+
+async function removeLegacyPairingSecret() {
+  if (typeof chrome.storage.local.remove !== "function") {
+    throw new Error("Cannot remove the legacy pairing-secret storage key");
+  }
+  await chrome.storage.local.remove(PAIRING_SECRET_KEY);
+}
+
+/// Read and migrate the machine-local pairing secret. The read/write
+/// transaction rechecks the store before migrating so a concurrent new save
+/// cannot be overwritten by a stale legacy value.
+async function loadPairingSecret() {
+  try {
+    const database = await openPairingSecretDatabase();
+    const readTransaction = database.transaction(PAIRING_SECRET_STORE, "readonly");
+    const readDone = pairingSecretTransactionDone(readTransaction);
+    const storedRequest = readTransaction.objectStore(PAIRING_SECRET_STORE)
+      .get(PAIRING_SECRET_KEY);
+    const [stored] = await Promise.all([
+      pairingSecretRequestResult(storedRequest),
+      readDone,
+    ]);
+
+    if (typeof stored === "string") {
+      await removeLegacyPairingSecret();
+      return normalizeStoredPairingSecret(stored);
+    }
+
+    const legacy = await chrome.storage.local.get({ pairingCode: "" });
+    const legacyCode = normalizeStoredPairingSecret(legacy.pairingCode);
+    const transaction = database.transaction(PAIRING_SECRET_STORE, "readwrite");
+    const done = pairingSecretTransactionDone(transaction);
+    const store = transaction.objectStore(PAIRING_SECRET_STORE);
+    let selected = "";
+    const currentRequest = store.get(PAIRING_SECRET_KEY);
+    currentRequest.onsuccess = () => {
+      if (typeof currentRequest.result === "string") {
+        selected = normalizeStoredPairingSecret(currentRequest.result);
+      } else {
+        selected = legacyCode;
+        store.put(selected, PAIRING_SECRET_KEY);
+      }
+    };
+    await done;
+    await removeLegacyPairingSecret();
+    return selected;
+  } catch {
+    // An unreadable secret is unpaired; never fall back to exposed storage.
+    return "";
+  }
+}
+
+/// Save or clear the secret in extension-origin storage, then remove any
+/// leftover legacy copy. Returns false for malformed non-empty values.
+async function savePairingSecret(raw) {
+  const code = normalizePairingCode(raw);
+  if (code !== "" && !SHARED_PAIRING_CODE_RE.test(code)) return false;
+
+  const database = await openPairingSecretDatabase();
+  const transaction = database.transaction(PAIRING_SECRET_STORE, "readwrite");
+  const done = pairingSecretTransactionDone(transaction);
+  transaction.objectStore(PAIRING_SECRET_STORE).put(code, PAIRING_SECRET_KEY);
+  await done;
+  await removeLegacyPairingSecret();
+  return true;
+}
+
+
+
 /// Firefox's built-in data-collection consent is separate from optional
 /// extension permissions. Chromium does not expose getBrowserInfo(), so its
 /// cookie permission path remains unchanged.

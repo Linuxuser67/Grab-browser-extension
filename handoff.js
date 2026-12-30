@@ -178,16 +178,10 @@ const STATUS_UNVERIFIED = -1;
 /// that would duplicate the download.
 const STATUS_MAYBE_SENT = -2;
 
-/// The pairing code lives in local storage, not sync: it is a secret for this
-/// machine's Grab and must not follow the profile to other devices.
+/// The pairing secret is only stored in extension-origin IndexedDB. Content
+/// scripts execute at page origins and cannot read this database.
 async function getPairingCode() {
-  try {
-    const { pairingCode } = await chrome.storage.local.get({ pairingCode: "" });
-    const code = normalizePairingCode(pairingCode);
-    return SHARED_PAIRING_CODE_RE.test(code) ? code : "";
-  } catch {
-    return "";
-  }
+  return loadPairingSecret();
 }
 
 function hexToBytes(hex) {
