@@ -7168,6 +7168,34 @@ describe("paused automatic-download recovery", () => {
     }
   });
 
+
+  test("finishes a previously accepted handoff instead of resuming its browser copy", async () => {
+    const id = 915;
+    const acceptedItem = { ...download(id), paused: true };
+    const shared = {
+      localSettings: {
+        ...pairedLocal(),
+        [storageKey(id)]: true,
+      },
+      session: new Map([[ `claimedDownload:${id}`, true ]]),
+      downloads: new Map([[id, acceptedItem]]),
+    };
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+
+    await bg.pausedBrowserDownloadsReady;
+
+    assert.equal(
+      chrome._calls.some(([name, downloadId]) => name === "resume" && downloadId === id),
+      false,
+      "an accepted handoff is not resumed as a second browser download",
+    );
+    assert.ok(chrome._calls.some(([name, downloadId]) => name === "cancel" && downloadId === id));
+    assert.ok(chrome._calls.some(([name, downloadId]) => name === "removeFile" && downloadId === id));
+    assert.equal(chrome._session.has(`claimedDownload:${id}`), false);
+    assert.equal(chrome._local[storageKey(id)], undefined);
+  });
+
   test("a new worker resumes a browser download left paused by the previous worker", async () => {
     const id = 912;
     const pausedItem = { ...download(id), paused: true };
