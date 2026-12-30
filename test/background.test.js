@@ -7272,6 +7272,59 @@ describe("paused automatic-download recovery", () => {
     }
   });
 
+  test("a successful handoff does not clear an active download-recovery warning", async () => {
+    const id = 918;
+    const chrome = makeChrome({
+      localSettings: { ...pairedLocal(), forwardCookies: false },
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    const bg = loadBackground(chrome);
+    await bg.pausedBrowserDownloadsReady;
+    await bg.flagTab(
+      undefined,
+      "A browser download could not be resumed. Check the browser downloads list.",
+      "download-recovery",
+    );
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method === "POST") {
+        return { status: 200, ok: true, headers: { get: () => null } };
+      }
+      return originalFetch(url, options);
+    };
+
+    try {
+      const item = download(id);
+      chrome._downloads.set(id, { ...item, paused: false });
+      await chrome._listeners["downloads.onCreated"](item);
+
+      assert.equal(
+        chrome._session.get("globalWarningKind"),
+        "download-recovery",
+        "a different queued download cannot hide an unresolved recovery warning",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a recovered worker clears a stale download-recovery warning", async () => {
+    const chrome = makeChrome({
+      session: new Map([["globalWarningKind", "download-recovery"]]),
+      localSettings: pairedLocal(),
+    });
+    const bg = loadBackground(chrome);
+
+    await bg.pausedBrowserDownloadsReady;
+
+    assert.equal(
+      chrome._session.has("globalWarningKind"),
+      false,
+      "the recovery warning is cleared once no paused-download markers remain",
+    );
+  });
+
   test("persists a paused download while Grab is deciding and clears it after resume", async () => {
     const id = 911;
     const chrome = makeChrome({
