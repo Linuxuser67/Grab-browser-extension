@@ -7050,7 +7050,9 @@ describe("Firefox cookie data consent", () => {
     };
     const bg = loadBackground(chrome);
 
-    await bg.postToGrab("https://example.com/video.m3u8", {});
+    await bg.postToGrab("https://example.com/video.m3u8", {
+      referer: "https://example.com/watch",
+    });
 
     const handoff = chrome._calls.find(([name]) => name === "handoff")?.[2];
     assert.equal(cookieReads, 1);

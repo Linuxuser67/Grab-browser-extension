@@ -147,6 +147,10 @@ const COOKIE_WARNINGS = Object.freeze({
     "Grab could not read this site's cookies. Check the extension's optional Cookies permission or browser first-party isolation settings; the URL was sent without cookies.",
   startup:
     "Grab did not finish starting in time to receive the browser cookies. It was opened without them; retry after Grab is ready.",
+  sourceUnknown:
+    "Site cookies were not forwarded because the source page host could not be verified.",
+  destinationScope:
+    "Site cookies were withheld because the selected destination does not share a cookie domain with the source page.",
 });
 
 let sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -668,6 +672,23 @@ function fitHandoffBody(url, cookies, userAgent, requestMetadata, captions = [])
   return fit(body, retained.size);
 }
 
+/// A cookie may be forwarded only when its domain also scopes the source page.
+/// Browser cookies.getAll(url) already limits it to the destination; this
+/// second check prevents a page-controlled manifest host from selecting an
+/// unrelated site's cookies.
+function cookieDomainMatchesSource(cookie, sourceHost) {
+  if (!cookie || typeof cookie.domain !== "string") return false;
+  const rawDomain = cookie.domain.trim().toLowerCase();
+  const domain = normalizedHost(rawDomain.replace(/^\./, ""));
+  const host = normalizedHost(sourceHost);
+  if (!domain || !host) return false;
+  if (host === domain) return true;
+  const isDomainCookie = typeof cookie.hostOnly === "boolean"
+    ? cookie.hostOnly === false
+    : rawDomain.startsWith(".");
+  return isDomainCookie && host.endsWith(`.${domain}`);
+}
+
 /// Read cookies in the shape Grab expects. Partitioned cookies are detected but
 /// deliberately excluded: Grab's Netscape cookie jar cannot preserve their
 /// partition key, so exporting them as ordinary cookies would widen their scope.
@@ -683,6 +704,11 @@ async function readCookies(url, storeId, ctx) {
     ctx.cookieWarning = COOKIE_WARNINGS.authenticationInfo;
     return [];
   }
+  const sourceUrl = parseHttpUrl(ctx.referer);
+  if (!sourceUrl) {
+    ctx.cookieWarning = COOKIE_WARNINGS.sourceUnknown;
+    return [];
+  }
   const filter = storeId ? { url, storeId } : { url };
   let all;
   try {
@@ -695,11 +721,22 @@ async function readCookies(url, storeId, ctx) {
   }
 
   const partitioned = all.filter((cookie) => cookie.partitionKey != null);
-  if (partitioned.length > 0 && !ctx.cookieWarning) {
-    ctx.cookieWarning =
+  const nonPartitioned = all.filter((cookie) => cookie.partitionKey == null);
+  const inSourceScope = nonPartitioned.filter((cookie) =>
+    cookieDomainMatchesSource(cookie, sourceUrl.hostname));
+  if (partitioned.length > 0) {
+    const partitionWarning =
       `${partitioned.length} partitioned cookie(s) were not forwarded because Grab's cookie-file format cannot preserve their partition isolation.`;
+    ctx.cookieWarning = ctx.cookieWarning
+      ? `${ctx.cookieWarning} ${partitionWarning}`
+      : partitionWarning;
   }
-  const cookies = all.filter((cookie) => cookie.partitionKey == null).map((c) => ({
+  if (inSourceScope.length < nonPartitioned.length) {
+    ctx.cookieWarning = ctx.cookieWarning
+      ? `${ctx.cookieWarning} ${COOKIE_WARNINGS.destinationScope}`
+      : COOKIE_WARNINGS.destinationScope;
+  }
+  const cookies = inSourceScope.map((c) => ({
     name: c.name,
     value: c.value,
     domain: c.domain,
