@@ -2,6 +2,7 @@
 
 function createFakeIndexedDB() {
   const databases = new Map();
+  let getHook = null;
 
   function makeDatabase(state) {
     return {
@@ -50,7 +51,12 @@ function createFakeIndexedDB() {
         tx.objectStore = (storeName) => {
           if (storeName !== name) throw new Error("unexpected object store");
           return {
-            get: (key) => schedule(() => records.get(key)),
+            get: (key) => schedule(() => {
+              const value = records.get(key);
+              return typeof getHook === "function"
+                ? getHook(databaseName, storeName, key, value)
+                : value;
+            }),
             put: (value, key) => schedule(() => {
               records.set(key, value);
               return key;
@@ -89,6 +95,9 @@ function createFakeIndexedDB() {
     },
     peek(databaseName, storeName, key) {
       return databases.get(databaseName)?.stores.get(storeName)?.get(key);
+    },
+    onGet(callback) {
+      getHook = callback;
     },
     seed(databaseName, storeName, key, value) {
       let state = databases.get(databaseName);

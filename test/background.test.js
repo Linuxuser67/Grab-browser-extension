@@ -416,6 +416,17 @@ function loadBackground(chrome) {
   return worker.exports;
 }
 
+async function notifyPairingSecretChanged(chrome, senderUrl = chrome.runtime.getURL("options.html")) {
+  return new Promise((resolve) => {
+    const accepted = chrome._listeners["runtime.onMessage"](
+      { type: "grab-pairing-secret-changed" },
+      { id: chrome.runtime.id, url: senderUrl },
+      resolve,
+    );
+    if (accepted !== true) resolve(null);
+  });
+}
+
 const MiB = 1024 * 1024;
 /// Interception only cancels browser downloads for a paired Grab, so the
 /// interception tests start paired. Unpaired behaviour has its own tests.
@@ -2636,23 +2647,20 @@ describe("HTTP handoff to Grab", () => {
     await chrome.storage.local.set({ forwardCookies: false });
     mockPairedGrab();
     const rotated = "2b".repeat(32);
-    const originalGet = chrome.storage.local.get;
     let pairingReads = 0;
-    chrome.storage.local.get = async (defaults) => {
-      const result = await originalGet(defaults);
-      if (defaults && Object.hasOwn(defaults, "pairingCode")) {
+    chrome._indexedDB.onGet((database, store, key, value) => {
+      if (database === "grab-private" && store === "secrets" && key === "pairingCode") {
         pairingReads += 1;
-        // Rotate after the post-verification recheck has read the old code.
-        if (pairingReads === 2) chrome._local.pairingCode = rotated;
+        if (pairingReads === 2) {
+          chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", rotated);
+        }
       }
-      return result;
-    };
-    try {
-      await bg.explicitSend("https://example.com/rotated.zip", { tabId: 1 });
-    } finally {
-      chrome.storage.local.get = originalGet;
-    }
-    assert.equal(posts().length, 0, "nothing is posted under the revoked secret");
+      return value;
+    });
+
+    await bg.explicitSend("https://example.com/rotated.zip", { tabId: 1 });
+
+    assert.equal(posts().length, 0, "the final pairing check rejects the rotated secret");
   });
 
   test("a verified handoff clears the unverified-listener warning flag", async () => {
@@ -3268,48 +3276,37 @@ describe("HTTP handoff to Grab", () => {
   test("unpairing during cookie resolution aborts the handoff without posting", async () => {
     mockPairedGrab();
     await pair();
-    const originalGet = chrome.storage.local.get;
-    let pairingReads = 0;
-    chrome.storage.local.get = async (defaults) => {
-      if (defaults && Object.hasOwn(defaults, "pairingCode")) {
-        pairingReads += 1;
-        return {
-          ...defaults,
-          pairingCode: pairingReads === 1 ? SECRET : "ef".repeat(32),
-        };
-      }
-      return originalGet(defaults);
-    };
     chrome.permissions = { contains: async () => true };
-
-    const ctx = {
-      preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
-      preparedCookieSecret: SECRET,
+    chrome.cookies.getAll = async () => {
+      await bg.savePairingSecret("");
+      return [{ name: "sid", value: "v", domain: "example.com" }];
     };
+
+    const ctx = {};
     assert.equal(
       await bg.postToGrab("https://example.com/f.zip", ctx),
       -1,
-      "STATUS_UNVERIFIED after the pairing code changes mid-handoff",
+      "STATUS_UNVERIFIED after the pairing secret is cleared during cookie resolution",
     );
-    assert.equal(posts().length, 0, "nothing is posted under a revoked pairing");
+    assert.equal(posts().length, 0, "nothing is posted after unpairing");
   });
 
   test("pairing rotation during body build aborts before posting", async () => {
     mockPairedGrab();
     await pair();
-    const originalGet = chrome.storage.local.get;
-    let pairingReads = 0;
-    chrome.storage.local.get = async (defaults) => {
-      if (defaults && Object.hasOwn(defaults, "pairingCode")) {
-        pairingReads += 1;
-        return {
-          ...defaults,
-          pairingCode: pairingReads <= 2 ? SECRET : "ef".repeat(32),
-        };
-      }
-      return originalGet(defaults);
-    };
     chrome.permissions = { contains: async () => true };
+    let pairingReads = 0;
+    const rotated = "ef".repeat(32);
+    chrome._indexedDB.onGet((database, store, key, value) => {
+      if (database === "grab-private" && store === "secrets" && key === "pairingCode") {
+        pairingReads += 1;
+        if (pairingReads === 3) {
+          chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", rotated);
+          return rotated;
+        }
+      }
+      return value;
+    });
 
     const ctx = {
       preparedCookies: [{ name: "sid", value: "v", domain: "example.com" }],
@@ -5421,7 +5418,7 @@ describe("HTTP handoff to Grab", () => {
       const call = fetchCalls[fetchCalls.length - 1];
       if (!rotated && String(url).includes("/hello") && call && call.challenge) {
         rotated = true;
-        chrome._local.pairingCode = "ef".repeat(32);
+        chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", "ef".repeat(32));
       }
       return reply;
     };
@@ -6335,7 +6332,8 @@ describe("review hardening (1.5.8)", () => {
     const originalNow = Date.now;
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
-    const secret = chrome._local.pairingCode;
+    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+      chrome._local.pairingCode;
     const requested = [];
     let releaseHello;
     let helloReleased = false;
@@ -6384,7 +6382,8 @@ describe("review hardening (1.5.8)", () => {
     const originalFetch = globalThis.fetch;
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
-    const secret = chrome._local.pairingCode;
+    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+      chrome._local.pairingCode;
     const requested = [];
     let releaseHello;
     const helloGate = new Promise((resolve) => {
@@ -6425,7 +6424,8 @@ describe("review hardening (1.5.8)", () => {
     const originalNow = Date.now;
     const chrome = makeChrome({ localSettings: pairedLocal() });
     const bg = loadBackground(chrome);
-    const secret = chrome._local.pairingCode;
+    const secret = chrome._indexedDB.peek("grab-private", "secrets", "pairingCode") ||
+      chrome._local.pairingCode;
     const requested = [];
     let now = originalNow();
     let online = false;
@@ -6527,11 +6527,10 @@ describe("global interception warnings", () => {
     await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
     chrome._calls.length = 0;
     const code = "cd".repeat(32);
-    chrome._local.pairingCode = code;
+    chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", code);
 
-    chrome._listeners["storage.onChanged"]({
-      pairingCode: { oldValue: "", newValue: code },
-    }, "local");
+    const reply = await notifyPairingSecretChanged(chrome);
+    assert.deepEqual(reply, { ok: true });
     for (let attempt = 0; attempt < 10 && !chrome._calls.some(
       ([name, args]) => name === "action.setBadgeText" && args.text === "",
     ); attempt += 1) {
@@ -6555,17 +6554,15 @@ describe("global interception warnings", () => {
     await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
     chrome._calls.length = 0;
     const code = "cd".repeat(32);
-    chrome._local.pairingCode = code;
+    chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", code);
     globalThis.fetch = async () => ({
       status: 200,
       ok: true,
       json: async () => ({ proof: "0".repeat(64) }),
     });
 
-    chrome._listeners["storage.onChanged"]({
-      pairingCode: { oldValue: "", newValue: code },
-    }, "local");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const reply = await notifyPairingSecretChanged(chrome);
+    assert.deepEqual(reply, { ok: false });
 
     assert.equal(
       chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
@@ -6584,10 +6581,9 @@ describe("global interception warnings", () => {
     const restarted = makeChrome(shared);
     const restartedBg = loadBackground(restarted);
     const code = "cd".repeat(32);
-    restarted._local.pairingCode = code;
-    restarted._listeners["storage.onChanged"]({
-      pairingCode: { oldValue: "", newValue: code },
-    }, "local");
+    restarted._indexedDB.seed("grab-private", "secrets", "pairingCode", code);
+    const reply = await notifyPairingSecretChanged(restarted);
+    assert.deepEqual(reply, { ok: true });
     for (let attempt = 0; attempt < 10 && shared.session.has("globalWarningKind"); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
@@ -6599,19 +6595,21 @@ describe("global interception warnings", () => {
     assert.equal(shared.session.has("globalWarningKind"), false);
   });
 
-  test("unpairing or non-local pairing changes do not clear a global warning", async () => {
+  test("unpairing and page-origin messages do not clear a global pairing warning", async () => {
     const chrome = makeChrome({ localSettings: { pairingCode: "cd".repeat(32) } });
     const bg = loadBackground(chrome);
     await bg.flagTab(undefined, "Grab's saved pairing is stale.", "pairing");
     chrome._calls.length = 0;
 
-    chrome._listeners["storage.onChanged"]({
-      pairingCode: { oldValue: "cd".repeat(32), newValue: "" },
-    }, "local");
-    chrome._listeners["storage.onChanged"]({
-      pairingCode: { oldValue: "", newValue: "ef".repeat(32) },
-    }, "sync");
-    await new Promise((resolve) => setImmediate(resolve));
+    // Emptying the extension-origin secret is an unpair, not a successful re-pair.
+    chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", "");
+    const unpaired = await notifyPairingSecretChanged(chrome);
+    assert.deepEqual(unpaired, { ok: false });
+
+    // A content script cannot ask the worker to run pairing verification.
+    chrome._indexedDB.seed("grab-private", "secrets", "pairingCode", "ef".repeat(32));
+    const fromPage = await notifyPairingSecretChanged(chrome, "https://example.com/");
+    assert.equal(fromPage, null);
 
     assert.equal(
       chrome._calls.some(([name, args]) => name === "action.setBadgeText" && args.text === ""),
