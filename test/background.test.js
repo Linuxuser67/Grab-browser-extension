@@ -3290,17 +3290,21 @@ describe("HTTP handoff to Grab", () => {
     mockPairedGrab();
     await pair();
     chrome.permissions = { contains: async () => true };
+    let cookieReads = 0;
     chrome.cookies.getAll = async () => {
+      cookieReads += 1;
       await bg.savePairingSecret("");
+      assert.equal(await bg.getPairingCode(), "", "the empty pairing secret is committed before the final recheck");
       return [{ name: "sid", value: "v", domain: "example.com" }];
     };
 
-    const ctx = {};
+    const ctx = { referer: "https://example.com/watch" };
     assert.equal(
       await bg.postToGrab("https://example.com/f.zip", ctx),
       -1,
       "STATUS_UNVERIFIED after the pairing secret is cleared during cookie resolution",
     );
+    assert.equal(cookieReads, 1, "the test reaches the cookie-read boundary before unpairing");
     assert.equal(posts().length, 0, "nothing is posted after unpairing");
   });
 

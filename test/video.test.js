@@ -8580,7 +8580,7 @@ describe("HLS master playlist filtering", () => {
 
       // The user rotates the pairing code inside the 2s cache window.
       currentSecret = secretB;
-      localSettings.pairingCode = secretB;
+      await bg.savePairingSecret(secretB);
 
       const second = await inspector("https://cdn.example.com/two/master.m3u8");
       assert.equal(second?.is_master, false, "the next inspection uses the rotated secret");
@@ -8629,7 +8629,7 @@ describe("HLS master playlist filtering", () => {
       const pending = inspector("https://cdn.example.com/race/master.m3u8");
       await new Promise((r) => setTimeout(r, 30));
       currentSecret = secretB;
-      localSettings.pairingCode = secretB;
+      await bg.savePairingSecret(secretB);
       releaseHello();
       const result = await pending;
       assert.equal(result, null, "rotated during verification: no inspection is signed");
