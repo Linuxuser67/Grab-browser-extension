@@ -44,23 +44,10 @@ if (
   importScripts(...BACKGROUND_SCRIPTS);
 }
 
-// Content scripts only use runtime messaging. Disable their direct storage
-// access so they cannot read preferences or the machine-local pairing secret.
-// Chrome supports local/sync restrictions from 140; Firefox does not expose it.
-//
-// Accepted risk (Chrome <140 and Firefox): without setAccessLevel, a content
-// script running on a granted page (video detection) can read storage.local,
-// including the pairing secret that authorizes cookie-bearing handoffs.
-// Chrome below 140 is in scope because manifest.json keeps
-// minimum_chrome_version at 102: raising it to 140 would drop every older
-// Chrome install for a restriction that only matters when page access has
-// been granted. The accepted exposure is therefore: any script already
-// running in a granted page's isolated world (the extension's own detectors,
-// not page JavaScript itself) can read the secret on those browsers. Moving
-// the secret to extension-origin storage written by the worker/options page
-// would close this; until then those browsers rely on the content script's
-// isolated world, and pairing remains a per-machine convenience secret
-// rather than a credential safe to share with page code.
+// Content scripts use runtime messaging only. Restrict extension storage
+// where the browser supports it; the pairing secret itself is stored in
+// extension-origin IndexedDB so Firefox and older Chrome never expose it via
+// chrome.storage.local.
 function restrictContentScriptStorage(area) {
   if (!area || typeof area.setAccessLevel !== "function") return;
   try {
@@ -73,6 +60,10 @@ function restrictContentScriptStorage(area) {
 
 restrictContentScriptStorage(chrome.storage.local);
 restrictContentScriptStorage(chrome.storage.sync);
+
+// Migrate old installations early, before an Options page or handoff needs
+// the code. getPairingCode() shares the same migration path and fails closed.
+void loadPairingSecret().catch(() => {});
 
 
 // Browser startup time (Varia pattern): chrome.downloads.onCreated can re-fire
@@ -134,6 +125,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!isExtensionPageSender(sender)) return false;
     grabStatus({ force: msg.force === true }).then(sendResponse);
     return true; // Keep the channel open for the async answer.
+  }
+  if (msg && msg.type === "grab-pairing-secret-changed") {
+    if (!isExtensionPageSender(sender)) return false;
+    handlePairingSecretChanged().then(
+      (verified) => sendResponse({ ok: verified === true }),
+      () => sendResponse({ ok: false }),
+    );
+    return true;
   }
   if (msg && msg.type === "grab-sync-video-script") {
     if (!isExtensionPageSender(sender)) return false;
@@ -220,6 +219,9 @@ if (typeof module !== "undefined" && module.exports) {
     cookieRetentionPriority,
     limitHandoffCookies,
     fitHandoffBody,
+    // Test hooks: exercise the extension-origin pairing secret storage boundary.
+    getPairingCode,
+    savePairingSecret,
     MAX_GRAB_URL_BYTES,
     MAX_HANDOFF_BODY_BYTES,
     MAX_VIDEO_ITEMS,

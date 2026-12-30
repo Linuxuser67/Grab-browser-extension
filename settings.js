@@ -269,21 +269,29 @@ function bindSettingsForm(doc) {
 }
 
 // --- Pairing with Grab -------------------------------------------------------
-// The pairing code is a secret for this machine's Grab, so it is kept in local
-// storage (never sync) and is not part of normalizeSettings().
+// The pairing secret is stored in extension-origin IndexedDB, never in an
+// extension storage area exposed to content-script contexts.
 
-/// A malformed stored code counts as unpaired, matching getPairingCode() in
-/// handoff.js, so releaseUnusedPermissions() can drop cookie access.
+/// Load or migrate the per-machine pairing secret.
 async function loadPairingCode() {
-  const { pairingCode } = await chrome.storage.local.get({ pairingCode: "" });
-  const code = normalizePairingCode(pairingCode);
-  return SHARED_PAIRING_CODE_RE.test(code) ? code : "";
+  return loadPairingSecret();
 }
 
-/// Store a code ("" clears it). Returns false for a malformed code.
+/// Store a code ("" clears it). Notify the worker without sending the code:
+/// it reads the new value from extension-origin storage after this write.
 async function savePairingCode(raw) {
   const code = normalizePairingCode(raw);
   if (code !== "" && !SHARED_PAIRING_CODE_RE.test(code)) return false;
-  await chrome.storage.local.set({ pairingCode: code });
+  await savePairingSecret(code);
+  try {
+    const notification = chrome.runtime.sendMessage({
+      type: "grab-pairing-secret-changed",
+    });
+    if (notification && typeof notification.catch === "function") {
+      notification.catch(() => {});
+    }
+  } catch {
+    // The persisted code remains available to the next worker status check.
+  }
   return true;
 }

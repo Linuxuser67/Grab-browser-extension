@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { createFakeIndexedDB } = require("./fake-indexed-db");
 
 const SETTINGS_SOURCE = fs.readFileSync(path.join(__dirname, "..", "settings.js"), "utf8");
 const SHARED_SOURCE = fs.readFileSync(path.join(__dirname, "..", "shared.js"), "utf8");
@@ -38,6 +39,7 @@ function setup({
   gateContains = false,
   manualTimers = false,
 } = {}) {
+  const indexedDB = createFakeIndexedDB();
   const state = {
     sync: { ...sync },
     local: { ...local },
@@ -79,6 +81,9 @@ function setup({
       local: {
         get: async (defaults) => ({ ...defaults, ...state.local }),
         set: async (obj) => Object.assign(state.local, obj),
+        remove: async (keys) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) delete state.local[key];
+        },
       },
     },
     permissions: {
@@ -119,11 +124,66 @@ function setup({
       return elements.get(id);
     },
   };
-  const context = vm.createContext({ chrome, document: doc, ...timers });
+  const context = vm.createContext({ chrome, document: doc, indexedDB, ...timers });
   vm.runInContext(SHARED_SOURCE, context, { filename: "shared.js" });
   vm.runInContext(SETTINGS_SOURCE, context, { filename: "settings.js" });
-  return { state, elements, context, doc, chrome, releaseContains };
+  return { state, elements, context, doc, chrome, indexedDB, releaseContains };
 }
+
+test("legacy pairing secrets migrate into extension IndexedDB and leave local storage", async () => {
+  const code = "cd".repeat(32);
+  const { state, context, indexedDB } = setup({
+    local: { pairingCode: code, forwardCookies: true },
+  });
+
+  assert.equal(await context.loadPairingCode(), code);
+  assert.equal(indexedDB.peek("grab-private", "secrets", "pairingCode"), code);
+  assert.equal(
+    Object.hasOwn(state.local, "pairingCode"),
+    false,
+    "the legacy chrome.storage.local key is removed after migration",
+  );
+});
+
+test("saving and clearing pairing secrets uses IndexedDB and sends a secret-free change notification", async () => {
+  const code = "ef".repeat(32);
+  const { state, context, indexedDB } = setup();
+
+  assert.equal(await context.savePairingCode(code), true);
+  assert.equal(indexedDB.peek("grab-private", "secrets", "pairingCode"), code);
+  assert.equal(Object.hasOwn(state.local, "pairingCode"), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.messages)), [{ type: "grab-pairing-secret-changed" }]);
+
+  assert.equal(await context.savePairingCode(""), true);
+  assert.equal(indexedDB.peek("grab-private", "secrets", "pairingCode"), "");
+  assert.deepEqual(JSON.parse(JSON.stringify(state.messages)), [
+    { type: "grab-pairing-secret-changed" },
+    { type: "grab-pairing-secret-changed" },
+  ]);
+});
+
+test("unavailable IndexedDB keeps optional permissions instead of assuming unpaired", async () => {
+  const { state, context, indexedDB } = setup({
+    local: { pairingCode: "cd".repeat(32) },
+  });
+  indexedDB.open = () => {
+    throw new Error("IndexedDB unavailable");
+  };
+
+  await context.releaseUnusedPermissions();
+
+  assert.deepEqual(state.removals, [], "unknown pairing state must not release any permission");
+});
+
+test("a malformed legacy pairing value is discarded during migration", async () => {
+  const { state, context, indexedDB } = setup({
+    local: { pairingCode: "not-a-pairing-code" },
+  });
+
+  assert.equal(await context.loadPairingCode(), "");
+  assert.equal(indexedDB.peek("grab-private", "secrets", "pairingCode"), "");
+  assert.equal(Object.hasOwn(state.local, "pairingCode"), false);
+});
 
 test("a settings page writes only the preference that changed", async () => {
   const { state, elements, context, doc } = setup({
