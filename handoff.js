@@ -720,8 +720,13 @@ async function readCookies(url, storeId, ctx) {
     ctx.cookieWarning = COOKIE_WARNINGS.authenticationInfo;
     return [];
   }
-  const sourceUrl = await sourcePageUrl(ctx);
-  if (!sourceUrl) {
+  // Automatic browser downloads have already passed the destination URL
+  // through the browser's cookie policy. Their cookie API query is scoped to
+  // that URL, so a page referrer (which may be absent or another host) must
+  // not remove cookies the browser selected for the download.
+  const interceptedDownload = ctx.interceptedDownload === true;
+  const sourceUrl = interceptedDownload ? null : await sourcePageUrl(ctx);
+  if (!interceptedDownload && !sourceUrl) {
     ctx.cookieWarning = COOKIE_WARNINGS.sourceUnknown;
     return [];
   }
@@ -738,8 +743,10 @@ async function readCookies(url, storeId, ctx) {
 
   const partitioned = all.filter((cookie) => cookie.partitionKey != null);
   const nonPartitioned = all.filter((cookie) => cookie.partitionKey == null);
-  const inSourceScope = nonPartitioned.filter((cookie) =>
-    cookieDomainMatchesSource(cookie, sourceUrl.hostname));
+  const inSourceScope = interceptedDownload
+    ? nonPartitioned
+    : nonPartitioned.filter((cookie) =>
+      cookieDomainMatchesSource(cookie, sourceUrl.hostname));
   if (partitioned.length > 0) {
     const partitionWarning =
       `${partitioned.length} partitioned cookie(s) were not forwarded because Grab's cookie-file format cannot preserve their partition isolation.`;
