@@ -46,8 +46,8 @@ async function clearPausedBrowserDownload(id) {
 }
 
 /// Resume downloads whose previous worker died after pausing them.
-/// Returns false when storage or a download state is unavailable, so new
-/// automatic interceptions stay in the browser until recovery can be retried.
+/// Individual items that cannot be resumed stay marked and raise a warning;
+/// they must not block unrelated automatic interceptions.
 async function recoverPausedBrowserDownloads() {
   let stored;
   try {
@@ -57,6 +57,7 @@ async function recoverPausedBrowserDownloads() {
   }
   if (!stored || typeof stored !== "object") return false;
 
+  let recoveryWarning = false;
   for (const [key, value] of Object.entries(stored)) {
     if (!key.startsWith(PAUSED_BROWSER_DOWNLOAD_PREFIX)) continue;
     const id = Number(key.slice(PAUSED_BROWSER_DOWNLOAD_PREFIX.length));
@@ -97,7 +98,28 @@ async function recoverPausedBrowserDownloads() {
       if (!(await clearPausedBrowserDownload(id))) return false;
       continue;
     }
-    if (!(await resumeBrowserDownload(id))) return false;
+    if (!(await resumeBrowserDownload(id))) {
+      // Keep the marker so a later worker activation can retry the item.
+      recoveryWarning = true;
+    }
+  }
+
+  if (recoveryWarning) {
+    try {
+      await flagTab(
+        undefined,
+        "A browser download could not be resumed. Check the browser downloads list; other downloads will continue to be sent to Grab.",
+        "download-recovery",
+      );
+    } catch {
+      // Warning persistence is best effort and must not gate new interceptions.
+    }
+  } else {
+    try {
+      await clearGlobalWarning(currentGlobalWarningRevision(), "download-recovery");
+    } catch {
+      // Recovery succeeded even if warning cleanup is temporarily unavailable.
+    }
   }
   return true;
 }
