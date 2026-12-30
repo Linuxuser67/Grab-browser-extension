@@ -11945,7 +11945,7 @@ describe("track-list reply bounds", () => {
       const chrome = makeChrome();
       const bg = loadBackground(chrome);
       const tabId = 442;
-      const oversized = "a".repeat(65537);
+      const oversized = "a".repeat(256 * 1024 + 1);
       const validText = JSON.stringify([{
         file: "https://cdn.example.net/captions.es.vtt",
         label: "Español",
