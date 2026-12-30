@@ -1833,7 +1833,10 @@ describe("handoff tab separation (review fix 1)", () => {
     const chrome = makeChrome();
     const bg = loadBackground(chrome);
     bg._setSleep(async () => {});
-    globalThis.fetch = async () => ({ status: 429, ok: false });
+    globalThis.fetch = async (url) =>
+      String(url).includes("/hello")
+        ? { status: 503, ok: false }
+        : { status: 429, ok: false };
     await chrome._listeners["menus.onClicked"](
       { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
       { id: 5 }
@@ -1854,7 +1857,10 @@ describe("handoff tab separation (review fix 1)", () => {
     loadBackground(chrome);
     // Grab opened the card (or the user declined): it handled the URL.
     // Falling back to grab:// would duplicate the handoff.
-    globalThis.fetch = async () => ({ status: 409, ok: false });
+    globalThis.fetch = async (url) =>
+      String(url).includes("/hello")
+        ? { status: 503, ok: false }
+        : { status: 409, ok: false };
     await chrome._listeners["menus.onClicked"](
       { menuItemId: "sendToGrab", linkUrl: "https://example.com/f.zip" },
       null
@@ -1871,7 +1877,7 @@ describe("handoff tab separation (review fix 1)", () => {
     try {
       globalThis.fetch = async (url, opts = {}) => {
         requests.push({ url, opts });
-        if (opts.method === "GET") return { status: 200, ok: true };
+        if (opts.method === "GET") return { status: 503, ok: false };
         throw new Error("connection reset after Grab accepted the POST");
       };
 
@@ -1923,7 +1929,7 @@ describe("handoff tab separation (review fix 1)", () => {
     // Right-click on the video element (blob: srcUrl), main menu item.
     let postedUrl = null;
     globalThis.fetch = async (url, opts = {}) => {
-      if (opts.method === "GET") return { status: 200, ok: true };
+      if (String(url).includes("/hello")) return { status: 503, ok: false };
       postedUrl = JSON.parse(opts.body).url;
       return { status: 200, ok: true };
     };
@@ -1957,7 +1963,7 @@ describe("handoff tab separation (review fix 1)", () => {
     // Right-click the second video (direct URL src).
     let postedUrl = null;
     globalThis.fetch = async (url, opts = {}) => {
-      if (opts.method === "GET") return { status: 200, ok: true };
+      if (String(url).includes("/hello")) return { status: 503, ok: false };
       postedUrl = JSON.parse(opts.body).url;
       return { status: 200, ok: true };
     };
@@ -1998,7 +2004,7 @@ describe("handoff tab separation (review fix 1)", () => {
     // The main menu fallback should still find the preserved video.
     let postedUrl = null;
     globalThis.fetch = async (url, opts = {}) => {
-      if (opts.method === "GET") return { status: 200, ok: true };
+      if (String(url).includes("/hello")) return { status: 503, ok: false };
       postedUrl = JSON.parse(opts.body).url;
       return { status: 200, ok: true };
     };
@@ -2907,10 +2913,16 @@ describe("HTTP handoff to Grab", () => {
     }
   });
 
-  test("unpaired readiness accepts an HTTP 503 without claiming Grab identity", async () => {
+  test("unpaired readiness accepts only Grab's expected hello response shapes", async () => {
     globalThis.fetch = async () => ({ status: 503, ok: false });
-    assert.equal(await bg.probeGrab(""), true, "an HTTP response proves liveness");
+    assert.equal(await bg.probeGrab(""), true, "503 is Grab's explicit unpaired state");
     assert.equal(await bg.probeGrab(SECRET), false, "paired calls still require a valid proof");
+
+    globalThis.fetch = async () => ({ status: 404, ok: false });
+    assert.equal(await bg.probeGrab(""), false, "an arbitrary 404 does not identify Grab");
+
+    globalThis.fetch = async () => ({ status: 500, ok: false });
+    assert.equal(await bg.probeGrab(""), false, "an arbitrary server error does not identify Grab");
 
     globalThis.fetch = async () => {
       throw new Error("connection refused");

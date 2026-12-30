@@ -93,6 +93,7 @@ function makeChrome(shared) {
   });
 
   const chrome = {
+    _local: localSettings,
     _listeners: listeners,
     _calls: calls,
     _alarms: alarms,
@@ -237,6 +238,11 @@ function loadBackground(chrome) {
     if (opts && opts.method === "POST" && opts.body) {
       chrome._calls.push(["handoff", JSON.parse(opts.body).url]);
       return { status: 200, ok: true };
+    }
+    if (String(url).includes("/hello") && !chrome._local?.pairingCode) {
+      // Match Grab's real unpaired /hello response; all other requests stay
+      // under the per-test fetch mock.
+      return { status: 503, ok: false };
     }
     if (testFetch) return testFetch(url, opts);
     return { status: 404, ok: false, text: async () => "" };
