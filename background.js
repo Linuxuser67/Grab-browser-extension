@@ -126,6 +126,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     grabStatus({ force: msg.force === true }).then(sendResponse);
     return true; // Keep the channel open for the async answer.
   }
+  if (msg && msg.type === "grab-pairing-secret-changed") {
+    if (!isExtensionPageSender(sender)) return false;
+    handlePairingSecretChanged().then(
+      (verified) => sendResponse({ ok: verified === true }),
+      () => sendResponse({ ok: false }),
+    );
+    return true;
+  }
   if (msg && msg.type === "grab-sync-video-script") {
     if (!isExtensionPageSender(sender)) return false;
     // The caller drops the scripting permission only after this resolves, so

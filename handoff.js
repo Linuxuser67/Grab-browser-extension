@@ -1417,26 +1417,22 @@ async function resetUnverifiedListenerWarned() {
   }
 }
 
-/// Clear only warnings whose underlying cause has just been resolved.
-if (chrome.storage && chrome.storage.onChanged &&
-    typeof chrome.storage.onChanged.addListener === "function") {
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== "local" || !changes || !changes.pairingCode) return;
-    const code = normalizePairingCode(changes.pairingCode.newValue);
-    if (!SHARED_PAIRING_CODE_RE.test(code)) return;
-    void (async () => {
-      try {
-        // Saving a well-formed code is not itself proof that it pairs with
-        // Grab. Clear only after the listener proves this exact saved code.
-        if (!(await verifyGrab(code))) return;
-        if (await getPairingCode() !== code) return;
-        await resetUnverifiedListenerWarned();
-        await clearGlobalWarning(globalWarningRevision, "pairing");
-      } catch {
-        // A failed or unavailable listener does not resolve the warning.
-      }
-    })();
-  });
+/// Clear stale pairing warnings only after the newly stored secret proves
+/// possession of the Grab listener. The message carries no secret; the worker
+/// reads it directly from extension-origin IndexedDB.
+async function handlePairingSecretChanged() {
+  const code = await getPairingCode();
+  if (!SHARED_PAIRING_CODE_RE.test(code)) return false;
+  try {
+    if (!(await verifyGrab(code))) return false;
+    if (await getPairingCode() !== code) return false;
+    await resetUnverifiedListenerWarned();
+    await clearGlobalWarning(globalWarningRevision, "pairing");
+    return true;
+  } catch {
+    // A failed or unavailable listener does not resolve the warning.
+    return false;
+  }
 }
 
 if (chrome.permissions && chrome.permissions.onAdded &&
