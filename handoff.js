@@ -672,6 +672,13 @@ async function readCookies(url, storeId, ctx) {
   // Last check before the cookie API: resolving the store may have taken a
   // while, and the user may have flipped forwarding off since.
   if (!(await loadForwardCookies())) return [];
+  // The cold-start preflight calls readCookies before the authenticated POST
+  // performs its own final consent check. Keep the boundary here as well so
+  // no Firefox cookie API read happens before authenticationInfo consent.
+  if (!(await hasAuthenticationInfoConsent())) {
+    ctx.cookieWarning = COOKIE_WARNINGS.authenticationInfo;
+    return [];
+  }
   const filter = storeId ? { url, storeId } : { url };
   let all;
   try {
