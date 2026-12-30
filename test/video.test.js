@@ -7536,7 +7536,10 @@ describe("HLS master playlist filtering", () => {
     };
     try {
       const bg = loadBackground(makeChrome());
-      await bg.fetchHlsPlaylistText("https://cdn.example.com/live/master.m3u8");
+      await bg.fetchHlsPlaylistText(
+        "http://192.168.1.20/live/master.m3u8",
+        "http://192.168.1.20/watch",
+      );
       assert.equal(requests.length, 1);
       assert.equal(
         requests[0].opts.referrerPolicy,
