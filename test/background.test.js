@@ -2934,6 +2934,35 @@ describe("HTTP handoff to Grab", () => {
     );
   });
 
+  test("an unpaired rate-limited hello is reported as rate limiting, not an unknown listener", async () => {
+    const chrome = makeChrome();
+    const bg = loadBackground(chrome);
+    const titles = [];
+    chrome.action.setTitle = (args) => { titles.push(args.title); };
+    let posts = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (String(url).includes("/hello")) return { status: 429, ok: false };
+      if (opts.method === "POST") {
+        posts += 1;
+        return { status: 200, ok: true };
+      }
+      throw new Error("unexpected request");
+    };
+
+    await bg.explicitSend("https://example.com/rate-limited-unpaired.zip", { tabId: 74 });
+
+    assert.equal(posts, 0, "no URL is posted without a verified challenge");
+    assert.ok(
+      titles.some((title) => /temporarily rate-limiting pairing checks/.test(title || "")),
+      "the user sees the rate-limit warning",
+    );
+    assert.equal(
+      titles.some((title) => /local listener did not return|Grab not recognised/.test(title || "")),
+      false,
+      "429 is not misclassified as an unrelated listener",
+    );
+  });
+
   test("unpaired readiness accepts only Grab's expected hello response shapes", async () => {
     globalThis.fetch = async () => ({ status: 503, ok: false });
     assert.equal(await bg.probeGrab(""), true, "503 is Grab's explicit unpaired state");
@@ -6298,7 +6327,7 @@ describe("review hardening (1.5.8)", () => {
     assert.deepEqual(await ask(), { state: "running-unpaired" });
     assert.match(requested[0], /^http:\/\/127\.0\.0\.1:9412\/hello$/);
     globalThis.fetch = async () => ({ status: 503, ok: false });
-    assert.deepEqual(await ask(), { state: "unverified" });
+    assert.deepEqual(await ask(), { state: "running-unpaired" });
     globalThis.fetch = runningFetch;
     await chrome.storage.local.set({ pairingCode: serverSecret });
     assert.deepEqual(await ask(), { state: "verified" });
