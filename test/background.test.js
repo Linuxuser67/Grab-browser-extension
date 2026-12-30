@@ -6879,7 +6879,7 @@ describe("completed browser downloads survive a queued handoff", () => {
     syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
   });
 
-  test("keeps the browser file when the download completed before Grab queued it", async () => {
+  test("does not hand off a download that was already complete when interception begins", async () => {
     const chrome = interceptingChrome();
     loadBackground(chrome);
     const done = {
@@ -6894,23 +6894,28 @@ describe("completed browser downloads survive a queued handoff", () => {
 
     assert.equal(
       chrome._calls.some(([name]) => name === "handoff"),
-      true,
-      "Grab accepted the URL",
+      false,
+      "a completed download is never duplicated in Grab",
+    );
+    assert.equal(
+      chrome._calls.some(([name, id]) => name === "cancel" && id === 61),
+      false,
+      "the completed browser download is left alone",
     );
     assert.equal(
       chrome._calls.some(([name, id]) => name === "removeFile" && id === 61),
       false,
-      "a completed browser file is kept: it is the only copy left when Grab's fetch fails",
+      "the completed file is retained",
     );
     assert.equal(
       chrome._calls.some(([name, query]) => name === "erase" && query.id === 61),
       false,
-      "its browser history entry is kept too",
+      "the browser history entry is retained",
     );
     assert.equal(
       chrome._session.has("claimedDownload:61"),
       false,
-      "the claim is still released",
+      "no handoff claim is created",
     );
   });
 
