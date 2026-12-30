@@ -160,8 +160,9 @@ function makeOptions({
           Array.isArray(query?.data_collection) &&
           query.data_collection.includes("authenticationInfo")
         ) {
-          dataCollectionConsentGranted = authenticationInfoPermission;
-          return authenticationInfoPermission;
+          dataCollectionConsentGranted =
+            authenticationInfoPermission && cookiePermission;
+          return authenticationInfoPermission && cookiePermission;
         }
         return false;
       },
@@ -652,8 +653,14 @@ describe("pairing permission scope", () => {
     assert.equal(ui.local.forwardCookies, false, "pairing must not turn sharing on");
   });
 
-  test("pairing with cookie forwarding on still asks for cookie access in the click gesture", async () => {
-    const ui = makeOptions({ storedCode: "", forwardCookies: true });
+  test("Firefox pairing with cookie forwarding on requests all grants in one click-gesture prompt", async () => {
+    const ui = makeOptions({
+      storedCode: "",
+      forwardCookies: true,
+      firefox: true,
+      cookiePermission: true,
+      authenticationInfoPermission: true,
+    });
     const toggle = ui.elements.get("forwardCookies");
     const codeInput = ui.elements.get("pairingCode");
 
@@ -670,8 +677,12 @@ describe("pairing permission scope", () => {
 
     assert.deepEqual(ui.permissionGestures, [true], "Firefox permission request must run inside the click gesture");
     assert.deepEqual(JSON.parse(JSON.stringify(ui.requests)), [
-      { permissions: ["cookies"], origins: ["http://*/*", "https://*/*"] },
-    ]);
+      {
+        permissions: ["cookies"],
+        origins: ["http://*/*", "https://*/*"],
+        data_collection: ["authenticationInfo"],
+      },
+    ], "cookie access, site access, and authentication consent are one atomic request");
   });
 
   test("enabling cookie forwarding still asks for cookie access", async () => {
@@ -724,15 +735,12 @@ test("enabling Firefox cookie sharing requests authenticationInfo consent and co
   await changing;
 
   const requests = JSON.parse(JSON.stringify(ui.requests));
-  assert.ok(requests.some((request) =>
-    Array.isArray(request.data_collection) &&
-    request.data_collection.includes("authenticationInfo")
-  ));
-  assert.ok(requests.some((request) =>
-    Array.isArray(request.permissions) &&
-    request.permissions.includes("cookies")
-  ));
-  assert.deepEqual(ui.permissionGestures, [true, true]);
+  assert.deepEqual(requests, [{
+    permissions: ["cookies"],
+    origins: ["http://*/*", "https://*/*"],
+    data_collection: ["authenticationInfo"],
+  }]);
+  assert.deepEqual(ui.permissionGestures, [true]);
   assert.equal(ui.local.forwardCookies, true);
 });
 
