@@ -537,7 +537,7 @@ describe("opaque adaptive manifest discovery", () => {
 
 describe("page response observation", () => {
   test("page-context track-list fetch accepts 256 KiB and rejects anything larger", async () => {
-    const acceptedBody = "x".repeat(200 * 1024);
+    const acceptedBody = "x".repeat(256 * 1024);
     const rejectedBody = "x".repeat(256 * 1024 + 1);
     const fetchCalls = [];
     const page = createPage(async (url, options) => {

@@ -10472,7 +10472,8 @@ describe("caption sniffing", () => {
       label: "Español",
       kind: "captions",
     }]);
-    const largeAcceptedPayload = payload + " ".repeat(200 * 1024);
+    const largeAcceptedPayload = payload +
+      " ".repeat(256 * 1024 - Buffer.byteLength(payload));
     chrome.tabs.sendMessage = async (id, msg) => {
       chrome._calls.push(["tabs.sendMessage", id, msg]);
       if (msg?.type !== "grab-fetch-track-list") return;
