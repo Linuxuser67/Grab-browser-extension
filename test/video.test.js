@@ -9078,6 +9078,86 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("repeated manifest requests persist the latest requester origin", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+    const tabId = 946;
+    const frameId = 3;
+    const url = "http://192.168.1.20:9999/shared/master.m3u8";
+    const firstOrigin = "http://192.168.1.20:9999";
+    const secondOrigin = "http://192.168.1.21:9999";
+    const responseHeaders = [
+      { name: "content-type", value: "application/vnd.apple.mpegurl" },
+    ];
+
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      initiator: firstOrigin,
+      documentUrl: firstOrigin + "/player",
+      timeStamp: Date.now(),
+      responseHeaders,
+    });
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      initiator: secondOrigin,
+      documentUrl: secondOrigin + "/player",
+      timeStamp: Date.now() + 1,
+      responseHeaders,
+    });
+
+    const restarted = loadBackground(makeChrome(shared));
+    await restarted._restoreVideoFinds(tabId);
+    assert.equal(
+      restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame.get(frameId).get(url),
+      secondOrigin,
+      "the persisted origin must follow the latest requesting document",
+    );
+  });
+
+  test("a manifest request without requester origin clears stale frame trust", async () => {
+    const shared = {};
+    const chrome = makeChrome(shared);
+    const bg = loadBackground(chrome);
+    const tabId = 947;
+    const frameId = 4;
+    const url = "http://192.168.1.20:9999/shared/master.m3u8";
+    const origin = "http://192.168.1.20:9999";
+    const responseHeaders = [
+      { name: "content-type", value: "application/vnd.apple.mpegurl" },
+    ];
+
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      initiator: origin,
+      documentUrl: origin + "/player",
+      timeStamp: Date.now(),
+      responseHeaders,
+    });
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      timeStamp: Date.now() + 1,
+      responseHeaders,
+    });
+
+    const restarted = loadBackground(makeChrome(shared));
+    await restarted._restoreVideoFinds(tabId);
+    const origins = restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame;
+    assert.equal(
+      origins.get(frameId)?.has(url) || false,
+      false,
+      "an unknown requester must not inherit the previous frame's private-host authorization",
+    );
+  });
+
   test("restore drops malformed requester origins", async () => {
     const chrome = makeChrome();
     const tabId = 945;
