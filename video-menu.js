@@ -221,17 +221,39 @@ function hlsRequesterOriginFromSender(sender) {
 /// can come from any subframe, including a cross-origin one, so the top-level
 /// tab origin must not authorize a private-host fetch on its behalf.
 function noteSniffedUrlOrigin(finds, frameId, url, requesterOrigin) {
-  if (!finds || !requesterOrigin) return;
+  if (!finds) return false;
+
+  const allOrigins = finds.sniffedUrlOriginsByFrame instanceof Map
+    ? finds.sniffedUrlOriginsByFrame
+    : null;
+  const origins = allOrigins && allOrigins.get(frameId);
+
+  // A manifest response without a trustworthy document origin must revoke
+  // any older origin for that URL. Frame IDs are reused across subframe
+  // navigations, so retaining the previous value could authorize a later
+  // private-host fetch on behalf of the wrong document.
+  if (!requesterOrigin) {
+    if (!(origins instanceof Map) || !origins.delete(url)) return false;
+    if (origins.size === 0) allOrigins.delete(frameId);
+    return true;
+  }
+
   if (!(finds.sniffedUrlOriginsByFrame instanceof Map)) {
     finds.sniffedUrlOriginsByFrame = new Map();
   }
-  let origins = finds.sniffedUrlOriginsByFrame.get(frameId);
-  if (!origins) finds.sniffedUrlOriginsByFrame.set(frameId, origins = new Map());
-  origins.delete(url);
-  origins.set(url, requesterOrigin);
-  while (origins.size > MAX_MANIFESTS_PER_FRAME) {
-    origins.delete(origins.keys().next().value);
+  let current = finds.sniffedUrlOriginsByFrame.get(frameId);
+  if (!current) {
+    finds.sniffedUrlOriginsByFrame.set(frameId, current = new Map());
   }
+  const changed = current.get(url) !== requesterOrigin;
+  // Refresh insertion order for the bounded LRU, but report a state change
+  // only when the value changes so live playlist reloads do not force writes.
+  current.delete(url);
+  current.set(url, requesterOrigin);
+  while (current.size > MAX_MANIFESTS_PER_FRAME) {
+    current.delete(current.keys().next().value);
+  }
+  return changed;
 }
 
 function sniffedUrlOrigin(finds, frameId, url) {
@@ -1386,7 +1408,7 @@ function noteSniffed(tabId, frameId, url, kind, observedAt = Date.now(), wholeMe
   const urls = setFrame(listMap, sourceFrame);
   changed = upsertFrameUrl(urls, url, key, identityForUrl) || changed;
   if (isManifestKind(kind)) {
-    noteSniffedUrlOrigin(f, sourceFrame, url, requesterOrigin);
+    changed = noteSniffedUrlOrigin(f, sourceFrame, url, requesterOrigin) || changed;
   }
 
   if (kind === "media") {

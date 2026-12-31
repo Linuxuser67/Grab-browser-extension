@@ -9078,6 +9078,109 @@ describe("HLS master playlist filtering", () => {
     }
   });
 
+  test("repeated manifest requests persist the latest requester origin", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
+    const bg = loadBackground(chrome);
+    const tabId = 946;
+    const frameId = 3;
+    const url = "http://192.168.1.20:9999/restored/master.m3u8";
+    const firstOrigin = "http://192.168.1.20:9999";
+    const secondOrigin = "http://192.168.1.21:9999";
+    const responseHeaders = [
+      { name: "content-type", value: "application/vnd.apple.mpegurl" },
+    ];
+
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      documentUrl: firstOrigin + "/player",
+      timeStamp: Date.now(),
+      responseHeaders,
+    });
+    await bg._flushVideoFindsPersistence(tabId);
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      documentUrl: secondOrigin + "/player",
+      timeStamp: Date.now() + 1,
+      responseHeaders,
+    });
+
+    assert.equal(
+      bg._videoFinds.get(tabId).sniffedUrlOriginsByFrame.get(frameId).get(url),
+      secondOrigin,
+      "the live frame state must reflect the latest requesting document",
+    );
+    await bg._flushVideoFindsPersistence(tabId);
+    const saved = chrome._session.get(`videoFinds:v2:${tabId}`);
+    const savedObservation = saved.observations
+      .find(([savedFrameId]) => savedFrameId === frameId)[1]
+      .find(([savedUrl]) => savedUrl === url);
+    assert.equal(savedObservation[7], secondOrigin, "the durable snapshot records the latest origin");
+    const restarted = loadBackground(makeChrome({ session: chrome._session }));
+    await restarted._restoreVideoFinds(tabId);
+    assert.equal(
+      restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame.get(frameId).get(url),
+      secondOrigin,
+      "the persisted origin must follow the latest requesting document",
+    );
+  });
+
+  test("a manifest request without requester origin clears stale frame trust", async () => {
+    const chrome = makeChrome();
+    chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
+    const bg = loadBackground(chrome);
+    const tabId = 947;
+    const frameId = 3;
+    const url = "http://192.168.1.20:9999/restored/master.m3u8";
+    const origin = "http://192.168.1.20:9999";
+    const responseHeaders = [
+      { name: "content-type", value: "application/vnd.apple.mpegurl" },
+    ];
+
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      documentUrl: origin + "/player",
+      timeStamp: Date.now(),
+      responseHeaders,
+    });
+    await bg._flushVideoFindsPersistence(tabId);
+    await chrome._listeners["webRequest.onResponseStarted"]({
+      tabId,
+      frameId,
+      url,
+      documentUrl: "about:blank",
+      timeStamp: Date.now() + 1,
+      responseHeaders,
+    });
+
+    const liveOrigins = bg._videoFinds.get(tabId).sniffedUrlOriginsByFrame;
+    assert.equal(
+      liveOrigins.get(frameId)?.has(url) || false,
+      false,
+      "the live frame state must revoke an origin-less requester",
+    );
+    await bg._flushVideoFindsPersistence(tabId);
+    const saved = chrome._session.get(`videoFinds:v2:${tabId}`);
+    const savedObservation = saved.observations
+      .find(([savedFrameId]) => savedFrameId === frameId)[1]
+      .find(([savedUrl]) => savedUrl === url);
+    assert.equal(savedObservation[7], undefined, "the durable snapshot revokes an unknown origin");
+    const restarted = loadBackground(makeChrome({ session: chrome._session }));
+    await restarted._restoreVideoFinds(tabId);
+    const origins = restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame;
+    assert.equal(
+      origins.get(frameId)?.has(url) || false,
+      false,
+      "an unknown requester must not inherit the previous frame's private-host authorization",
+    );
+  });
+
   test("restore drops malformed requester origins", async () => {
     const chrome = makeChrome();
     const tabId = 945;
