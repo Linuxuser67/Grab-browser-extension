@@ -515,6 +515,29 @@ test("a failed unpair save keeps the pairing and its permissions, and says so", 
   assert.match(status.textContent, /Could not clear/);
 });
 
+test("automatic interception warns that login-protected downloads may fail", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "options.html"), "utf8");
+  const settingStart = html.indexOf('<div class="setting">', html.indexOf("<legend>Downloads</legend>"));
+  const settingEnd = html.indexOf("</div>", settingStart);
+  assert.ok(settingStart >= 0 && settingEnd > settingStart, "the interception setting is present");
+  const setting = html.slice(settingStart, settingEnd);
+  assert.match(
+    setting,
+    /Grab fetches the file separately after accepting the URL/i,
+    "the warning explains that acceptance is not a completed download",
+  );
+  assert.match(
+    setting,
+    /login-protected downloads can fail when browser cookies are not forwarded or a required cookie is unavailable/i,
+    "the warning explains why authenticated downloads may fail",
+  );
+  assert.match(
+    setting,
+    /Keep interception off for protected downloads and use the browser's normal download/i,
+    "the warning gives a safe fallback",
+  );
+});
+
 test("automatic interception explains that pairing is required", () => {
   const optionsHtml = fs.readFileSync(
     path.join(__dirname, "..", "options.html"),
