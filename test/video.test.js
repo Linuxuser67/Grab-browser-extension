@@ -65,7 +65,7 @@ globalThis.fetch = async () => ({
 /// tabs.onActivated/onRemoved/onUpdated/sendMessage, runtime.onMessage, action badges.
 // (Deliberately no webNavigation: the manifest doesn't request it, so the
 // mock must not provide it either — see the permission-mirror test below.)
-function makeChrome({ session: chrome._session }) {
+function makeChrome(shared) {
   shared = shared || {};
   const listeners = {};
   const session = shared.session || (shared.session = new Map());
