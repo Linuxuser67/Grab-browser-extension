@@ -736,7 +736,7 @@ describe("size-wait interception", () => {
       },
       {
         name: "Grab is not running",
-        post: async () => { throw new Error("connection refused"); },
+        unavailable: true,
       },
     ];
 
@@ -773,6 +773,7 @@ describe("size-wait interception", () => {
       const bg = loadBackground(localChrome);
       const defaultFetch = globalThis.fetch;
       globalThis.fetch = async (url, options = {}) => {
+        if (scenario.unavailable) throw new Error("connection refused");
         if (options.method === "POST") return scenario.post();
         return defaultFetch(url, options);
       };
