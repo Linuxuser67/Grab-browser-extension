@@ -9115,6 +9115,11 @@ describe("HLS master playlist filtering", () => {
       "the live frame state must reflect the latest requesting document",
     );
     await bg._flushVideoFindsPersistence(tabId);
+    const saved = chrome._session.get(`videoFinds:v2:${tabId}`);
+    const savedObservation = saved.observations
+      .find(([savedFrameId]) => savedFrameId === frameId)[1]
+      .find(([savedUrl]) => savedUrl === url);
+    assert.equal(savedObservation[7], secondOrigin, "the durable snapshot records the latest origin");
     const restarted = loadBackground(makeChrome({ session: chrome._session }));
     await restarted._restoreVideoFinds(tabId);
     assert.equal(
@@ -9161,6 +9166,11 @@ describe("HLS master playlist filtering", () => {
       "the live frame state must revoke an origin-less requester",
     );
     await bg._flushVideoFindsPersistence(tabId);
+    const saved = chrome._session.get(`videoFinds:v2:${tabId}`);
+    const savedObservation = saved.observations
+      .find(([savedFrameId]) => savedFrameId === frameId)[1]
+      .find(([savedUrl]) => savedUrl === url);
+    assert.equal(savedObservation[7], undefined, "the durable snapshot revokes an unknown origin");
     const restarted = loadBackground(makeChrome({ session: chrome._session }));
     await restarted._restoreVideoFinds(tabId);
     const origins = restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame;
