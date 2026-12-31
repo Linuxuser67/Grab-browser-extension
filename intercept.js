@@ -153,6 +153,10 @@ async function pauseBrowserDownload(item) {
   if (!item || item.state === "complete") return null;
   // A user-paused or otherwise inactive item stays entirely with the browser.
   if (item.state !== "in_progress" || item.paused === true) return null;
+  // Firefox exposes runtime.getBrowserInfo(), but its downloads.pause()
+  // transitions a live transfer to interrupted instead of a resumable pause.
+  // Keep the browser copy running until Grab's response establishes ownership.
+  if (typeof chrome.runtime.getBrowserInfo === "function") return "running";
   // Persist before pausing: if the worker stops during the handoff wait,
   // the next activation must know which browser download to resume.
   try {

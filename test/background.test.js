@@ -724,6 +724,91 @@ describe("size-wait interception", () => {
     }
   });
 
+  test("Firefox keeps rejected automatic downloads running without calling pause or resume", async () => {
+    const scenarios = [
+      {
+        name: "Grab rejects the handoff",
+        post: async () => ({ status: 500, ok: false, headers: { get: () => null } }),
+      },
+      {
+        name: "Grab opens a New Download card",
+        post: async () => ({ status: 202, ok: true, headers: { get: () => null } }),
+      },
+      {
+        name: "Grab is not running",
+        unavailable: true,
+      },
+    ];
+
+    for (const [index, scenario] of scenarios.entries()) {
+      const id = 150 + index;
+      const localChrome = makeChrome({
+        localSettings: pairedLocal(),
+        syncSettings: { interceptDownloads: true, minSizeMB: 100, skipTypes: "" },
+      });
+      localChrome.runtime.getBrowserInfo = async () => ({ name: "Firefox" });
+      const item = {
+        ...bigItem(id),
+        filename: "/downloads/firefox-fallback.iso",
+        fileSize: 200 * MiB,
+        state: "in_progress",
+      };
+      const browserItem = { ...item, paused: false };
+      localChrome._downloads.set(id, browserItem);
+
+      // Firefox's downloads.pause() reports success but transitions the item
+      // to interrupted; it cannot be resumed like a Chromium paused item.
+      localChrome.downloads.pause = async (downloadId) => {
+        localChrome._calls.push(["pause", downloadId]);
+        const current = localChrome._downloads.get(downloadId);
+        current.state = "interrupted";
+        current.paused = true;
+      };
+      localChrome.downloads.resume = async (downloadId) => {
+        localChrome._calls.push(["resume", downloadId]);
+        throw new Error("interrupted Firefox download cannot be resumed");
+      };
+
+      const previousFetch = globalThis.fetch;
+      const bg = loadBackground(localChrome);
+      const defaultFetch = globalThis.fetch;
+      globalThis.fetch = async (url, options = {}) => {
+        if (scenario.unavailable) throw new Error("connection refused");
+        if (options.method === "POST") return scenario.post();
+        return defaultFetch(url, options);
+      };
+
+      try {
+        await bg.interceptDownload(item);
+
+        assert.equal(
+          browserItem.state,
+          "in_progress",
+          scenario.name + ": the browser download must not become interrupted",
+        );
+        assert.equal(browserItem.paused, false);
+        assert.equal(
+          localChrome._calls.some(([name]) => name === "pause"),
+          false,
+          scenario.name + ": Firefox pause must not be called",
+        );
+        assert.equal(
+          localChrome._calls.some(([name]) => name === "resume"),
+          false,
+          scenario.name + ": Firefox resume must not be needed",
+        );
+        assert.equal(
+          localChrome._calls.some(([name, downloadId]) => name === "cancel" && downloadId === id),
+          false,
+          scenario.name + ": rejected handoffs must keep the browser copy",
+        );
+        assert.equal(localChrome._local[`pausedBrowserDownload:${id}`], undefined);
+      } finally {
+        globalThis.fetch = previousFetch;
+      }
+    }
+  });
+
   test("keeps the browser download paused until successful Grab acceptance is cleaned up", async () => {
     const id = 102;
     const item = {
