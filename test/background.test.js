@@ -7201,6 +7201,80 @@ describe("automatic interception cookie scope", () => {
     );
     assert.equal(result.browserCopyCancelled, true);
   });
+
+  test("omits Strict cookies when the automatic download has no referrer", async () => {
+    const strictCookie = { ...destinationCookie, sameSite: "strict" };
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.cookies.getAll = async () => [strictCookie];
+    loadBackground(chrome);
+    const item = {
+      id: 902,
+      url: downloadUrl,
+      finalUrl: downloadUrl,
+      fileSize: 1024,
+      state: "in_progress",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(item.id, { ...item, paused: false });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    const post = chrome._calls.find(([name]) => name === "handoff");
+    assert.deepEqual(post[2].cookies, []);
+  });
+
+  test("omits Strict cookies when the automatic download referrer is cross-site", async () => {
+    const strictCookie = { ...destinationCookie, sameSite: "strict" };
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.cookies.getAll = async () => [strictCookie];
+    loadBackground(chrome);
+    const item = {
+      id: 903,
+      url: downloadUrl,
+      finalUrl: downloadUrl,
+      referrer: "https://unrelated.example.org/watch",
+      fileSize: 1024,
+      state: "in_progress",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(item.id, { ...item, paused: false });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    const post = chrome._calls.find(([name]) => name === "handoff");
+    assert.deepEqual(post[2].cookies, []);
+  });
+
+  test("keeps Strict cookies when the automatic download referrer is same-origin", async () => {
+    const strictCookie = { ...destinationCookie, sameSite: "strict" };
+    const chrome = makeChrome({
+      localSettings: pairedLocal(),
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    chrome.cookies.getAll = async () => [strictCookie];
+    loadBackground(chrome);
+    const item = {
+      id: 904,
+      url: downloadUrl,
+      finalUrl: downloadUrl,
+      referrer: "https://dl.example.test/watch",
+      fileSize: 1024,
+      state: "in_progress",
+      startTime: new Date().toISOString(),
+    };
+    chrome._downloads.set(item.id, { ...item, paused: false });
+
+    await chrome._listeners["downloads.onCreated"](item);
+
+    const post = chrome._calls.find(([name]) => name === "handoff");
+    assert.deepEqual(post[2].cookies.map((cookie) => cookie.name), ["download-session"]);
+  });
 });
 
 describe("paused automatic-download recovery", () => {
@@ -7213,6 +7287,116 @@ describe("paused automatic-download recovery", () => {
     filename: `paused-${id}.iso`,
     state: "in_progress",
     startTime: new Date().toISOString(),
+  });
+
+  test("one paused download that cannot resume does not block later automatic interceptions", async () => {
+    const stuckId = 916;
+    const nextId = 917;
+    const chrome = makeChrome({
+      localSettings: {
+        ...pairedLocal(),
+        forwardCookies: false,
+        [storageKey(stuckId)]: true,
+      },
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+      downloads: new Map([[stuckId, { ...download(stuckId), paused: true }]]),
+    });
+    const originalResume = chrome.downloads.resume;
+    chrome.downloads.resume = async (id) => {
+      if (id === stuckId) throw new Error("browser refused to resume this download");
+      return originalResume(id);
+    };
+    loadBackground(chrome);
+
+    const originalFetch = globalThis.fetch;
+    let handoffPosts = 0;
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method === "POST") {
+        handoffPosts += 1;
+        return { status: 202, ok: true, headers: { get: () => null } };
+      }
+      return originalFetch(url, options);
+    };
+
+    try {
+      const item = download(nextId);
+      chrome._downloads.set(nextId, { ...item, paused: false });
+      await chrome._listeners["downloads.onCreated"](item);
+
+      assert.equal(
+        handoffPosts,
+        1,
+        "a single failed recovery does not disable interception of an unrelated download",
+      );
+      assert.equal(
+        chrome._local[storageKey(stuckId)],
+        true,
+        "the unresolved pause marker remains for a later recovery attempt",
+      );
+      assert.ok(
+        chrome._calls.some(([name, args]) =>
+          name === "action.setTitle" &&
+          typeof args.title === "string" &&
+          /could not be resumed/i.test(args.title)
+        ),
+        "the worker surfaces a warning about the download it could not resume",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a successful handoff does not clear an active download-recovery warning", async () => {
+    const id = 918;
+    const chrome = makeChrome({
+      localSettings: { ...pairedLocal(), forwardCookies: false },
+      syncSettings: { interceptDownloads: true, minSizeMB: 0, skipTypes: "" },
+    });
+    const bg = loadBackground(chrome);
+    await bg.pausedBrowserDownloadsReady;
+    await bg.flagTab(
+      undefined,
+      "A browser download could not be resumed. Check the browser downloads list.",
+      "download-recovery",
+    );
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options = {}) => {
+      if (options.method === "POST") {
+        return { status: 200, ok: true, headers: { get: () => null } };
+      }
+      return originalFetch(url, options);
+    };
+
+    try {
+      const item = download(id);
+      chrome._downloads.set(id, { ...item, paused: false });
+      await chrome._listeners["downloads.onCreated"](item);
+
+      assert.equal(
+        chrome._session.get("globalWarningKind"),
+        "download-recovery",
+        "a different queued download cannot hide an unresolved recovery warning",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a recovered worker clears a stale download-recovery warning", async () => {
+    const chrome = makeChrome({
+      session: new Map([["globalWarningKind", "download-recovery"]]),
+      localSettings: pairedLocal(),
+    });
+    const bg = loadBackground(chrome);
+
+    await bg.pausedBrowserDownloadsReady;
+
+    assert.equal(
+      chrome._session.has("globalWarningKind"),
+      false,
+      "the recovery warning is cleared once no paused-download markers remain",
+    );
   });
 
   test("persists a paused download while Grab is deciding and clears it after resume", async () => {
