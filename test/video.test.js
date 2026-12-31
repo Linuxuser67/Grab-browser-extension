@@ -9079,13 +9079,12 @@ describe("HLS master playlist filtering", () => {
   });
 
   test("repeated manifest requests persist the latest requester origin", async () => {
-    const shared = {};
-    const chrome = makeChrome(shared);
+    const chrome = makeChrome();
     chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const bg = loadBackground(chrome);
     const tabId = 946;
     const frameId = 3;
-    const url = "http://192.168.1.20:9999/shared/master.m3u8";
+    const url = "http://192.168.1.20:9999/restored/master.m3u8";
     const firstOrigin = "http://192.168.1.20:9999";
     const secondOrigin = "http://192.168.1.21:9999";
     const responseHeaders = [
@@ -9096,24 +9095,21 @@ describe("HLS master playlist filtering", () => {
       tabId,
       frameId,
       url,
-      initiator: firstOrigin,
       documentUrl: firstOrigin + "/player",
       timeStamp: Date.now(),
       responseHeaders,
     });
+    await bg._flushVideoFindsPersistence(tabId);
     await chrome._listeners["webRequest.onResponseStarted"]({
       tabId,
       frameId,
       url,
-      initiator: secondOrigin,
       documentUrl: secondOrigin + "/player",
       timeStamp: Date.now() + 1,
       responseHeaders,
     });
 
-    const restartedChrome = makeChrome(shared);
-    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
-    const restarted = loadBackground(restartedChrome);
+    const restarted = loadBackground(makeChrome({ session: chrome._session }));
     await restarted._restoreVideoFinds(tabId);
     assert.equal(
       restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame.get(frameId).get(url),
@@ -9123,13 +9119,12 @@ describe("HLS master playlist filtering", () => {
   });
 
   test("a manifest request without requester origin clears stale frame trust", async () => {
-    const shared = {};
-    const chrome = makeChrome(shared);
+    const chrome = makeChrome();
     chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const bg = loadBackground(chrome);
     const tabId = 947;
-    const frameId = 4;
-    const url = "http://192.168.1.20:9999/shared/master.m3u8";
+    const frameId = 3;
+    const url = "http://192.168.1.20:9999/restored/master.m3u8";
     const origin = "http://192.168.1.20:9999";
     const responseHeaders = [
       { name: "content-type", value: "application/vnd.apple.mpegurl" },
@@ -9139,22 +9134,21 @@ describe("HLS master playlist filtering", () => {
       tabId,
       frameId,
       url,
-      initiator: origin,
       documentUrl: origin + "/player",
       timeStamp: Date.now(),
       responseHeaders,
     });
+    await bg._flushVideoFindsPersistence(tabId);
     await chrome._listeners["webRequest.onResponseStarted"]({
       tabId,
       frameId,
       url,
+      documentUrl: "about:blank",
       timeStamp: Date.now() + 1,
       responseHeaders,
     });
 
-    const restartedChrome = makeChrome(shared);
-    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
-    const restarted = loadBackground(restartedChrome);
+    const restarted = loadBackground(makeChrome({ session: chrome._session }));
     await restarted._restoreVideoFinds(tabId);
     const origins = restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame;
     assert.equal(
