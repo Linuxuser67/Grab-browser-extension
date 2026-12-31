@@ -809,7 +809,9 @@ describe("classifyStream", () => {
     );
 
     await current._persistVideoFinds(tabId);
-    const restarted = loadBackground(makeChrome(shared));
+    const restartedChrome = makeChrome({ session: chrome._session });
+    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
+    const restarted = loadBackground(restartedChrome);
     await restarted._restoreVideoFinds(tabId);
     const restored = restarted._videoFinds.get(tabId);
     assert.ok(restored);
@@ -5671,7 +5673,9 @@ describe("detection wiring", () => {
     );
 
     await bg._persistVideoFinds(tabId);
-    const restarted = loadBackground(makeChrome(shared));
+    const restartedChrome = makeChrome({ session: chrome._session });
+    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
+    const restarted = loadBackground(restartedChrome);
     await restarted._restoreVideoFinds(tabId);
     const restoredFinds = restarted._videoFinds.get(tabId);
     assert.equal(
@@ -9079,8 +9083,8 @@ describe("HLS master playlist filtering", () => {
   });
 
   test("repeated manifest requests persist the latest requester origin", async () => {
-    const shared = {};
-    const chrome = makeChrome(shared);
+    const chrome = makeChrome();
+    chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const bg = loadBackground(chrome);
     const tabId = 946;
     const frameId = 3;
@@ -9120,8 +9124,8 @@ describe("HLS master playlist filtering", () => {
   });
 
   test("a manifest request without requester origin clears stale frame trust", async () => {
-    const shared = {};
-    const chrome = makeChrome(shared);
+    const chrome = makeChrome();
+    chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const bg = loadBackground(chrome);
     const tabId = 947;
     const frameId = 4;
