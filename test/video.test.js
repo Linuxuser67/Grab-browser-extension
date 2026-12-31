@@ -774,7 +774,7 @@ describe("classifyStream", () => {
 
   test("typed HLS and DASH kinds survive network observation, persistence and handoff selection", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const current = loadBackground(chrome);
     const tabId = 431;
     const hls = "https://cdn.example.com/hls/api?id=1";
@@ -809,9 +809,7 @@ describe("classifyStream", () => {
     );
 
     await current._persistVideoFinds(tabId);
-    const restartedChrome = makeChrome({ session: chrome._session });
-    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
-    const restarted = loadBackground(restartedChrome);
+    const restarted = loadBackground(makeChrome(shared));
     await restarted._restoreVideoFinds(tabId);
     const restored = restarted._videoFinds.get(tabId);
     assert.ok(restored);
@@ -2278,7 +2276,7 @@ describe("per-video menu candidates", () => {
         ["warnedTabs", [77]],
       ]),
     };
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     const now = Date.now();
     const padding = "p".repeat(1700);
@@ -2360,7 +2358,7 @@ describe("per-video menu candidates", () => {
     const shared = {
       session: new Map([["activeDownloadState", otherState]]),
     };
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     bg._videoFinds.set(100, {
       frames: new Map(),
@@ -2386,7 +2384,7 @@ describe("per-video menu candidates", () => {
 
   test("evicting several tabs accounts for removed keys in one storage call", async () => {
     const shared = { sessionQuota: 64 * 1024 };
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     const now = Date.now();
     const padding = "p".repeat(8 * 1024);
@@ -2516,7 +2514,7 @@ describe("per-video menu candidates", () => {
 
   test("a whole-file fallback survives session restore", async () => {
     const shared = {};
-    const first = makeChrome({ session: chrome._session });
+    const first = makeChrome(shared);
     const bg = loadBackground(first);
     const tabId = 175;
     const url = "https://cdn.example.com/video/full.mp4";
@@ -2548,7 +2546,7 @@ describe("per-video menu candidates", () => {
     assert.equal(observation[1] & 6, 6, "flags preserve media and whole-file state");
     assert.equal(observation[6], 8388608, "size metadata is co-located with its URL");
 
-    const restarted = makeChrome({ session: chrome._session });
+    const restarted = makeChrome(shared);
     const restoredBg = loadBackground(restarted);
     await restoredBg._restoreVideoFinds(tabId);
     assert.deepEqual(await videoUrls(restoredBg, tabId), [url]);
@@ -3231,7 +3229,7 @@ describe("detection wiring", () => {
 
   test("rotating playlist query tokens update click targets without rebuilding menu rows", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     loadBackground(chrome);
     const L = chrome._listeners;
     const tabId = 176;
@@ -3958,7 +3956,7 @@ describe("detection wiring", () => {
 
   test("video heights stay within the supported range at ingest, snapshot and restore", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     const tabId = 1642;
     const source = "https://cdn.example.com/oversized-video.mp4";
@@ -4429,7 +4427,7 @@ describe("detection wiring", () => {
 
   test("blob-video menu survives a worker restart", async () => {
     const shared = {};
-    const first = makeChrome({ session: chrome._session });
+    const first = makeChrome(shared);
     const bg = loadBackground(first);
     await first._listeners["tabs.onActivated"]({ tabId: 9 });
     await first._listeners["webRequest.onResponseStarted"]({
@@ -4453,7 +4451,7 @@ describe("detection wiring", () => {
       url === "https://cdn.example.com/s/stream.m3u8" && (flags & 1) === 1 && kind === "hls"));
     assert.equal(saved.frames[0][1][0].blobUrl, "blob:https://example.com/uuid");
 
-    const restarted = makeChrome({ session: chrome._session });
+    const restarted = makeChrome(shared);
     restarted.tabs.query = (q, cb) => cb([{ id: 9 }]);
     const restartedBg = loadBackground(restarted);
     await restartedBg._restoreVideoFinds(9);
@@ -4607,7 +4605,7 @@ describe("detection wiring", () => {
 
   test("a re-sniff of the same manifest path keeps the first request time and latest URL", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     const L = chrome._listeners;
     const tabId = 188;
@@ -4647,7 +4645,7 @@ describe("detection wiring", () => {
     assert.equal(await bg.resolvedBlobVideoUrlForFrame(tabId, 0), refreshed);
 
     await bg._persistVideoFinds(tabId);
-    const restoredBg = loadBackground(makeChrome({ session: chrome._session }));
+    const restoredBg = loadBackground(makeChrome(shared));
     await restoredBg._restoreVideoFinds(tabId);
     assert.equal(
       restoredBg._videoFinds.get(tabId).sniffFirstSeenByFrame.get(0).get(key),
@@ -5015,7 +5013,7 @@ describe("detection wiring", () => {
       src: null, blob: true, blobUrl: "blob:https://example.com/first"
     };
     const sender = { tab: { id: tabId, url: "https://example.com/" }, frameId: 0 };
-    const first = makeChrome({ session: chrome._session });
+    const first = makeChrome(shared);
     const bg = loadBackground(first);
 
     await first._listeners["webRequest.onResponseStarted"]({
@@ -5038,7 +5036,7 @@ describe("detection wiring", () => {
     assert.ok(saved.observations[0][1].some(([url, flags]) =>
       url === manifest && (flags & 1) === 1));
 
-    const restarted = makeChrome({ session: chrome._session });
+    const restarted = makeChrome(shared);
     const restartedBg = loadBackground(restarted);
     await restartedBg._restoreVideoFinds(tabId);
     assert.equal(restartedBg._videoFinds.get(tabId).retiredFrames.get(0).source, video.blobUrl);
@@ -5634,7 +5632,7 @@ describe("detection wiring", () => {
 
   test("retired previous videos share one aggregate budget across frames", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     const listener = chrome._listeners["runtime.onMessage"];
     const tabId = 1762;
@@ -5673,9 +5671,7 @@ describe("detection wiring", () => {
     );
 
     await bg._persistVideoFinds(tabId);
-    const restartedChrome = makeChrome({ session: chrome._session });
-    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
-    const restarted = loadBackground(restartedChrome);
+    const restarted = loadBackground(makeChrome(shared));
     await restarted._restoreVideoFinds(tabId);
     const restoredFinds = restarted._videoFinds.get(tabId);
     assert.equal(
@@ -5693,7 +5689,7 @@ describe("detection wiring", () => {
 
   test("retirement marker and sequence/time maps survive compact restore", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     const L = chrome._listeners;
     const tabId = 166;
@@ -5731,7 +5727,7 @@ describe("detection wiring", () => {
     assert.deepEqual(savedObservation.slice(3, 6), [1, sniffAt, sniffAt]);
     assert.deepEqual(saved.retiredFrames[0][1].previousVideos, [video]);
 
-    const restoredChrome = makeChrome({ session: chrome._session });
+    const restoredChrome = makeChrome(shared);
     const restoredBg = loadBackground(restoredChrome);
     await restoredBg._restoreVideoFinds(tabId);
     const restored = restoredBg._videoFinds.get(tabId);
@@ -5749,7 +5745,7 @@ describe("detection wiring", () => {
 
   test("per-element identity and load-start timing survive a session round trip", async () => {
     const shared = {};
-    const first = makeChrome({ session: chrome._session });
+    const first = makeChrome(shared);
     const firstBg = loadBackground(first);
     const tabId = 172;
     const sniffedAt = Date.now() - 500;
@@ -5780,7 +5776,7 @@ describe("detection wiring", () => {
     assert.equal(saved.frames[0][1][0].elementId, 12);
     assert.equal(saved.frames[0][1][0].loadStartedAt, video.loadStartedAt);
 
-    const restoredChrome = makeChrome({ session: chrome._session });
+    const restoredChrome = makeChrome(shared);
     const restoredBg = loadBackground(restoredChrome);
     await restoredBg._restoreVideoFinds(tabId);
     const restoredVideo = restoredBg._videoFinds.get(tabId).frames.get(0)[0];
@@ -5847,7 +5843,7 @@ describe("detection wiring", () => {
 
   test("blob identity and frame-scoped manifests survive worker restart", async () => {
     const shared = {};
-    const first = makeChrome({ session: chrome._session });
+    const first = makeChrome(shared);
     const firstBg = loadBackground(first);
     const tabId = 144;
     const blobUrl = "blob:https://embed.example.com/frame";
@@ -5863,7 +5859,7 @@ describe("detection wiring", () => {
     assert.equal(saved.version, 3);
     assert.equal(saved.frames.find(([id]) => id === 9)[1][0].blobUrl, blobUrl);
 
-    const restarted = makeChrome({ session: chrome._session });
+    const restarted = makeChrome(shared);
     const bg = loadBackground(restarted);
     await restarted._listeners["runtime.onMessage"](
       { type: "grab-videos-detected", videos: [{ src: null, blob: true, blobUrl }] },
@@ -5882,7 +5878,7 @@ describe("detection wiring", () => {
         }],
       ]),
     };
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     loadBackground(chrome);
     await chrome._listeners["storage.onChanged"](
       { detectVideos: { newValue: false } },
@@ -7151,7 +7147,7 @@ describe("context menu: one flat submenu, one click to Grab", () => {
 
   test("two HLS players use their own titles instead of the shared page title", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const created = new Map();
     const originalCreate = chrome.contextMenus.create;
     chrome.contextMenus.create = (props) => {
@@ -9061,9 +9057,7 @@ describe("HLS master playlist filtering", () => {
     });
     await bg._flushVideoFindsPersistence(tabId);
 
-    const restartedChrome = makeChrome({ session: chrome._session });
-    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
-    const restarted = loadBackground(restartedChrome);
+    const restarted = loadBackground(makeChrome({ session: chrome._session }));
     await restarted._restoreVideoFinds(tabId);
     const finds = restarted._videoFinds.get(tabId);
     assert.ok(finds, "the snapshot is restored");
@@ -9085,7 +9079,8 @@ describe("HLS master playlist filtering", () => {
   });
 
   test("repeated manifest requests persist the latest requester origin", async () => {
-    const chrome = makeChrome();
+    const shared = {};
+    const chrome = makeChrome(shared);
     chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const bg = loadBackground(chrome);
     const tabId = 946;
@@ -9116,7 +9111,7 @@ describe("HLS master playlist filtering", () => {
       responseHeaders,
     });
 
-    const restartedChrome = makeChrome({ session: chrome._session });
+    const restartedChrome = makeChrome(shared);
     restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const restarted = loadBackground(restartedChrome);
     await restarted._restoreVideoFinds(tabId);
@@ -9128,7 +9123,8 @@ describe("HLS master playlist filtering", () => {
   });
 
   test("a manifest request without requester origin clears stale frame trust", async () => {
-    const chrome = makeChrome();
+    const shared = {};
+    const chrome = makeChrome(shared);
     chrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const bg = loadBackground(chrome);
     const tabId = 947;
@@ -9156,7 +9152,7 @@ describe("HLS master playlist filtering", () => {
       responseHeaders,
     });
 
-    const restartedChrome = makeChrome({ session: chrome._session });
+    const restartedChrome = makeChrome(shared);
     restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
     const restarted = loadBackground(restartedChrome);
     await restarted._restoreVideoFinds(tabId);
@@ -9250,7 +9246,7 @@ describe("opt-in video access", () => {
 
   test("the detector is registered only with page access and detection on", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const state = withPermissionApis(chrome, false);
     const bg = loadBackground(chrome);
 
@@ -9436,7 +9432,7 @@ describe("opt-in video access", () => {
 
   test("failed unregistration is reported to the caller as not settled", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const state = withPermissionApis(chrome, true);
     const bg = loadBackground(chrome);
     await bg.syncVideoScript();
@@ -9466,7 +9462,7 @@ describe("opt-in video access", () => {
 
   test("tabs are still notified when the registration inspect fails", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const state = withPermissionApis(chrome, true);
     const bg = loadBackground(chrome);
     await bg.syncVideoScript();
@@ -9495,7 +9491,7 @@ describe("opt-in video access", () => {
 
   test("tabs are notified after registration settles, and navigation re-syncs", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const state = withPermissionApis(chrome, true);
     const bg = loadBackground(chrome);
     await bg.syncVideoScript();
@@ -9535,7 +9531,7 @@ describe("opt-in video access", () => {
 
   test("rapid navigations coalesce into one registration sync", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const state = withPermissionApis(chrome, true);
     const bg = loadBackground(chrome);
     await bg.syncVideoScript();
@@ -9739,7 +9735,7 @@ describe("opt-in video access", () => {
 
   test("the sync message resolves after the worker unregisters persisted scripts", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const state = withPermissionApis(chrome, true);
     chrome.runtime.id = "test-extension";
     chrome.runtime.getURL = (path) => `chrome-extension://test-extension/${path}`;
@@ -9947,7 +9943,7 @@ describe("warned tabs survive a worker restart", () => {
 
   test("additions and removals are written through and restored", async () => {
     const shared = {};
-    const bg1 = loadBackground(makeChrome({ session: chrome._session }));
+    const bg1 = loadBackground(makeChrome(shared));
     await bg1.warnedTabsReady;
     bg1._warnedTabs.add(7);
     bg1._warnedTabs.add(9);
@@ -9955,7 +9951,7 @@ describe("warned tabs survive a worker restart", () => {
     assert.deepEqual(shared.session.get("warnedTabs"), [7, 9]);
 
     // A new worker instance over the same session storage.
-    const bg2 = loadBackground(makeChrome({ session: chrome._session }));
+    const bg2 = loadBackground(makeChrome(shared));
     await bg2.warnedTabsReady;
     assert.equal(bg2._warnedTabs.has(7), true);
     assert.equal(bg2._warnedTabs.has(9), true);
@@ -9967,9 +9963,9 @@ describe("warned tabs survive a worker restart", () => {
 
   test("ignores corrupt stored data", async () => {
     const shared = {};
-    makeChrome({ session: chrome._session });
+    makeChrome(shared);
     shared.session.set("warnedTabs", ["x", 3, null, { a: 1 }]);
-    const bg = loadBackground(makeChrome({ session: chrome._session }));
+    const bg = loadBackground(makeChrome(shared));
     await bg.warnedTabsReady;
     assert.deepEqual([...bg._warnedTabs], [3]);
   });
@@ -10544,7 +10540,7 @@ describe("caption sniffing", () => {
     try {
       const shared = {};
       const tabId = 404;
-      const firstChrome = makeChrome({ session: chrome._session });
+      const firstChrome = makeChrome(shared);
       const first = loadBackground(firstChrome);
       await sniff(firstChrome, tabId, "https://cdn.example.com/master.m3u8", [
         header("content-type", "application/vnd.apple.mpegurl"),
@@ -10554,14 +10550,14 @@ describe("caption sniffing", () => {
       // Worker restarted: in-memory finds are gone, session snapshot remains.
       // The track-list sniff must restore before recording, or persisting the
       // captions-only state would clobber the manifest evidence.
-      const secondChrome = makeChrome({ session: chrome._session });
+      const secondChrome = makeChrome(shared);
       const second = loadBackground(secondChrome);
       await sniff(secondChrome, tabId, "https://cdn.example.net/subs/token.json", [
         header("content-type", "application/json"),
       ], 2, 2000);
       await second._flushVideoFindsPersistence(tabId);
 
-      const third = loadBackground(makeChrome({ session: chrome._session }));
+      const third = loadBackground(makeChrome(shared));
       await third._restoreVideoFinds(tabId);
       const candidates = third.captionCandidatesForFrame(tabId, 2);
       assert.deepEqual(candidates.map((c) => c.url), [
@@ -10987,7 +10983,7 @@ describe("caption sniffing", () => {
 
   test("per-frame caption retention keeps the newest observations by timestamp", async () => {
     const shared = {};
-    const bg = loadBackground(makeChrome({ session: chrome._session }));
+    const bg = loadBackground(makeChrome(shared));
     const tabId = 1763;
     const perFrame = bg.MAX_CAPTIONS_PER_FRAME;
     // Newest timestamps noted first, so insertion order ≠ chronological:
@@ -11013,9 +11009,7 @@ describe("caption sniffing", () => {
     );
 
     await bg._persistVideoFinds(tabId);
-    const restartedChrome = makeChrome({ session: chrome._session });
-    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
-    const restarted = loadBackground(restartedChrome);
+    const restarted = loadBackground(makeChrome(shared));
     await restarted._restoreVideoFinds(tabId);
     assert.deepEqual(
       restarted.captionCandidatesForFrame(tabId, 0).map((caption) => caption.url),
@@ -11104,7 +11098,7 @@ describe("caption sniffing", () => {
 
   test("caption candidates survive a worker restart with defensive validation", async () => {
     const shared = {};
-    const chrome = makeChrome({ session: chrome._session });
+    const chrome = makeChrome(shared);
     const bg = loadBackground(chrome);
     const tabId = 405;
     const url = "https://cdn.example.com/captions.de.vtt";
@@ -11117,9 +11111,7 @@ describe("caption sniffing", () => {
     stored.captions[0][1].push({ url: 42, observedAt: "yesterday" });
     shared.session.set(key, stored);
 
-    const restartedChrome = makeChrome({ session: chrome._session });
-    restartedChrome.tabs.get = async (id) => ({ id, url: "http://192.168.1.20/watch" });
-    const restarted = loadBackground(restartedChrome);
+    const restarted = loadBackground(makeChrome(shared));
     await restarted._restoreVideoFinds(tabId);
     assert.deepEqual(restarted.captionCandidatesForFrame(tabId, 7), [{
       url, contentType: "text/vtt", observedAt: 1500, language: "de", frameSniffed: true,
