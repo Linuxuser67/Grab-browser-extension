@@ -9114,7 +9114,6 @@ describe("HLS master playlist filtering", () => {
       secondOrigin,
       "the live frame state must reflect the latest requesting document",
     );
-    await bg._flushVideoFindsPersistence(tabId);
     const restarted = loadBackground(makeChrome({ session: chrome._session }));
     await restarted._restoreVideoFinds(tabId);
     assert.equal(
@@ -9160,7 +9159,6 @@ describe("HLS master playlist filtering", () => {
       false,
       "the live frame state must revoke an origin-less requester",
     );
-    await bg._flushVideoFindsPersistence(tabId);
     const restarted = loadBackground(makeChrome({ session: chrome._session }));
     await restarted._restoreVideoFinds(tabId);
     const origins = restarted._videoFinds.get(tabId).sniffedUrlOriginsByFrame;
