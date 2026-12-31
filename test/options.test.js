@@ -528,12 +528,12 @@ test("automatic interception warns that login-protected downloads may fail", () 
   );
   assert.match(
     setting,
-    /login-protected downloads can fail when browser cookies are not forwarded or a required cookie is unavailable/i,
+    /login-protected downloads can fail\s+when cookie forwarding is off\s+or a required cookie is unavailable/i,
     "the warning explains why authenticated downloads may fail",
   );
   assert.match(
     setting,
-    /Keep interception off for protected downloads and use the browser's normal download/i,
+    /Keep interception off\s+for protected downloads and use the browser's normal download/i,
     "the warning gives a safe fallback",
   );
 });
